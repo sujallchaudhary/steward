@@ -15,6 +15,13 @@
       "when": 1797362277679,
       "tag": "0001_guardrails",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797363144534,
+      "tag": "0002_phase1",
+      "breakpoints": true
     }
   ]
 }

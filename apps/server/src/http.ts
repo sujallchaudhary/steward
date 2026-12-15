@@ -1,9 +1,111 @@
-import { sql } from "drizzle-orm";
-import { Hono } from "hono";
-import type { DB } from "@steward/core";
+/**
+ * HTTP: health, dashboard auth (one-time link from Telegram → signed session cookie), the JSON API
+ * the web app uses, connector flows (Google OAuth redirect), and the built web app.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { serveStatic } from "@hono/node-server/serve-static";
+import {
+  type DB,
+  ENERGY_LEVELS,
+  GOAL_HORIZONS,
+  GOAL_STATUSES,
+  NOTE_KINDS,
+  TASK_CONTEXTS,
+  TASK_KINDS,
+  TASK_STATUSES,
+  buildDayContext,
+  createGoal,
+  createNote,
+  createTask,
+  freeOptions,
+  getProfile,
+  isValidTimezone,
+  listGoals,
+  listMatters,
+  listTasks,
+  loginTokens,
+  parseUserDateTime,
+  recentToolCalls,
+  respondToMatter,
+  searchNotes,
+  spendSince,
+  localToDate,
+  localDate,
+  updateGoal,
+  updateNote,
+  updateProfile,
+  updateTask,
+  usageByDay,
+} from "@steward/core";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import type { Logger } from "pino";
+import { z } from "zod";
+import { randomToken, sha256, sign, verify } from "./crypto.ts";
+import type { Env } from "./env.ts";
+import {
+  type GoogleConfig,
+  completeGoogleAuth,
+  googleAuthUrl,
+  googleConfigured,
+  listGoogleCalendars,
+  syncGoogleCalendar,
+} from "./integrations/google.ts";
+import type { IntegrationStore } from "./integrations/store.ts";
 
-export function createHttpApp(deps: { db: DB }) {
+export interface HttpDeps {
+  db: DB;
+  env: Pick<Env, "APP_SECRET" | "PUBLIC_URL" | "DAILY_LLM_BUDGET_USD" | "PROACTIVE_DAILY_BUDGET_USD" | "NACE_API_KEY" | "TELEGRAM_ALLOWED_CHAT_ID">;
+  store: IntegrationStore;
+  google: GoogleConfig;
+  log: Logger;
+  /** Talk to the agent from the dashboard. */
+  chat?: (text: string) => Promise<string>;
+  ritual?: (kind: "morning" | "evening") => Promise<string>;
+  /** Directory of the built web app (apps/web/dist). */
+  webDist?: string;
+  now?: () => Date;
+  anthropicConfigured?: boolean;
+}
+
+const SESSION = "steward_session";
+const SESSION_TTL = 30 * 86_400_000;
+const LOGIN_TTL = 10 * 60_000;
+
+/** Create a one-time login link (sent via Telegram /login). */
+export async function createLoginLink(db: DB, publicUrl: string, now = new Date()): Promise<string> {
+  const token = randomToken();
+  await db.insert(loginTokens).values({ tokenHash: sha256(token), expiresAt: new Date(now.getTime() + LOGIN_TTL) });
+  return `${publicUrl.replace(/\/$/, "")}/auth/callback?token=${token}`;
+}
+
+export function createHttpApp(deps: HttpDeps) {
   const app = new Hono();
+  const now = deps.now ?? (() => new Date());
+  const secure = deps.env.PUBLIC_URL.startsWith("https://");
+  const secret = deps.env.APP_SECRET;
+
+  const authed = (c: Context) => {
+    const v = getCookie(c, SESSION);
+    return Boolean(v && verify(secret, v, now().getTime()) === "owner");
+  };
+  const requireAuth: MiddlewareHandler = async (c, next) => {
+    if (!authed(c)) return c.json({ error: "unauthorized", hint: "Send /login to your Steward bot for a sign-in link." }, 401);
+    await next();
+  };
+  const body = async <S extends z.ZodType>(c: Context, schema: S): Promise<z.infer<S>> => {
+    const parsed = schema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+    return parsed.data;
+  };
+
+  app.onError((err, c) => {
+    if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+    deps.log.error({ err }, "http error");
+    return c.json({ error: err.message || "internal error" }, 500);
+  });
 
   app.get("/health", async (c) => {
     try {
@@ -14,5 +116,309 @@ export function createHttpApp(deps: { db: DB }) {
     }
   });
 
+  // ---------- Auth ----------
+  app.get("/auth/callback", async (c) => {
+    const token = c.req.query("token") ?? "";
+    const at = now();
+    const used = await deps.db
+      .update(loginTokens)
+      .set({ usedAt: at })
+      .where(and(eq(loginTokens.tokenHash, sha256(token)), isNull(loginTokens.usedAt), gt(loginTokens.expiresAt, at)))
+      .returning({ h: loginTokens.tokenHash });
+    if (used.length === 0) return c.text("This sign-in link is invalid or expired. Send /login to your Steward bot for a new one.", 401);
+    setCookie(c, SESSION, sign(secret, "owner", SESSION_TTL, at.getTime()), {
+      httpOnly: true,
+      sameSite: "Lax",
+      secure,
+      path: "/",
+      maxAge: SESSION_TTL / 1000,
+    });
+    // Only same-site relative paths (no "//host" open redirects).
+    const next = c.req.query("next") ?? "/";
+    return c.redirect(/^\/(?!\/)[\w\-/?=&.%]*$/.test(next) ? next : "/");
+  });
+  app.post("/auth/logout", (c) => {
+    deleteCookie(c, SESSION, { path: "/" });
+    return c.json({ ok: true });
+  });
+  app.get("/api/session", (c) => c.json({ authenticated: authed(c) }));
+
+  // ---------- API (authenticated) ----------
+  const api = new Hono();
+  api.use("*", requireAuth);
+
+  api.get("/overview", async (c) => {
+    const ctx = await buildDayContext(deps.db, now());
+    const tz = ctx.tz;
+    const dayStart = localToDate(ctx.day, "00:00", tz);
+    return c.json({
+      profile: {
+        timezone: tz,
+        settings: ctx.profile.settings,
+        onboarded: Boolean(ctx.profile.onboardedAt),
+      },
+      day: {
+        date: ctx.day,
+        minuteNow: ctx.minuteNow,
+        mode: ctx.mode,
+        events: ctx.events,
+        gaps: ctx.gaps,
+        plan: ctx.plan,
+        completedToday: ctx.completedToday,
+        dueNow: ctx.dueNow,
+        waitingOn: ctx.waitingOn,
+        neglectedGoals: ctx.neglectedGoals,
+        ranked: ctx.ranked.slice(0, 10),
+      },
+      free: freeOptions(ctx, 30, "medium"),
+      spend: {
+        today: await spendSince(deps.db, dayStart),
+        budget: deps.env.DAILY_LLM_BUDGET_USD,
+      },
+    });
+  });
+
+  const taskBody = z.object({
+    title: z.string().min(1).optional(),
+    notes: z.string().nullable().optional(),
+    kind: z.enum(TASK_KINDS).optional(),
+    status: z.enum(TASK_STATUSES).optional(),
+    due: z.string().nullable().optional(),
+    scheduledFor: z.string().nullable().optional(),
+    estMin: z.number().int().positive().nullable().optional(),
+    energy: z.enum(ENERGY_LEVELS).nullable().optional(),
+    context: z.enum(TASK_CONTEXTS).nullable().optional(),
+    person: z.string().nullable().optional(),
+    goalId: z.string().nullable().optional(),
+    priority: z.number().int().min(-1).max(2).optional(),
+    recurrence: z.string().nullable().optional(),
+  });
+  const toTaskInput = async (b: z.infer<typeof taskBody>) => {
+    const { due, ...rest } = b;
+    const tz = (await getProfile(deps.db)).timezone;
+    return { ...rest, ...(due !== undefined && { dueAt: due ? parseUserDateTime(due, tz) : null }) };
+  };
+
+  api.get("/tasks", async (c) => {
+    const status = c.req.query("status");
+    const statuses = status === "done" ? (["done"] as const) : status === "all" ? [...TASK_STATUSES] : undefined;
+    const kind = c.req.query("kind");
+    return c.json(
+      await listTasks(deps.db, {
+        statuses: statuses ? [...statuses] : undefined,
+        kinds: kind && (TASK_KINDS as readonly string[]).includes(kind) ? [kind as (typeof TASK_KINDS)[number]] : undefined,
+        search: c.req.query("q") || undefined,
+        limit: 200,
+      }),
+    );
+  });
+  api.post("/tasks", async (c) => {
+    const b = await body(c, taskBody.extend({ title: z.string().min(1) }));
+    return c.json(await createTask(deps.db, { ...(await toTaskInput(b)), title: b.title, source: "dashboard" }, now()), 201);
+  });
+  api.patch("/tasks/:id", async (c) => {
+    const b = await body(c, taskBody);
+    return c.json(await updateTask(deps.db, c.req.param("id"), await toTaskInput(b), now()));
+  });
+
+  const goalBody = z.object({
+    title: z.string().min(1).optional(),
+    why: z.string().nullable().optional(),
+    area: z.string().nullable().optional(),
+    horizon: z.enum(GOAL_HORIZONS).optional(),
+    status: z.enum(GOAL_STATUSES).optional(),
+    weeklyTargetMin: z.number().int().min(0).nullable().optional(),
+    targetDate: z.string().nullable().optional(),
+  });
+  api.get("/goals", async (c) =>
+    c.json(await listGoals(deps.db, c.req.query("all") ? [...GOAL_STATUSES] : ["active"])),
+  );
+  api.post("/goals", async (c) => {
+    const b = await body(c, goalBody.extend({ title: z.string().min(1) }));
+    return c.json(await createGoal(deps.db, { ...b, title: b.title }), 201);
+  });
+  api.patch("/goals/:id", async (c) => c.json(await updateGoal(deps.db, c.req.param("id"), await body(c, goalBody))));
+
+  const noteBody = z.object({
+    kind: z.enum(NOTE_KINDS).optional(),
+    title: z.string().min(1).optional(),
+    body: z.string().optional(),
+    rationale: z.string().nullable().optional(),
+    tags: z.array(z.string()).optional(),
+    goalId: z.string().nullable().optional(),
+    archived: z.boolean().optional(),
+  });
+  api.get("/notes", async (c) => {
+    const kind = c.req.query("kind");
+    const rows = await searchNotes(deps.db, c.req.query("q") ?? "", {
+      kinds: kind && (NOTE_KINDS as readonly string[]).includes(kind) ? [kind as (typeof NOTE_KINDS)[number]] : undefined,
+      tag: c.req.query("tag") || undefined,
+      limit: 100,
+    });
+    return c.json(rows.map((r) => r.note));
+  });
+  api.post("/notes", async (c) => {
+    const b = await body(c, noteBody.extend({ title: z.string().min(1) }));
+    return c.json(await createNote(deps.db, { ...b, title: b.title, source: "dashboard" }, now()), 201);
+  });
+  api.patch("/notes/:id", async (c) => c.json(await updateNote(deps.db, c.req.param("id"), await body(c, noteBody))));
+
+  api.get("/matters", async (c) => c.json(await listMatters(deps.db, 60)));
+  api.post("/matters/:id/respond", async (c) => {
+    const { action, minutes } = await body(
+      c,
+      z.object({ action: z.enum(["done", "dismiss", "useful", "not_useful", "snooze"]), minutes: z.number().int().min(15).max(10080).optional() }),
+    );
+    return c.json(
+      await respondToMatter(deps.db, c.req.param("id"), action === "snooze" ? { snoozeMinutes: minutes ?? 180 } : action, now()),
+    );
+  });
+
+  api.get("/usage", async (c) => {
+    const days = Math.min(Number(c.req.query("days")) || 14, 90);
+    const tz = (await getProfile(deps.db)).timezone;
+    const since = localToDate(localDate(new Date(now().getTime() - (days - 1) * 86_400_000), tz), "00:00", tz);
+    return c.json({
+      rows: await usageByDay(deps.db, since, tz),
+      budget: { daily: deps.env.DAILY_LLM_BUDGET_USD, proactive: deps.env.PROACTIVE_DAILY_BUDGET_USD },
+    });
+  });
+  api.get("/audit", async (c) => c.json(await recentToolCalls(deps.db, Math.min(Number(c.req.query("limit")) || 100, 500))));
+
+  api.get("/settings", async (c) => {
+    const p = await getProfile(deps.db);
+    return c.json({ timezone: p.timezone, settings: p.settings, manualMd: p.manualMd, onboarded: Boolean(p.onboardedAt) });
+  });
+  api.patch("/settings", async (c) => {
+    const hhmm = z.string().regex(/^\d{2}:\d{2}$/);
+    const b = await body(
+      c,
+      z.object({
+        timezone: z.string().refine(isValidTimezone, "unknown timezone").optional(),
+        manualMd: z.string().max(12_000).optional(),
+        settings: z
+          .object({
+            wakeTime: hhmm,
+            sleepTime: hhmm,
+            morningBriefTime: hhmm,
+            eveningCheckoutTime: hhmm,
+            quietHours: z.object({ start: hhmm, end: hhmm }),
+            nudgeBudget: z.number().int().min(0).max(10),
+            weekStartsOn: z.union([z.literal(0), z.literal(1)]),
+          })
+          .partial()
+          .optional(),
+      }),
+    );
+    const p = await updateProfile(deps.db, b);
+    return c.json({ timezone: p.timezone, settings: p.settings, manualMd: p.manualMd, onboarded: Boolean(p.onboardedAt) });
+  });
+
+  api.post("/chat", async (c) => {
+    if (!deps.chat) throw new HttpError(503, "chat is not available");
+    const { text } = await body(c, z.object({ text: z.string().min(1).max(8000) }));
+    return c.json({ reply: await deps.chat(text) });
+  });
+  api.post("/rituals/:kind/run", async (c) => {
+    const kind = c.req.param("kind");
+    if (!deps.ritual || (kind !== "morning" && kind !== "evening")) throw new HttpError(400, "unknown ritual");
+    return c.json({ result: await deps.ritual(kind) });
+  });
+
+  // ---------- Connectors ----------
+  api.get("/connectors", async (c) => {
+    const google = await deps.store.get("google");
+    const nace = await deps.store.get<{ apiKey: string }>("nace");
+    return c.json([
+      {
+        id: "telegram",
+        name: "Telegram",
+        status: deps.env.TELEGRAM_ALLOWED_CHAT_ID ? "connected" : "needs_setup",
+        detail: deps.env.TELEGRAM_ALLOWED_CHAT_ID ? "Linked to your private chat" : "Message your bot, then set TELEGRAM_ALLOWED_CHAT_ID",
+      },
+      {
+        id: "claude",
+        name: "Claude (Anthropic)",
+        status: deps.anthropicConfigured ? "connected" : "needs_setup",
+        detail: deps.anthropicConfigured ? "API key configured on the server" : "Set ANTHROPIC_API_KEY in .env",
+      },
+      {
+        id: "google",
+        name: "Google Calendar",
+        status: !googleConfigured(deps.google) ? "unavailable" : (google?.status ?? "disconnected"),
+        detail: !googleConfigured(deps.google)
+          ? "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on the server"
+          : google?.meta.email
+            ? `Signed in as ${String(google.meta.email)}`
+            : "Read-only access to your calendar",
+        meta: google ? { calendars: google.meta.calendars ?? ["primary"], lastSyncAt: google.lastSyncAt, lastError: google.meta.lastError ?? null } : undefined,
+      },
+      {
+        id: "nace",
+        name: "Nace (fast decisions)",
+        status: nace?.credentials?.apiKey || deps.env.NACE_API_KEY ? "connected" : "disconnected",
+        detail: "Optional. Cheap calibrated yes/no checks before background work. Only anonymous features are sent.",
+      },
+      { id: "mac", name: "Mac activity (ActivityWatch)", status: "coming_soon", detail: "Phase 2" },
+      { id: "iphone", name: "iPhone (Screen Time + Shortcuts)", status: "coming_soon", detail: "Phase 2" },
+      { id: "youtube", name: "YouTube Learn Later", status: "coming_soon", detail: "Phase 3" },
+    ]);
+  });
+  api.put("/connectors/nace", async (c) => {
+    const { apiKey } = await body(c, z.object({ apiKey: z.string().regex(/^nace_sk_[A-Za-z0-9_-]{8,}$/, "expected a key starting with nace_sk_") }));
+    await deps.store.save("nace", { credentials: { apiKey }, status: "connected" });
+    return c.json({ ok: true });
+  });
+  api.delete("/connectors/:provider", async (c) => {
+    const provider = c.req.param("provider");
+    if (provider !== "google" && provider !== "nace") throw new HttpError(400, "unknown connector");
+    await deps.store.remove(provider);
+    return c.json({ ok: true });
+  });
+  api.get("/connectors/google/calendars", async (c) => c.json(await listGoogleCalendars(deps.google, deps.store)));
+  api.put("/connectors/google/calendars", async (c) => {
+    const { ids } = await body(c, z.object({ ids: z.array(z.string()).min(1).max(20) }));
+    await deps.store.save("google", { meta: { calendars: ids } });
+    return c.json({ ok: true, events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) });
+  });
+  api.post("/connectors/google/sync", async (c) =>
+    c.json({ events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) }),
+  );
+
+  app.route("/api", api);
+
+  // Google OAuth redirect flow (browser navigation, so cookies authenticate it).
+  app.get("/connectors/google/start", requireAuth, (c) =>
+    c.redirect(googleAuthUrl(deps.google, sign(secret, "google", LOGIN_TTL, now().getTime()))),
+  );
+  app.get("/connectors/google/callback", requireAuth, async (c) => {
+    if (verify(secret, c.req.query("state") ?? "", now().getTime()) !== "google") return c.text("Invalid or expired sign-in state.", 400);
+    const error = c.req.query("error");
+    if (error) return c.redirect(`/connectors?error=${encodeURIComponent(error)}`);
+    await completeGoogleAuth(deps.google, deps.store, c.req.query("code") ?? "");
+    await syncGoogleCalendar(deps.google, deps.store, deps.db, now()).catch((err) => deps.log.warn({ err }, "initial calendar sync failed"));
+    return c.redirect("/connectors?connected=google");
+  });
+
+  // ---------- Web app (SPA) ----------
+  const dist = deps.webDist;
+  if (dist && existsSync(join(dist, "index.html"))) {
+    const indexHtml = readFileSync(join(dist, "index.html"), "utf8");
+    app.use("/assets/*", serveStatic({ root: dist }));
+    app.get("/favicon.svg", serveStatic({ path: join(dist, "favicon.svg") }));
+    app.get("*", (c) => c.html(indexHtml));
+  } else {
+    app.get("/", (c) => c.text("Steward is running. Build the dashboard with `npm run web:build`."));
+  }
+
   return app;
+}
+
+class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }

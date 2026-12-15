@@ -1,0 +1,184 @@
+/** Typed client for the Steward server API (cookie session). */
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(res.status, data.error ?? res.statusText);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  get: <T>(p: string) => request<T>("GET", p),
+  post: <T>(p: string, b?: unknown) => request<T>("POST", p, b ?? {}),
+  patch: <T>(p: string, b: unknown) => request<T>("PATCH", p, b),
+  put: <T>(p: string, b: unknown) => request<T>("PUT", p, b),
+  del: <T>(p: string) => request<T>("DELETE", p),
+};
+
+// ---------- Shapes (dates arrive as ISO strings) ----------
+export type Energy = "low" | "medium" | "high";
+export type TaskKind = "task" | "commitment" | "follow_up";
+export type TaskStatus = "inbox" | "next" | "scheduled" | "waiting" | "done" | "dropped";
+
+export interface Task {
+  id: string;
+  title: string;
+  notes: string | null;
+  goalId: string | null;
+  kind: TaskKind;
+  status: TaskStatus;
+  dueAt: string | null;
+  scheduledFor: string | null;
+  estMin: number | null;
+  energy: Energy | null;
+  person: string | null;
+  recurrence: string | null;
+  priority: number;
+  snoozedUntil: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  why: string | null;
+  area: string | null;
+  horizon: "week" | "quarter" | "year" | "someday";
+  status: "active" | "paused" | "done" | "dropped";
+  weeklyTargetMin: number | null;
+  lastTouchedAt: string | null;
+  createdAt: string;
+}
+
+export type NoteKind = "thought" | "idea" | "decision" | "learning" | "question" | "reference";
+export interface Note {
+  id: string;
+  kind: NoteKind;
+  title: string;
+  body: string;
+  rationale: string | null;
+  tags: string[];
+  goalId: string | null;
+  archived: boolean;
+  createdAt: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  summary: string | null;
+  start: string;
+  end: string;
+  allDay: boolean;
+  busy: boolean;
+}
+
+export interface Mode {
+  kind: "focus" | "break" | "off" | "paused" | "sleep";
+  note: string | null;
+  until: string | null;
+}
+
+export interface PlanPriority {
+  taskId?: string;
+  title: string;
+  why?: string;
+}
+
+export type FreeOption =
+  | { kind: "task"; task: Task; minutes: number; reason: string }
+  | { kind: "goal"; goal: Goal; minutes: number; reason: string }
+  | { kind: "rest"; minutes: number; reason: string };
+
+export interface Settings {
+  wakeTime: string;
+  sleepTime: string;
+  morningBriefTime: string;
+  eveningCheckoutTime: string;
+  quietHours: { start: string; end: string };
+  nudgeBudget: number;
+  weekStartsOn: 0 | 1;
+}
+
+export interface Overview {
+  profile: { timezone: string; settings: Settings; onboarded: boolean };
+  day: {
+    date: string;
+    minuteNow: number;
+    mode: Mode | null;
+    events: CalendarEvent[];
+    gaps: Array<{ start: number; end: number }>;
+    plan: { version: number; priorities: PlanPriority[]; rationale: string | null } | null;
+    completedToday: Array<{ title: string; completedAt: string }>;
+    dueNow: Task[];
+    waitingOn: Task[];
+    neglectedGoals: Goal[];
+    ranked: Array<Task & { urgency: number }>;
+  };
+  free: FreeOption[];
+  spend: { today: number; budget: number };
+}
+
+export interface Matter {
+  id: string;
+  key: string;
+  type: string;
+  state: "open" | "offered" | "snoozed" | "resolved" | "dismissed";
+  impact: "low" | "medium" | "high";
+  deadline: string | null;
+  summary: string;
+  prepared: string | null;
+  taskId: string | null;
+  nextCheck: string | null;
+  snoozedUntil: string | null;
+  offeredAt: string | null;
+  feedback: "useful" | "not_useful" | null;
+  updatedAt: string;
+}
+
+export interface UsageRow {
+  day: string;
+  route: string;
+  costUsd: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+}
+
+export interface ToolCall {
+  id: number;
+  tool: string;
+  input: unknown;
+  ok: boolean;
+  result: string;
+  createdAt: string;
+}
+
+export interface Connector {
+  id: string;
+  name: string;
+  status: "connected" | "disconnected" | "needs_setup" | "needs_reconnect" | "unavailable" | "coming_soon";
+  detail: string;
+  meta?: { calendars?: string[]; lastSyncAt?: string | null; lastError?: string | null };
+}
+
+export interface SettingsResponse {
+  timezone: string;
+  settings: Settings;
+  manualMd: string;
+  onboarded: boolean;
+}

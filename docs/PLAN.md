@@ -297,3 +297,14 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - `brew install --cask activitywatch` (v0.14+) plus the aw-watcher-web browser extension. Grant Accessibility and browser Automation permissions.
 - On iPhone, turn on Screen Time → Share Across Devices. On the Mac, grant Full Disk Access to the Mac agent so it can read Biome.
 - Install about 4 iOS Shortcuts automations from the recipes in `infra/`, set to "Run Immediately".
+
+---
+
+## Changes since the plan was approved (2026-12-16)
+
+- **Second brain pulled into Phase 1.** Notes, ideas, decisions with their reasons, and full-text recall over notes and all past conversation. Still to come: voice notes (local Whisper) and related-idea linking (pgvector + embeddings), after Phase 2.
+- **The proactive engine follows nod's design.** One record per matter, evidence fingerprints, a 5-minute tick with no model call when nothing is due, a cheap decider screen, prepared work (drafts, plans), code-owned delivery rules, and a separate proactive allowance with worst-case reservation. This replaces "detectors → gatekeeper → nudge".
+- **Nace Drex as the fast decider**, with Claude Haiku as fallback. It only ever sees anonymous features.
+- **Dashboard pulled forward** (requested): every page, plus a Connectors page with Google sign-in through the web OAuth flow; credentials are encrypted in the DB.
+- **Calendar sync** uses windowed polling (now-1d to now+14d, every 10 min) instead of syncToken bookkeeping.
+- **Still open in Phase 1:** the LLM eval harness (scenario / check / judge, adapted from nod). It needs an API key and budget to run.

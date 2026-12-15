@@ -1,0 +1,131 @@
+/**
+ * Google Calendar connector: web OAuth (redirect flow) + windowed polling sync.
+ * Token refresh / invalid_grant handling follows nspady/google-calendar-mcp (MIT).
+ */
+import { calendar_v3, calendar as googleCalendar } from "@googleapis/calendar";
+import { type DB, type CalendarEventInput, replaceCalendarWindow } from "@steward/core";
+import { OAuth2Client } from "google-auth-library";
+import type { IntegrationStore } from "./store.ts";
+
+export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.readonly"];
+
+export interface GoogleConfig {
+  clientId?: string;
+  clientSecret?: string;
+  publicUrl: string;
+}
+
+interface GoogleCredentials {
+  refresh_token: string;
+}
+
+export const googleConfigured = (c: GoogleConfig) => Boolean(c.clientId && c.clientSecret);
+const redirectUri = (c: GoogleConfig) => `${c.publicUrl.replace(/\/$/, "")}/connectors/google/callback`;
+
+function client(c: GoogleConfig): OAuth2Client {
+  if (!googleConfigured(c)) throw new Error("Google isn't configured: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET");
+  return new OAuth2Client({ clientId: c.clientId, clientSecret: c.clientSecret, redirectUri: redirectUri(c) });
+}
+
+export function googleAuthUrl(c: GoogleConfig, state: string): string {
+  return client(c).generateAuthUrl({
+    access_type: "offline",
+    prompt: "consent", // always return a refresh token
+    scope: GOOGLE_SCOPES,
+    state,
+    include_granted_scopes: true,
+  });
+}
+
+export async function completeGoogleAuth(c: GoogleConfig, store: IntegrationStore, code: string): Promise<{ email?: string }> {
+  const oauth = client(c);
+  const { tokens } = await oauth.getToken(code);
+  if (!tokens.refresh_token) throw new Error("Google returned no refresh token. Remove Steward's access in your Google account and try again.");
+  let email: string | undefined;
+  if (tokens.access_token) {
+    const info = await oauth.getTokenInfo(tokens.access_token).catch(() => null);
+    email = info?.email;
+  }
+  await store.save("google", {
+    credentials: { refresh_token: tokens.refresh_token } satisfies GoogleCredentials,
+    meta: { email, calendars: ["primary"], connectedAt: new Date().toISOString(), lastError: null },
+    status: "connected",
+  });
+  return { email };
+}
+
+async function authedCalendar(c: GoogleConfig, store: IntegrationStore): Promise<calendar_v3.Calendar | null> {
+  const integ = await store.get<GoogleCredentials>("google");
+  if (!integ?.credentials?.refresh_token || integ.status !== "connected") return null;
+  const oauth = client(c);
+  oauth.setCredentials({ refresh_token: integ.credentials.refresh_token });
+  return googleCalendar({ version: "v3", auth: oauth });
+}
+
+export async function listGoogleCalendars(c: GoogleConfig, store: IntegrationStore) {
+  const cal = await authedCalendar(c, store);
+  if (!cal) return [];
+  const res = await cal.calendarList.list({ minAccessRole: "reader" });
+  return (res.data.items ?? []).map((i) => ({ id: i.id!, summary: i.summaryOverride ?? i.summary ?? i.id!, primary: Boolean(i.primary) }));
+}
+
+function toEvent(calendarId: string, e: calendar_v3.Schema$Event): CalendarEventInput | null {
+  const allDay = Boolean(e.start?.date && !e.start?.dateTime);
+  const start = e.start?.dateTime ?? (e.start?.date ? `${e.start.date}T00:00:00Z` : null);
+  const end = e.end?.dateTime ?? (e.end?.date ? `${e.end.date}T00:00:00Z` : null);
+  if (!e.id || !start || !end) return null;
+  return {
+    id: `${calendarId}:${e.id}`,
+    calendarId,
+    summary: e.summary ?? null,
+    location: e.location ?? null,
+    start: new Date(start),
+    end: new Date(end),
+    allDay,
+    busy: e.transparency !== "transparent",
+    status: e.status ?? "confirmed",
+  };
+}
+
+/** Mirror [now-1d, now+14d] of the selected calendars. Returns the number of events stored. */
+export async function syncGoogleCalendar(c: GoogleConfig, store: IntegrationStore, db: DB, now = new Date()): Promise<number> {
+  const cal = await authedCalendar(c, store);
+  if (!cal) return 0;
+  const integ = await store.get("google");
+  const calendars = (integ?.meta.calendars as string[] | undefined) ?? ["primary"];
+  const from = new Date(now.getTime() - 86_400_000);
+  const to = new Date(now.getTime() + 14 * 86_400_000);
+  let total = 0;
+  try {
+    for (const calendarId of calendars) {
+      const events: CalendarEventInput[] = [];
+      let pageToken: string | undefined;
+      do {
+        const res = await cal.events.list({
+          calendarId,
+          timeMin: from.toISOString(),
+          timeMax: to.toISOString(),
+          singleEvents: true,
+          showDeleted: false,
+          maxResults: 250,
+          pageToken,
+        });
+        for (const e of res.data.items ?? []) {
+          const ev = toEvent(calendarId, e);
+          if (ev && ev.status !== "cancelled") events.push(ev);
+        }
+        pageToken = res.data.nextPageToken ?? undefined;
+      } while (pageToken);
+      await replaceCalendarWindow(db, calendarId, from, to, events);
+      total += events.length;
+    }
+    await store.save("google", { lastSyncAt: now, meta: { lastError: null } });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // invalid_grant = the user revoked access or the token expired: surface it, stop retrying.
+    const revoked = /invalid_grant/i.test(msg);
+    await store.save("google", { status: revoked ? "needs_reconnect" : "connected", meta: { lastError: msg.slice(0, 300) } });
+    if (!revoked) throw err;
+  }
+  return total;
+}

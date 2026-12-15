@@ -1,0 +1,5 @@
+# Put your domain here. Caddy gets and renews the TLS certificate automatically.
+steward.example.com {
+	encode gzip
+	reverse_proxy server:8080
+}

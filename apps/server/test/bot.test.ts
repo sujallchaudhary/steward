@@ -1,4 +1,4 @@
-import { type DB, currentMode, updateProfile } from "@steward/core";
+import { type DB, createTask, currentMode, updateProfile } from "@steward/core";
 import { createTestDb } from "@steward/core/testing";
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -112,6 +112,53 @@ describe("bot", () => {
   });
 });
 
+function callbackUpdate(chatId: number, data: string) {
+  return {
+    update_id: updateId++,
+    callback_query: {
+      id: String(updateId),
+      chat_instance: "ci",
+      from: { id: chatId, is_bot: false, first_name: "U" },
+      data,
+      message: {
+        message_id: 77,
+        date: Math.floor(NOW.getTime() / 1000),
+        chat: { id: chatId, type: "private" as const, first_name: "U" },
+        text: "nudge",
+      },
+    },
+  };
+}
+
+describe("buttons", () => {
+  it("/free offers options as buttons, and pressing one starts focus without the LLM", async () => {
+    await createTask(db, { title: "Reply to landlord", estMin: 15 }, NOW);
+    const calls: string[] = [];
+    const bot = makeBot();
+    bot.api.config.use(async (_p, method, payload) => {
+      calls.push(method);
+      if (method === "sendMessage") sent.push(payload as { chat_id: number; text: string });
+      return { ok: true, result: true } as never;
+    });
+    await bot.handleUpdate(textUpdate(ME, "/free 30 low"));
+    const markup = (sent.at(-1) as unknown as { reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> } }).reply_markup;
+    const taskButton = markup.inline_keyboard[0]![0]!.callback_data;
+    expect(taskButton).toMatch(/^f:t:[0-9a-f]{8}:15$/);
+
+    await bot.handleUpdate(callbackUpdate(ME, taskButton));
+    expect((await currentMode(db, NOW))?.note).toBe("Reply to landlord");
+    expect(calls).toContain("answerCallbackQuery");
+    expect(calls).toContain("editMessageReplyMarkup"); // keyboard removed: one press only
+    expect(agentCalls).toEqual([]);
+  });
+
+  it("ignores button presses from anyone else", async () => {
+    const before = await currentMode(db, NOW);
+    await makeBot().handleUpdate(callbackUpdate(999, "f:r:-:30"));
+    expect(await currentMode(db, NOW)).toEqual(before);
+  });
+});
+
 describe("chunkText", () => {
   it("splits long text on line boundaries", () => {
     const text = Array.from({ length: 10 }, (_, i) => `line ${i} ${"x".repeat(50)}`).join("\n");
@@ -128,6 +175,7 @@ describe("env", () => {
       TELEGRAM_BOT_TOKEN: "123456:abcdefghijklmnopqrstuv",
       DATABASE_URL: "postgres://u:p@localhost:5432/steward",
       TELEGRAM_ALLOWED_CHAT_ID: "",
+      APP_SECRET: "x".repeat(32),
     });
     expect(env.TELEGRAM_ALLOWED_CHAT_ID).toBeUndefined();
     expect(env.PORT).toBe(8080);

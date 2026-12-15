@@ -12,11 +12,14 @@
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env apps/server/src/index.ts",
     "start": "tsx apps/server/src/index.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
-    "db:up": "docker compose -f infra/docker-compose.yml up -d postgres"
+    "db:up": "docker compose -f infra/docker-compose.yml up -d postgres",
+    "web:dev": "npm run dev -w @steward/web",
+    "web:build": "npm run build -w @steward/web",
+    "preview": "tsx scripts/preview.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -8,7 +8,18 @@ const schema = z.object({
   PORT: z.coerce.number().int().default(8080),
   /** Guardrail: max estimated Claude spend per local day. */
   DAILY_LLM_BUDGET_USD: z.coerce.number().positive().default(2),
+  /** Guardrail: separate allowance for background work (observer, rituals), inside the daily cap. */
+  PROACTIVE_DAILY_BUDGET_USD: z.coerce.number().positive().default(0.5),
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error"]).default("info"),
+  /** Encrypts connector credentials and signs sessions. Generate with: openssl rand -base64 32 */
+  APP_SECRET: z.string().min(32, "APP_SECRET must be at least 32 characters (openssl rand -base64 32)"),
+  /** Where the dashboard is reachable (login links, OAuth redirects). */
+  PUBLIC_URL: z.string().url().default("http://localhost:8080"),
+  /** Google OAuth client (type "Web application"); redirect URI = PUBLIC_URL + /connectors/google/callback */
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  /** Optional: Nace Drex key for fast decisions (can also be set from the Connectors page). */
+  NACE_API_KEY: z.string().optional(),
 });
 
 export type Env = z.infer<typeof schema>;

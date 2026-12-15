@@ -6,57 +6,81 @@ Single user, self-hosted, TypeScript. Product plan: `docs/PLAN.md`. What we reus
 
 ## Status
 
-**Phase 0 (foundations): done.** You can chat with the bot, and it creates and updates tasks, goals and modes in Postgres, runs onboarding, and remembers your "Manual of Me".
-Next: Phase 1 (morning brief, evening check-out, `/free`, replanning, Google Calendar).
+**Phase 0 (foundations) and Phase 1 (chief of staff core) are done:**
+- **Chat** in Telegram or the dashboard. It captures tasks, promises, follow-ups, goals, ideas and decisions, and replans your day.
+- **Rituals:** a morning brief (3 priorities that fit your calendar) and an evening check-out (plan vs. actual).
+- **Proactive engine:** checks every 5 minutes, prepares the work (for example a ready-to-send draft for a promise that's due), and messages you only when it's worth it. Quiet hours, focus and break modes, snooze, a daily interruption budget, and "fewer of these" feedback all hold it back.
+- **Second brain:** notes, ideas, and decisions with their reasons, plus full-text recall over notes and every past conversation ("that AI tutor idea from last month").
+- **Recurring tasks:** "weekly:MO,TH", "monthly:last", "monthly:2TH"…
+- **Google Calendar** (read-only), shown as free time and agenda.
+- **Dashboard:** Today, Tasks, Goals, Second brain, Proactive inbox, Usage & audit, Connectors, Settings.
 
-## Quick start (local)
+Next: Phase 2 (Mac + iPhone activity tracking).
+
+## Try the dashboard (no setup)
+
+```bash
+npm install && npm run web:build && npm run preview
+```
+This uses demo data and in-memory Postgres; no Docker, Telegram or API key needed. Open one of the printed sign-in links.
+
+## Quick start (local, real)
 
 Requirements: Node 24+, Docker Desktop (running).
 
 ```bash
-cp .env.example .env          # add TELEGRAM_BOT_TOKEN (from @BotFather) and ANTHROPIC_API_KEY
+cp .env.example .env          # TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, APP_SECRET (openssl rand -base64 32)
 npm install
 npm run db:up                 # Postgres on localhost:5432
-npm run dev                   # migrates the DB, starts the bot (long polling) + http :8080
+npm run web:build             # dashboard (served by the server at :8080)
+npm run dev                   # migrates, starts bot + jobs + http :8080
 ```
 
-1. Message your bot. Because `TELEGRAM_ALLOWED_CHAT_ID` is empty, it replies with your chat id.
-2. Put that id in `.env`. `npm run dev` restarts automatically on code changes, but restart it yourself after editing `.env`.
-3. Say hi. It starts a short onboarding.
+1. Message your bot. It replies with your chat id. Put it in `TELEGRAM_ALLOWED_CHAT_ID` and restart.
+2. Say hi to start onboarding.
+3. Send `/login` for a one-time dashboard link.
+4. Optional: connect Google Calendar on the Connectors page (needs `GOOGLE_CLIENT_ID`/`SECRET`, see `.env.example`).
 
-Shortcuts that don't use the LLM: `/tasks`, `/focus 90m`, `/break 2h`, `/back`, `/help`.
+Working on the UI: set `PUBLIC_URL=http://localhost:5173`, then run `npm run web:dev` next to `npm run dev`.
+
+### Telegram commands
+`/today` · `/free 45 low` · `/plan` (brief now) · `/checkout` · `/focus 90m` · `/break 2h` · `/back` · `/pause` · `/tasks` · `/login` · `/help`
+Everything else is plain conversation.
 
 ## Deploy (VPS)
 
 ```bash
 git clone <your repo> /opt/steward && cd /opt/steward
-cp .env.example .env          # set POSTGRES_PASSWORD, bot token, chat id, API key
+cp .env.example .env          # production values; PUBLIC_URL=https://your-domain
+# edit infra/Caddyfile → your domain (Caddy handles HTTPS)
 docker compose -f infra/docker-compose.yml --profile app up -d --build
 ```
-
-The bot uses long polling, so no public URL or TLS is needed yet. Caddy arrives with the dashboard and ingest endpoints. Set up nightly encrypted backups with `scripts/backup.sh` (instructions inside).
+Nightly encrypted backups: `scripts/backup.sh` (instructions inside).
 
 ## Development
 
 ```bash
-npm test            # vitest; uses in-process Postgres (PGlite), no Docker needed
-npm run typecheck
+npm test            # vitest with in-process Postgres (PGlite); no Docker needed
+npm run typecheck   # server packages + web app
 npm run db:generate # after editing packages/core/src/db/schema.ts
 ```
 
 ## Layout
 
 ```
-packages/core     Drizzle schema + migrations, domain services, time utils, planning (slots)
-packages/brain    Claude agent: system prompt, state snapshot, tools, guardrails, model routes
-apps/server       Telegram bot (grammY), HTTP (Hono), entrypoint
-infra/            Dockerfile, docker-compose
-scripts/          backup.sh
+packages/core     schema + migrations, domain services, planning (slots, recurrence), matters, detectors
+packages/brain    agent + tools, rituals, proactive observer, decider (Nace → Claude Haiku), prompts, models
+apps/server       Telegram bot, HTTP API + auth, connectors (Google), pg-boss jobs
+apps/web          dashboard (Vite + React + Tailwind)
+infra/ scripts/   Docker, Caddy, backups, demo preview
 ```
 
 ## Guardrails
 
-- **Telegram:** answers only `TELEGRAM_ALLOWED_CHAT_ID` and ignores everyone else.
+- **Telegram:** answers only `TELEGRAM_ALLOWED_CHAT_ID` (messages and button presses) and ignores everyone else.
+- **Dashboard:** one-time login links from Telegram, then an HttpOnly signed session cookie (Secure over HTTPS). Connector credentials are AES-256-GCM encrypted at rest. The Google OAuth `state` is signed.
+- **Memory:** notes and the Manual of Me must quote your own words exactly, so injected content can't plant "facts" about you. Calendar titles and web content are wrapped as untrusted data.
+- **Proactivity:** code decides delivery (quiet hours, modes, snooze, daily interruption budget, "fewer of these"). Background work has its own allowance (`PROACTIVE_DAILY_BUDGET_USD`) and reserves the worst-case cost before each call. The third-party decider (Nace) only ever sees anonymous features, never task text.
 - **Tool calls:** every one is audited in `tool_calls`. There are no delete tools, only "dropped". A Manual of Me rewrite can't silently remove more than half of it.
 - **Spending:** usage and cost are logged in `llm_usage`. A daily cap (`DAILY_LLM_BUDGET_USD`) pauses replies from the model, while the shortcuts keep working.
 - **Input:** messages are capped at 8k chars. The agent stops after 10 tool steps per message.

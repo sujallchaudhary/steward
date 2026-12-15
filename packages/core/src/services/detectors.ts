@@ -1,0 +1,111 @@
+/**
+ * Deterministic detectors: turn the current state into matter candidates. No LLM here.
+ * Evidence holds only *material* fields, so a matter re-notifies only when something real changed.
+ */
+import { and, eq, inArray, isNotNull, lte, notInArray, or } from "drizzle-orm";
+import type { DB } from "../db/client.ts";
+import { type MatterImpact, tasks } from "../db/schema.ts";
+import { formatLocalShort } from "../time.ts";
+import type { MatterCandidate } from "./matters.ts";
+import type { DayContext } from "./today.ts";
+import { minuteToHHmm } from "../planning/slots.ts";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected"] as const;
+
+export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCandidate[]> {
+  const { now, tz } = ctx;
+  const out: MatterCandidate[] = [];
+
+  // 1. Promises and important tasks coming due (commitments get a longer lead time).
+  const soon = await db
+    .select()
+    .from(tasks)
+    .where(
+      and(
+        notInArray(tasks.status, ["done", "dropped", "waiting"]),
+        isNotNull(tasks.dueAt),
+        lte(tasks.dueAt, new Date(now.getTime() + 36 * HOUR)),
+        or(eq(tasks.kind, "commitment"), inArray(tasks.priority, [1, 2]), lte(tasks.dueAt, new Date(now.getTime() + 6 * HOUR))),
+      ),
+    );
+  for (const t of soon) {
+    if (t.snoozedUntil && t.snoozedUntil > now) continue;
+    const until = t.dueAt!.getTime() - now.getTime();
+    const lead = t.kind === "commitment" ? 36 * HOUR : 24 * HOUR;
+    if (until > lead) continue;
+    const impact: MatterImpact = until < 6 * HOUR ? "high" : until < DAY ? "medium" : "low";
+    out.push({
+      key: `due_soon:${t.id}`,
+      type: "due_soon",
+      impact,
+      deadline: t.dueAt,
+      taskId: t.id,
+      // Overdue is a material change; so is the deadline moving.
+      evidence: { due: t.dueAt, overdue: until < 0, status: t.status, title: t.title },
+      summary: `${t.kind === "commitment" ? `Promise${t.person ? ` to ${t.person}` : ""}` : "Task"} "${t.title}" ${until < 0 ? "is overdue" : `is due ${formatLocalShort(t.dueAt!, tz)}`}`,
+    });
+  }
+
+  // 2. Things the user is waiting on: chase at most weekly.
+  for (const t of ctx.waitingOn) {
+    const days = Math.floor((now.getTime() - t.updatedAt.getTime()) / DAY);
+    if (days < 3) continue;
+    out.push({
+      key: `follow_up:${t.id}`,
+      type: "follow_up",
+      impact: t.dueAt && t.dueAt < now ? "medium" : "low",
+      deadline: t.dueAt,
+      taskId: t.id,
+      evidence: { week: Math.floor(days / 7), due: t.dueAt, status: t.status },
+      summary: `Waiting ${days} days on "${t.title}"${t.person ? ` from ${t.person}` : ""}`,
+    });
+  }
+
+  // 3. A sizeable free gap is about to start, there's unfinished planned work, and no mode is set.
+  const plannedLeft = (ctx.plan?.priorities ?? []).filter((p) => !ctx.completedToday.some((c) => c.title === p.title)).length;
+  const gap = ctx.gaps.find((g) => g.start >= ctx.minuteNow && g.start - ctx.minuteNow <= 15 && g.end - g.start >= 45);
+  if (gap && !ctx.mode && plannedLeft > 0) {
+    out.push({
+      key: `free_gap:${ctx.day}:${gap.start}`,
+      type: "free_gap",
+      impact: "low",
+      deadline: null,
+      evidence: { start: gap.start, end: gap.end, plannedLeft },
+      summary: `Free ${minuteToHHmm(gap.start)}-${minuteToHHmm(gap.end)} with ${plannedLeft} planned item${plannedLeft > 1 ? "s" : ""} left`,
+    });
+  }
+
+  // 4. Mid-afternoon and none of today's priorities are done: offer a rescue plan (once a day).
+  if (ctx.plan && ctx.plan.priorities.length && ctx.minuteNow >= 15 * 60 && ctx.minuteNow < 18 * 60) {
+    const done = ctx.plan.priorities.filter((p) => ctx.completedToday.some((c) => c.title === p.title)).length;
+    if (done === 0 && !ctx.mode) {
+      out.push({
+        key: `plan_slipping:${ctx.day}`,
+        type: "plan_slipping",
+        impact: "low",
+        deadline: null,
+        evidence: { day: ctx.day, done },
+        summary: `It's afternoon and none of today's ${ctx.plan.priorities.length} priorities are done`,
+      });
+    }
+  }
+
+  // 5. Goals untouched for 10+ days: at most once a week per goal.
+  for (const g of ctx.neglectedGoals) {
+    const since = g.lastTouchedAt ?? g.createdAt;
+    const days = Math.floor((now.getTime() - since.getTime()) / DAY);
+    if (days < 10) continue;
+    out.push({
+      key: `goal_neglected:${g.id}`,
+      type: "goal_neglected",
+      impact: "low",
+      deadline: null,
+      evidence: { week: Math.floor(days / 7) },
+      summary: `Goal "${g.title}" untouched for ${days} days`,
+    });
+  }
+  return out;
+}

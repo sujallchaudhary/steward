@@ -16,6 +16,8 @@ export const ROUTES = {
   chat: { model: env("STEWARD_CHAT_MODEL", "claude-opus-5-5"), effort: "low", maxTokens: 16_000 },
   plan: { model: env("STEWARD_PLAN_MODEL", "claude-opus-5-5"), effort: "medium", maxTokens: 16_000 },
   review: { model: env("STEWARD_REVIEW_MODEL", "claude-opus-5-5"), effort: "high", maxTokens: 32_000 },
+  /** Proactive observer: prepares drafts for matters. Low effort keeps background work cheap. */
+  observe: { model: env("STEWARD_OBSERVE_MODEL", "claude-opus-5-5"), effort: "low", maxTokens: 4_000 },
   classify: { model: env("STEWARD_CLASSIFY_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 4_000 },
 } satisfies Record<string, Route>;
 
@@ -46,4 +48,9 @@ export function estimateCostUsd(model: string, u: TokenUsage): number {
     (u.cache_read_input_tokens ?? 0) * p.cacheRead +
     u.output_tokens * p.output;
   return cost / 1_000_000;
+}
+
+/** Worst-case cost of one call on a route: full max_tokens output plus `inputTokens` uncached. */
+export function worstCaseUsd(route: Route, inputTokens: number): number {
+  return estimateCostUsd(route.model, { input_tokens: inputTokens, output_tokens: route.maxTokens });
 }

@@ -9,8 +9,9 @@ export async function appendMessage(
   role: StoredMessage["role"],
   content: string,
   telegramMessageId?: number,
+  at = new Date(),
 ): Promise<StoredMessage> {
-  const [row] = await db.insert(messages).values({ role, content, telegramMessageId }).returning();
+  const [row] = await db.insert(messages).values({ role, content, telegramMessageId, createdAt: at }).returning();
   return row!;
 }
 

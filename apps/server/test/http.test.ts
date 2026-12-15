@@ -1,0 +1,157 @@
+import { type DB, createTask, integrations, updateProfile } from "@steward/core";
+import { createTestDb } from "@steward/core/testing";
+import pino from "pino";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { decryptJson, encryptJson, sign, verify } from "../src/crypto.ts";
+import { createHttpApp, createLoginLink } from "../src/http.ts";
+import { IntegrationStore } from "../src/integrations/store.ts";
+
+let db: DB;
+let close: () => Promise<void>;
+const SECRET = "s".repeat(40);
+const NOW = new Date("2026-12-16T05:00:00Z");
+let app: ReturnType<typeof createHttpApp>;
+let store: IntegrationStore;
+
+beforeAll(async () => {
+  ({ db, close } = await createTestDb());
+  await updateProfile(db, { timezone: "Asia/Kolkata" });
+  store = new IntegrationStore(db, SECRET);
+  app = createHttpApp({
+    db,
+    env: {
+      APP_SECRET: SECRET,
+      PUBLIC_URL: "https://steward.example.com",
+      DAILY_LLM_BUDGET_USD: 2,
+      PROACTIVE_DAILY_BUDGET_USD: 0.5,
+      NACE_API_KEY: undefined,
+      TELEGRAM_ALLOWED_CHAT_ID: 42,
+    },
+    store,
+    google: { clientId: "cid.apps.googleusercontent.com", clientSecret: "gsecret", publicUrl: "https://steward.example.com" },
+    log: pino({ level: "silent" }),
+    chat: async (t) => `echo ${t}`,
+    now: () => NOW,
+  });
+});
+afterAll(() => close());
+
+async function login(): Promise<string> {
+  const link = await createLoginLink(db, "https://steward.example.com", NOW);
+  const res = await app.request(link.replace("https://steward.example.com", ""));
+  expect(res.status).toBe(302);
+  const cookie = res.headers.get("set-cookie") ?? "";
+  expect(cookie).toMatch(/HttpOnly/i);
+  expect(cookie).toMatch(/Secure/i);
+  return cookie.split(";")[0]!;
+}
+
+describe("auth", () => {
+  it("rejects API calls without a session", async () => {
+    const res = await app.request("/api/overview");
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as { hint: string }).hint).toMatch(/\/login/);
+  });
+
+  it("one-time links work once", async () => {
+    const link = (await createLoginLink(db, "https://steward.example.com", NOW)).replace("https://steward.example.com", "");
+    expect((await app.request(link)).status).toBe(302);
+    expect((await app.request(link)).status).toBe(401);
+  });
+
+  it("serves the overview, tasks and chat once signed in", async () => {
+    const cookie = await login();
+    await createTask(db, { title: "Ship Phase 1", priority: 2 }, NOW);
+    const overview = (await (await app.request("/api/overview", { headers: { cookie } })).json()) as {
+      day: { date: string; ranked: Array<{ title: string }> };
+      free: unknown[];
+    };
+    expect(overview.day.date).toBe("2026-12-16");
+    expect(overview.day.ranked[0]?.title).toBe("Ship Phase 1");
+
+    const created = await app.request("/api/tasks", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Book dentist", due: "2026-12-18" }),
+    });
+    expect(created.status).toBe(201);
+
+    const chat = await app.request("/api/chat", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ text: "hi" }),
+    });
+    expect(((await chat.json()) as { reply: string }).reply).toBe("echo hi");
+  });
+
+  it("validates settings", async () => {
+    const cookie = await login();
+    const bad = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ timezone: "Mars/Base" }),
+    });
+    expect(bad.status).toBe(400);
+    const ok = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ settings: { nudgeBudget: 2, quietHours: { start: "23:00", end: "07:30" } } }),
+    });
+    expect(((await ok.json()) as { settings: { nudgeBudget: number; morningBriefTime: string } }).settings).toMatchObject({
+      nudgeBudget: 2,
+      morningBriefTime: "08:00",
+    });
+  });
+});
+
+describe("connectors", () => {
+  it("stores the Nace key encrypted and reports status", async () => {
+    const cookie = await login();
+    const bad = await app.request("/api/connectors/nace", {
+      method: "PUT",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: "sk-something-else" }),
+    });
+    expect(bad.status).toBe(400);
+    await app.request("/api/connectors/nace", {
+      method: "PUT",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: "nace_sk_test1234567890" }),
+    });
+    const [row] = await db.select().from(integrations);
+    expect(row?.credentialsEnc).not.toContain("nace_sk_test"); // encrypted at rest
+    expect((await store.get<{ apiKey: string }>("nace"))?.credentials?.apiKey).toBe("nace_sk_test1234567890");
+
+    const list = (await (await app.request("/api/connectors", { headers: { cookie } })).json()) as Array<{ id: string; status: string }>;
+    expect(list.find((c) => c.id === "nace")?.status).toBe("connected");
+    expect(list.find((c) => c.id === "telegram")?.status).toBe("connected");
+    expect(list.find((c) => c.id === "google")?.status).toBe("disconnected");
+  });
+
+  it("starts Google OAuth with a signed state and the right redirect URI", async () => {
+    const cookie = await login();
+    const res = await app.request("/connectors/google/start", { headers: { cookie } });
+    expect(res.status).toBe(302);
+    const url = new URL(res.headers.get("location")!);
+    expect(url.hostname).toBe("accounts.google.com");
+    expect(url.searchParams.get("redirect_uri")).toBe("https://steward.example.com/connectors/google/callback");
+    expect(url.searchParams.get("access_type")).toBe("offline");
+    expect(verify(SECRET, url.searchParams.get("state")!, NOW.getTime())).toBe("google");
+
+    const forged = await app.request("/connectors/google/callback?code=x&state=forged.state", { headers: { cookie } });
+    expect(forged.status).toBe(400);
+  });
+});
+
+describe("crypto", () => {
+  it("round-trips and detects tampering", () => {
+    const blob = encryptJson(SECRET, { refresh_token: "abc" });
+    expect(decryptJson<{ refresh_token: string }>(SECRET, blob).refresh_token).toBe("abc");
+    const tampered = blob.slice(0, -2) + (blob.endsWith("A") ? "BB" : "AA");
+    expect(() => decryptJson(SECRET, tampered)).toThrow();
+    const token = sign(SECRET, "owner", 1000, 0);
+    expect(verify(SECRET, token, 500)).toBe("owner");
+    expect(verify(SECRET, token, 2000)).toBeNull(); // expired
+    expect(verify("x".repeat(40), token, 500)).toBeNull(); // wrong key
+  });
+});

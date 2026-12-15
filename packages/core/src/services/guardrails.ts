@@ -5,7 +5,7 @@
  * src/shared/untrusted.ts and src/server/redaction.ts), Apache-2.0, Copyright 2026 n8n GmbH.
  * See THIRD_PARTY_NOTICES.md.
  */
-import { gte, sql } from "drizzle-orm";
+import { and, gte, inArray, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import { llmUsage, toolCalls } from "../db/schema.ts";
 
@@ -103,11 +103,35 @@ export async function recordUsage(db: DB, u: UsageRecord): Promise<void> {
   await db.insert(llmUsage).values(u);
 }
 
-/** Estimated LLM spend (USD) since `since`. */
-export async function spendSince(db: DB, since: Date): Promise<number> {
+/** Estimated LLM spend (USD) since `since`, optionally only for some routes. */
+export async function spendSince(db: DB, since: Date, routes?: string[]): Promise<number> {
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(${llmUsage.costUsd}), 0)::float8` })
     .from(llmUsage)
-    .where(gte(llmUsage.createdAt, since));
+    .where(routes?.length ? and(gte(llmUsage.createdAt, since), inArray(llmUsage.route, routes)) : gte(llmUsage.createdAt, since));
   return Number(row?.total ?? 0);
+}
+
+/** Spend per local day and route, for the Usage page. */
+export async function usageByDay(db: DB, since: Date, tz: string) {
+  const day = sql<string>`to_char(${llmUsage.createdAt} at time zone ${tz}, 'YYYY-MM-DD')`;
+  return db
+    .select({
+      day,
+      route: llmUsage.route,
+      costUsd: sql<number>`sum(${llmUsage.costUsd})::float8`,
+      requests: sql<number>`count(*)::int`,
+      inputTokens: sql<number>`sum(${llmUsage.inputTokens})::int`,
+      outputTokens: sql<number>`sum(${llmUsage.outputTokens})::int`,
+      cacheReadTokens: sql<number>`sum(${llmUsage.cacheReadTokens})::int`,
+    })
+    .from(llmUsage)
+    .where(gte(llmUsage.createdAt, since))
+    // Positional GROUP BY: the tz parameter would otherwise make SELECT and GROUP BY differ ($1 vs $n).
+    .groupBy(sql`1`, sql`2`)
+    .orderBy(sql`1`);
+}
+
+export async function recentToolCalls(db: DB, limit = 100) {
+  return db.select().from(toolCalls).orderBy(sql`${toolCalls.id} desc`).limit(limit);
 }

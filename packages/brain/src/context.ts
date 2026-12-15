@@ -4,6 +4,8 @@
  * history stays append-only.
  */
 import {
+  buildDayContext,
+  renderDay,
   type DB,
   type Profile,
   calendarDaysBetween,
@@ -49,6 +51,13 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): P
     lines.push(
       `• ${shortId(t.id)} · ${t.title} · ${t.kind} · ${t.status} · ${due} · ${t.estMin ? `${t.estMin}m` : "-"} · ${t.person ?? "-"}`,
     );
+  }
+
+  const day = await buildDayContext(db, now);
+  lines.push("", renderDay(day, { short: true }));
+  const eveningTime = profile.settings.eveningCheckoutTime;
+  if (!day.eveningCheckInDone && formatLocal(now, tz).slice(-5) >= eveningTime) {
+    lines.push("Evening check-out is open: when the user reflects on the day, record it with save_check_in.");
   }
 
   return `<state>\n${lines.join("\n")}\n</state>`;

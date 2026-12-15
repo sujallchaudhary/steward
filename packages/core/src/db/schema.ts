@@ -7,8 +7,10 @@
  * - All timestamps are timestamptz (UTC). "Local day" is computed with profile.timezone.
  * - Domain data is only ever changed through typed services/tools — never freeform LLM writes.
  */
+import { type SQL, sql } from "drizzle-orm";
 import {
   bigserial,
+  customType,
   boolean,
   date,
   index,
@@ -21,6 +23,9 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+
+/** Postgres full-text search vector (generated columns only). */
+const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 const createdAt = () => ts("created_at").notNull().defaultNow();
@@ -45,6 +50,8 @@ export const LEARNING_ITEM_STATUSES = ["suggested", "queued", "in_progress", "do
 export const ACTIVITY_SOURCES = ["mac", "ios", "calendar", "manual", "inferred"] as const;
 export const ACTIVITY_INTENTS = ["planned", "unplanned", "intentional_break"] as const;
 export const INSIGHT_STATUSES = ["proposed", "confirmed", "rejected", "expired"] as const;
+export const NOTE_KINDS = ["thought", "idea", "decision", "learning", "question", "reference"] as const;
+export type NoteKind = (typeof NOTE_KINDS)[number];
 
 export type TaskKind = (typeof TASK_KINDS)[number];
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -162,8 +169,9 @@ export const messages = pgTable(
     content: text("content").notNull(),
     telegramMessageId: integer("telegram_message_id"),
     createdAt: createdAt(),
+    search: tsvector("search").generatedAlwaysAs((): SQL => sql`to_tsvector('english', ${messages.content})`),
   },
-  (t) => [index("messages_created_idx").on(t.createdAt)],
+  (t) => [index("messages_created_idx").on(t.createdAt), index("messages_search_idx").using("gin", t.search)],
 );
 
 // ---------- Day plans (each replan = new version) ----------
@@ -198,12 +206,53 @@ export const checkIns = pgTable("check_ins", {
   createdAt: createdAt(),
 });
 
-// ---------- Nudges ----------
+// ---------- Matters (proactive engine; pattern from nod's proactivity engine) ----------
+export const MATTER_STATES = ["open", "offered", "snoozed", "resolved", "dismissed"] as const;
+export type MatterState = (typeof MATTER_STATES)[number];
+export const MATTER_IMPACTS = ["low", "medium", "high"] as const;
+export type MatterImpact = (typeof MATTER_IMPACTS)[number];
+
+/**
+ * One row per real-world matter ("promise to Priya due Thu", "waiting on landlord for 4 days").
+ * The model judges usefulness and prepares the work; code decides if/when to interrupt.
+ * A matter re-notifies only when its evidence fingerprint changes materially.
+ */
+export const matters = pgTable(
+  "matters",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Stable identity, e.g. "commitment_due:<taskId>". */
+    key: text("key").notNull(),
+    type: text("type").notNull(),
+    state: text("state", { enum: MATTER_STATES }).notNull().default("open"),
+    impact: text("impact", { enum: MATTER_IMPACTS }).notNull().default("medium"),
+    deadline: ts("deadline"),
+    /** Hash of the evidence the last assessment saw. */
+    evidenceHash: text("evidence_hash").notNull(),
+    /** Short human summary (shown in nudges). */
+    summary: text("summary").notNull(),
+    /** The prepared work: draft message, checklist, plan. */
+    prepared: text("prepared"),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "cascade" }),
+    nextCheck: ts("next_check"),
+    snoozedUntil: ts("snoozed_until"),
+    offeredAt: ts("offered_at"),
+    feedback: text("feedback", { enum: ["useful", "not_useful"] }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("matters_key_uq").on(t.key), index("matters_next_check_idx").on(t.nextCheck)],
+);
+
+// ---------- Nudges (delivery log: every proactive message actually sent) ----------
 export const nudges = pgTable(
   "nudges",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    matterId: uuid("matter_id").references(() => matters.id, { onDelete: "set null" }),
     type: text("type").notNull(),
+    /** One record per "matter" (e.g. "commitment_due:<taskId>"): re-nudge only on material change. */
+    matterKey: text("matter_key"),
     trigger: jsonb("trigger").$type<Record<string, unknown>>(),
     message: text("message").notNull(),
     sentAt: ts("sent_at").notNull().defaultNow(),
@@ -211,7 +260,66 @@ export const nudges = pgTable(
     response: text("response", { enum: NUDGE_RESPONSES }),
     respondedAt: ts("responded_at"),
   },
-  (t) => [index("nudges_sent_idx").on(t.sentAt)],
+  (t) => [index("nudges_sent_idx").on(t.sentAt), index("nudges_matter_idx").on(t.matterKey)],
+);
+
+// ---------- Task completion history (incl. each occurrence of recurring tasks) ----------
+export const taskCompletions = pgTable(
+  "task_completions",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    goalId: uuid("goal_id").references(() => goals.id, { onDelete: "set null" }),
+    completedAt: ts("completed_at").notNull(),
+  },
+  (t) => [index("task_completions_at_idx").on(t.completedAt)],
+);
+
+// ---------- Calendar (mirrored from Google, read-only) ----------
+export const calendarEvents = pgTable(
+  "calendar_events",
+  {
+    /** `${calendarId}:${eventId}` (or the recurring-instance id). */
+    id: text("id").primaryKey(),
+    calendarId: text("calendar_id").notNull(),
+    summary: text("summary"),
+    location: text("location"),
+    start: ts("start").notNull(),
+    end: ts("end").notNull(),
+    allDay: boolean("all_day").notNull().default(false),
+    /** false when the event is marked "free"/transparent. */
+    busy: boolean("busy").notNull().default(true),
+    status: text("status").notNull().default("confirmed"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("calendar_events_start_idx").on(t.start)],
+);
+
+// ---------- Second brain: notes, ideas, decisions ----------
+export const notes = pgTable(
+  "notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind", { enum: NOTE_KINDS }).notNull().default("thought"),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    /** For decisions: why it was made (the thing future-you will ask about). */
+    rationale: text("rationale"),
+    tags: text("tags").array().notNull().default([]),
+    goalId: uuid("goal_id").references(() => goals.id, { onDelete: "set null" }),
+    /** Task(s) spawned from this note link back via tasks.notes, this points at the primary one. */
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    source: text("source").notNull().default("chat"),
+    archived: boolean("archived").notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    search: tsvector("search").generatedAlwaysAs(
+      (): SQL =>
+        sql`setweight(to_tsvector('english', coalesce(${notes.title}, '')), 'A') || setweight(to_tsvector('english', coalesce(${notes.body}, '') || ' ' || coalesce(${notes.rationale}, '')), 'B')`,
+    ),
+  },
+  (t) => [index("notes_search_idx").using("gin", t.search), index("notes_created_idx").on(t.createdAt)],
 );
 
 // ---------- Learning ----------

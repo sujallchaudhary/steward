@@ -1,0 +1,63 @@
+/**
+ * Shared single-call helper for pipelines (rituals, decisions): structured output, refusal fallback,
+ * usage accounting and the daily budget check live here so every caller gets them for free.
+ */
+import type Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { type DB, getProfile, localDate, localToDate, recordUsage, spendSince } from "@steward/core";
+import type { z } from "zod";
+import { FALLBACK_BETA, type Route, estimateCostUsd } from "./models.ts";
+
+export interface LlmDeps {
+  db: DB;
+  client: Anthropic;
+  now?: () => Date;
+  dailyBudgetUsd?: number;
+}
+
+export const DEFAULT_DAILY_BUDGET = 2;
+
+/** Remaining estimated budget for the user's local day (USD). */
+export async function budgetLeft(db: DB, now: Date, budgetUsd = DEFAULT_DAILY_BUDGET): Promise<number> {
+  const tz = (await getProfile(db)).timezone;
+  const start = localToDate(localDate(now, tz), "00:00", tz);
+  return budgetUsd - (await spendSince(db, start));
+}
+
+export class BudgetExceededError extends Error {}
+
+/**
+ * One structured call. Throws BudgetExceededError when today's budget is spent (callers fall back
+ * to deterministic output), and a plain Error on refusal / unparseable output.
+ */
+export async function structured<S extends z.ZodType>(
+  deps: LlmDeps,
+  opts: { route: Route; routeName: string; system: string; user: string; schema: S },
+): Promise<z.infer<S>> {
+  const now = deps.now ?? (() => new Date());
+  if ((await budgetLeft(deps.db, now(), deps.dailyBudgetUsd)) <= 0) throw new BudgetExceededError("daily LLM budget spent");
+
+  const res = await deps.client.beta.messages.parse({
+    model: opts.route.model,
+    max_tokens: opts.route.maxTokens,
+    output_config: { effort: opts.route.effort, format: betaZodOutputFormat(opts.schema) },
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
+    system: [{ type: "text", text: opts.system, cache_control: { type: "ephemeral" } }],
+    messages: [{ role: "user", content: opts.user }],
+  });
+
+  await recordUsage(deps.db, {
+    route: opts.routeName,
+    model: res.model,
+    inputTokens: res.usage.input_tokens,
+    outputTokens: res.usage.output_tokens,
+    cacheReadTokens: res.usage.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: res.usage.cache_creation_input_tokens ?? 0,
+    costUsd: estimateCostUsd(res.model, res.usage),
+  });
+
+  if (res.stop_reason === "refusal") throw new Error("model declined");
+  if (res.parsed_output == null) throw new Error(`no structured output (stop_reason=${res.stop_reason})`);
+  return res.parsed_output as z.infer<S>;
+}

@@ -1,19 +1,28 @@
-# Steward server: runs TypeScript directly with tsx (no build step).
-FROM node:24-slim
-
+# ---- Stage 1: build the dashboard ----
+FROM node:24-slim AS web
 WORKDIR /app
-ENV NODE_ENV=production
-
-# Install deps first for layer caching. --ignore-scripts: nothing at runtime needs install scripts
-# (esbuild's platform binary arrives as an optional dependency).
 COPY package.json package-lock.json ./
 COPY packages/core/package.json packages/core/
 COPY packages/brain/package.json packages/brain/
 COPY apps/server/package.json apps/server/
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY apps/web/package.json apps/web/
+RUN npm ci --ignore-scripts
+COPY apps/web ./apps/web
+RUN npm run build -w @steward/web
 
+# ---- Stage 2: server (runs TypeScript directly with tsx) ----
+FROM node:24-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package.json package-lock.json ./
+COPY packages/core/package.json packages/core/
+COPY packages/brain/package.json packages/brain/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY packages ./packages
-COPY apps ./apps
+COPY apps/server ./apps/server
+COPY --from=web /app/apps/web/dist ./apps/web/dist
 
 USER node
 EXPOSE 8080

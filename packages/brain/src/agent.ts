@@ -97,7 +97,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   }
 
   const history = await recentMessages(db, deps.historyLimit ?? 20);
-  await appendMessage(db, "user", userText, meta.telegramMessageId);
+  await appendMessage(db, "user", userText, meta.telegramMessageId, at);
 
   const route = ROUTES.chat;
   const runner = client.beta.messages.toolRunner({
@@ -149,6 +149,6 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   else if (final.stop_reason === "tool_use") text = "I ran out of steps on that one. Can you break it into smaller requests?";
   else text = extractText(final) || "Done.";
 
-  await appendMessage(db, "assistant", text);
+  await appendMessage(db, "assistant", text, undefined, now());
   return { text, stopReason: final?.stop_reason ?? null, costUsd, usage };
 }

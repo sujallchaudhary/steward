@@ -38,3 +38,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## Dex (prompt ideas only, no code)
 - Source: https://github.com/davekilleen/Dex. License: MIT.
 - The date-accuracy rules, the "never invent results" rule, and confirm-before-creating for inferred commitments in `packages/brain/src/prompts.ts` are adapted from its CLAUDE.md and skills.
+  - The proactivity design (one record per matter, evidence fingerprints, "model judges usefulness, code decides delivery", proactive allowance with worst-case reservation) follows `docs/src/content/docs/how-it-works/proactivity.md`; implemented independently in `packages/core/src/services/matters.ts` and `packages/brain/src/observer.ts`.
+
+## Tududi (recurrence)
+- Ported: `backend/modules/tasks/recurringTaskService.js` (date arithmetic) → `packages/core/src/planning/recurrence.ts`. MIT, as above.
+
+## google-calendar-mcp (pattern)
+- Source: https://github.com/nspady/google-calendar-mcp. License: MIT.
+- Followed its OAuth refresh / `invalid_grant` handling in `apps/server/src/integrations/google.ts` (no code copied).

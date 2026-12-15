@@ -1,0 +1,41 @@
+import { useQuery } from "@tanstack/react-query";
+import { Suspense, lazy } from "react";
+import { Layout, SignIn } from "./components/Layout.tsx";
+import { Spinner } from "./components/ui.tsx";
+import { api } from "./lib/api.ts";
+import { usePath } from "./lib/router.tsx";
+import { Brain } from "./pages/Brain.tsx";
+import { Connectors } from "./pages/Connectors.tsx";
+import { Goals } from "./pages/Goals.tsx";
+import { Inbox } from "./pages/Inbox.tsx";
+import { Settings } from "./pages/Settings.tsx";
+import { Tasks } from "./pages/Tasks.tsx";
+import { Today } from "./pages/Today.tsx";
+// Recharts is heavy: load the Usage page on demand.
+const Usage = lazy(() => import("./pages/Usage.tsx").then((m) => ({ default: m.Usage })));
+
+const PAGES: Record<string, React.ComponentType> = {
+  "/": Today,
+  "/tasks": Tasks,
+  "/goals": Goals,
+  "/brain": Brain,
+  "/inbox": Inbox,
+  "/usage": Usage,
+  "/connectors": Connectors,
+  "/settings": Settings,
+};
+
+export function App() {
+  const path = usePath();
+  const session = useQuery({ queryKey: ["session"], queryFn: () => api.get<{ authenticated: boolean }>("/api/session"), staleTime: Infinity });
+  if (session.isLoading) return <Spinner />;
+  if (!session.data?.authenticated) return <SignIn />;
+  const Page = PAGES[path] ?? Today;
+  return (
+    <Layout>
+      <Suspense fallback={<Spinner />}>
+        <Page />
+      </Suspense>
+    </Layout>
+  );
+}

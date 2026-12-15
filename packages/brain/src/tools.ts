@@ -15,7 +15,18 @@ import {
   TASK_CONTEXTS,
   TASK_KINDS,
   TASK_STATUSES,
+  NOTE_KINDS,
   addMinutesTo,
+  buildDayContext,
+  createNote,
+  freeOptions,
+  localToDate,
+  renderDay,
+  saveCheckIn,
+  savePlan,
+  searchConversation,
+  searchNotes,
+  updateNote,
   createGoal,
   createTask,
   endMode,
@@ -373,6 +384,164 @@ function domainTools({ db, now }: ToolContext) {
           if (next.length > 12_000) throw new Error("Manual would exceed 12,000 characters; condense it with mode=replace.");
           await updateProfile(db, { manualMd: next });
           return `Manual updated (${next.length} chars).`;
+        }),
+    }),
+
+    // ---------- Day planning ----------
+    betaZodTool({
+      name: "get_day",
+      description: "Today's calendar, free gaps, current plan, what's done, what's due, waiting-on items and neglected goals.",
+      inputSchema: z.object({}),
+      run: () => guard(async () => renderDay(await buildDayContext(db, now()))),
+    }),
+
+    betaZodTool({
+      name: "replan_day",
+      description:
+        "Save a new version of today's plan (max 3 priorities, optional queue). Use when the user's day changes ('lost the morning', 'meeting got moved') or they ask to (re)plan.",
+      inputSchema: z.object({
+        priorities: z
+          .array(z.object({ task_id: z.string().optional(), title: z.string(), why: z.string().optional() }))
+          .min(1)
+          .max(3),
+        queue: z.array(z.object({ task_id: z.string().optional(), title: z.string() })).max(10).optional(),
+        rationale: z.string().optional(),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const ctx = await buildDayContext(db, now());
+          const resolve = (id?: string) => (id ? ctx.ranked.find((t) => t.id.startsWith(id.toLowerCase()))?.id : undefined);
+          const plan = await savePlan(db, ctx.day, {
+            priorities: i.priorities.map((p) => ({ taskId: resolve(p.task_id), title: p.title, why: p.why })),
+            queue: (i.queue ?? []).map((q) => ({ taskId: resolve(q.task_id), title: q.title })),
+            rationale: i.rationale,
+          });
+          return `Saved plan v${plan.version} for ${plan.date}: ${plan.priorities.map((p, n) => `${n + 1}. ${p.title}`).join("  ")}`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "free_options",
+      description: "Options for a window of free time: best-fitting task, time on a neglected goal, and intentional rest.",
+      inputSchema: z.object({ minutes: z.number().int().min(5).max(480), energy: z.enum(ENERGY_LEVELS).optional() }),
+      run: (i) =>
+        guard(async () => {
+          const opts = freeOptions(await buildDayContext(db, now()), i.minutes, i.energy);
+          return opts
+            .map((o) =>
+              o.kind === "task"
+                ? `• task ${shortId(o.task.id)} "${o.task.title}" (${o.minutes}m): ${o.reason}`
+                : o.kind === "goal"
+                  ? `• goal ${shortId(o.goal.id)} "${o.goal.title}" (${o.minutes}m): ${o.reason}`
+                  : `• rest (${o.minutes}m): ${o.reason}`,
+            )
+            .join("\n");
+        }),
+    }),
+
+    betaZodTool({
+      name: "save_check_in",
+      description: "Record the morning or evening check-in: energy/mood 1-5 and a short summary (wins, blockers, carry-overs).",
+      inputSchema: z.object({
+        kind: z.enum(["morning", "evening"]),
+        energy: z.number().int().min(1).max(5).optional(),
+        mood: z.number().int().min(1).max(5).optional(),
+        summary: z.string().min(1).max(2000),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const ctx = await buildDayContext(db, now());
+          await saveCheckIn(db, { date: ctx.day, kind: i.kind, energy: i.energy, mood: i.mood, text: i.summary });
+          return `Saved ${i.kind} check-in for ${ctx.day}.`;
+        }),
+    }),
+
+    // ---------- Second brain ----------
+    betaZodTool({
+      name: "save_note",
+      description:
+        "Save a thought, idea, decision (with its rationale: why it was made), learning, question or reference to the user's second brain. Use when the user shares something worth remembering that isn't a task.",
+      inputSchema: z.object({
+        kind: z.enum(NOTE_KINDS),
+        title: z.string().min(1).max(200),
+        body: z.string().max(6000).optional(),
+        rationale: z.string().max(3000).optional().describe("For decisions: why"),
+        tags: z.array(z.string()).max(8).optional(),
+        goal_id: z.string().optional(),
+        source_quote: z.string().describe("A short verbatim quote from the user's own message this note is based on"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
+          if (!quoteIsFromUser(i.source_quote, userMsgs)) {
+            throw new Error("source_quote must be a verbatim quote from one of the user's recent messages.");
+          }
+          if (containsSecret(`${i.body ?? ""} ${i.title}`)) throw new Error("That looks like a password or key; not stored.");
+          const n = await createNote(db, {
+            kind: i.kind,
+            title: i.title,
+            body: i.body,
+            rationale: i.rationale,
+            tags: i.tags,
+            goalId: i.goal_id,
+          }, now());
+          return `Saved ${n.kind} ${shortId(n.id)}: ${n.title}${n.tags.length ? ` #${n.tags.join(" #")}` : ""}`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "recall",
+      description:
+        "Search the second brain (notes, ideas, decisions with rationale) AND past conversations. Use for 'what did I think about X', 'why did I decide Y', 'that idea from last month'. Supports words, \"quoted phrases\", OR and -exclusions.",
+      inputSchema: z.object({
+        query: z.string().describe("Keywords; may be empty when filtering by tag/kind/date"),
+        kinds: z.array(z.enum(NOTE_KINDS)).optional(),
+        tag: z.string().optional(),
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Local date YYYY-MM-DD"),
+        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Local date YYYY-MM-DD (inclusive)"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const zone = await tz();
+          const from = i.from ? localToDate(i.from, "00:00", zone) : undefined;
+          const to = i.to ? localToDate(i.to, "23:59", zone) : undefined;
+          const [found, convo] = await Promise.all([
+            searchNotes(db, i.query, { kinds: i.kinds, tag: i.tag, from, to }),
+            searchConversation(db, i.query, { from, to }),
+          ]);
+          const lines: string[] = [];
+          for (const { note } of found) {
+            lines.push(
+              `• ${note.kind} ${shortId(note.id)} [${formatLocalShort(note.createdAt, zone)}] ${note.title}${note.body ? `: ${note.body.slice(0, 300)}` : ""}${note.rationale ? ` | why: ${note.rationale.slice(0, 300)}` : ""}${note.tags.length ? ` #${note.tags.join(" #")}` : ""}`,
+            );
+          }
+          for (const m of convo) lines.push(`• chat (${m.role}) [${formatLocalShort(m.createdAt, zone)}]: ${m.snippet}`);
+          return lines.length ? lines.join("\n") : "Nothing found. Try other words or a wider date range.";
+        }),
+    }),
+
+    betaZodTool({
+      name: "update_note",
+      description: "Edit a note, link it to a goal or a task created from it, or archive it.",
+      inputSchema: z.object({
+        id: z.string(),
+        title: z.string().optional(),
+        body: z.string().optional(),
+        rationale: z.string().nullable().optional(),
+        tags: z.array(z.string()).optional(),
+        goal_id: z.string().nullable().optional(),
+        task_id: z.string().nullable().optional(),
+        archived: z.boolean().optional(),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const { id, goal_id, task_id, ...rest } = i;
+          const n = await updateNote(db, id, {
+            ...rest,
+            ...(goal_id !== undefined && { goalId: goal_id }),
+            ...(task_id !== undefined && { taskId: task_id }),
+          });
+          return `Updated ${n.kind} ${shortId(n.id)}: ${n.title}${n.archived ? " (archived)" : ""}`;
         }),
     }),
   ];

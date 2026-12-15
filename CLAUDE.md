@@ -15,7 +15,11 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **Model choices live in `packages/brain/src/models.ts`.** Model ids: `claude-opus-5-5` (chat, plans, reviews) and `claude-haiku-5-5` (bulk classification). Opus 5.5 rejects `budget_tokens`, `thinking: disabled`, forced `tool_choice` and prefill; use `output_config.effort`.
 - **Ids:** the LLM sees 8-char short ids; services resolve prefixes via `resolveId`.
 - **Deterministic before LLM:** rules, triggers, budgets and ranking are plain code. The LLM writes language and makes judgment calls on top.
-- **Guardrails** (audit log, spend cap, no deletes, untrusted wrapper) are features; don't bypass them in new code.
+- **Guardrails** (audit log, spend cap, no deletes, untrusted wrapper, quote-verified memory writes) are features; don't bypass them in new code.
+- **Proactive engine** (`core/services/{detectors,matters}.ts`, `brain/src/observer.ts`): detectors are code; evidence holds only material fields; delivery is decided by `decideDelivery` (code), never by the model. New proactive features = a new detector type + buttons, not a new loop.
+- **Decider** (`brain/src/decider.ts`): only non-sensitive features (enums/numbers). `assertNoFreeText` enforces it for Nace.
+- **Web app** (`apps/web`): its own tsconfig (DOM). Types in `src/lib/api.ts` mirror the server JSON; update both together. Charts follow the dataviz skill (fixed slot order, table view).
+- **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite).
 
 ## Conventions
 - TypeScript ESM on Node 24, run directly with tsx. Imports use `.ts` extensions inside packages.

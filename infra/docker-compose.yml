@@ -30,10 +30,22 @@ services:
     environment:
       DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD:-steward}@postgres:5432/steward
     ports:
-      - "127.0.0.1:8080:8080" # put Caddy in front when the dashboard/ingest endpoints land
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
 
+  # HTTPS for the dashboard and Google sign-in. Edit infra/Caddyfile with your domain.
+  caddy:
+    profiles: ["app"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [server]
+
 volumes:
   pgdata:
+  caddy_data:

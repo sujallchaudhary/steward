@@ -1,0 +1,237 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
+import { Chat } from "../components/Chat.tsx";
+import { Badge, Button, Card, CardTitle, Empty, ErrorNote, PageHeader, Spinner, cn } from "../components/ui.tsx";
+import { type Overview, type Task, api } from "../lib/api.ts";
+import { dayTime, hhmm, longDate, time, usd } from "../lib/format.ts";
+
+function useOverview() {
+  return useQuery({ queryKey: ["overview"], queryFn: () => api.get<Overview>("/api/overview"), refetchInterval: 60_000 });
+}
+
+function Agenda({ o }: { o: Overview }) {
+  const tz = o.profile.timezone;
+  const minute = (iso: string) => {
+    const [h, m] = time(iso, tz).split(":").map(Number);
+    return (h ?? 0) * 60 + (m ?? 0);
+  };
+  type Row = { start: number; node: React.ReactNode; key: string };
+  const rows: Row[] = [
+    ...o.day.events.map((e) => ({
+      key: e.id,
+      start: e.allDay ? -1 : minute(e.start),
+      node: (
+        <div className={cn("flex items-start gap-3 rounded-xl px-3 py-2.5", e.busy ? "bg-sky-50 dark:bg-sky-950/40" : "bg-stone-50 dark:bg-stone-900")}>
+          <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500 dark:text-stone-400">
+            {e.allDay ? "All day" : `${time(e.start, tz)}–${time(e.end, tz)}`}
+          </span>
+          <span className="text-sm">{e.summary ?? "(busy)"}</span>
+          {!e.busy && <Badge className="ml-auto">free</Badge>}
+        </div>
+      ),
+    })),
+    ...o.day.gaps.map((g) => ({
+      key: `gap-${g.start}`,
+      start: g.start,
+      node: (
+        <div className="flex items-center gap-3 rounded-xl border border-dashed border-stone-300 px-3 py-2 dark:border-stone-700">
+          <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500">
+            {hhmm(g.start)}–{hhmm(g.end)}
+          </span>
+          <span className="text-sm text-stone-500 dark:text-stone-400">Free · {Math.round((g.end - g.start) / 5) * 5} min</span>
+        </div>
+      ),
+    })),
+  ].sort((a, b) => a.start - b.start);
+
+  const nowIndex = rows.findIndex((r) => r.start > o.day.minuteNow);
+  const nowLine = (
+    <div key="now" className="flex items-center gap-2 py-1 text-[11px] font-medium text-accent">
+      <span className="size-2 rounded-full bg-accent" /> Now · {hhmm(o.day.minuteNow)}
+      <span className="h-px flex-1 bg-accent/40" />
+    </div>
+  );
+  if (rows.length === 0) return <Empty>Nothing scheduled and no free time left today.</Empty>;
+  return (
+    <div className="space-y-1.5">
+      {rows.map((r, i) => (
+        <div key={r.key}>
+          {i === nowIndex && nowLine}
+          {r.node}
+        </div>
+      ))}
+      {nowIndex === -1 && nowLine}
+    </div>
+  );
+}
+
+function TaskLine({ t, tz }: { t: Task; tz: string }) {
+  const qc = useQueryClient();
+  const done = useMutation({
+    mutationFn: () => api.patch(`/api/tasks/${t.id}`, { status: "done" }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  return (
+    <li className="flex items-start gap-2.5 py-1.5">
+      <button onClick={() => done.mutate()} className="mt-0.5 text-stone-400 hover:text-emerald-600" aria-label={`Complete ${t.title}`}>
+        {done.isPending ? <CheckCircle2 className="size-4 text-emerald-600" /> : <Circle className="size-4" />}
+      </button>
+      <div className="min-w-0">
+        <p className="text-sm">{t.title}</p>
+        <p className="text-xs text-stone-500 dark:text-stone-400">
+          {t.kind === "commitment" ? `Promise${t.person ? ` to ${t.person}` : ""}` : t.kind === "follow_up" ? `Waiting${t.person ? ` on ${t.person}` : ""}` : "Task"}
+          {t.dueAt && ` · due ${dayTime(t.dueAt, tz)}`}
+          {t.recurrence && ` · repeats ${t.recurrence}`}
+        </p>
+      </div>
+    </li>
+  );
+}
+
+export function Today() {
+  const { data: o, isLoading, error } = useOverview();
+  const qc = useQueryClient();
+  const ritual = useMutation({
+    mutationFn: (kind: "morning" | "evening") => api.post<{ result: string }>(`/api/rituals/${kind}/run`),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+
+  if (isLoading) return <Spinner />;
+  if (error || !o) return <ErrorNote error={error} />;
+  const tz = o.profile.timezone;
+  const doneTitles = new Set(o.day.completedToday.map((c) => c.title));
+
+  return (
+    <>
+      <PageHeader
+        title={longDate(o.day.date)}
+        subtitle={
+          <span className="flex flex-wrap items-center gap-2">
+            {o.day.mode ? (
+              <Badge tone={o.day.mode.kind === "break" ? "info" : "accent"}>
+                {o.day.mode.kind}
+                {o.day.mode.until && ` until ${time(o.day.mode.until, tz)}`}
+              </Badge>
+            ) : (
+              <Badge tone="good">available</Badge>
+            )}
+            <span>
+              AI spend today {usd(o.spend.today)} of {usd(o.spend.budget)}
+            </span>
+            {!o.profile.onboarded && <Badge tone="warn">Onboarding not finished: say hi to Steward</Badge>}
+          </span>
+        }
+        actions={
+          <>
+            <Button size="sm" onClick={() => ritual.mutate("morning")} loading={ritual.isPending && ritual.variables === "morning"}>
+              <Sunrise className="size-3.5" /> Morning brief
+            </Button>
+            <Button size="sm" onClick={() => ritual.mutate("evening")} loading={ritual.isPending && ritual.variables === "evening"}>
+              <Sunset className="size-3.5" /> Check-out
+            </Button>
+          </>
+        }
+      />
+      {ritual.data && <p className="-mt-3 mb-4 text-xs text-stone-500">Ritual: {ritual.data.result} (see Telegram)</p>}
+
+      <div className="grid gap-5 lg:grid-cols-3">
+        <div className="space-y-5 lg:col-span-2">
+          <Card>
+            <CardTitle icon={<Target className="size-4 text-accent" />} action={o.day.plan && <Badge>v{o.day.plan.version}</Badge>}>
+              Today's plan
+            </CardTitle>
+            {o.day.plan?.priorities.length ? (
+              <ol className="space-y-2">
+                {o.day.plan.priorities.map((p, i) => {
+                  const done = doneTitles.has(p.title);
+                  return (
+                    <li key={i} className="flex items-start gap-3">
+                      <span
+                        className={cn(
+                          "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold",
+                          done ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-accent-soft text-amber-900 dark:bg-amber-950 dark:text-amber-200",
+                        )}
+                      >
+                        {done ? "✓" : i + 1}
+                      </span>
+                      <div>
+                        <p className={cn("text-sm font-medium", done && "text-stone-400 line-through")}>{p.title}</p>
+                        {p.why && <p className="text-xs text-stone-500 dark:text-stone-400">{p.why}</p>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            ) : (
+              <Empty>No plan yet. Run the morning brief, or tell Steward what matters today.</Empty>
+            )}
+          </Card>
+
+          <Card>
+            <CardTitle icon={<CalendarDays className="size-4 text-sky-600" />}>Your day</CardTitle>
+            <Agenda o={o} />
+          </Card>
+
+          <div className="grid gap-5 md:grid-cols-2">
+            <Card>
+              <CardTitle icon={<Clock className="size-4 text-red-500" />}>Due & overdue</CardTitle>
+              {o.day.dueNow.length ? (
+                <ul>{o.day.dueNow.map((t) => <TaskLine key={t.id} t={t} tz={tz} />)}</ul>
+              ) : (
+                <Empty>Nothing due today.</Empty>
+              )}
+            </Card>
+            <Card>
+              <CardTitle icon={<Hourglass className="size-4 text-violet-500" />}>Waiting on others</CardTitle>
+              {o.day.waitingOn.length ? (
+                <ul>{o.day.waitingOn.map((t) => <TaskLine key={t.id} t={t} tz={tz} />)}</ul>
+              ) : (
+                <Empty>Nothing pending from others.</Empty>
+              )}
+            </Card>
+          </div>
+        </div>
+
+        <div className="space-y-5">
+          <Card>
+            <CardTitle icon={<Zap className="size-4 text-accent" />}>Got 30 minutes?</CardTitle>
+            <ul className="space-y-2">
+              {o.free.map((f, i) => (
+                <li key={i} className="flex items-center gap-3 rounded-xl bg-stone-50 px-3 py-2.5 dark:bg-stone-900">
+                  {f.kind === "rest" ? <Coffee className="size-4 text-sky-600" /> : f.kind === "goal" ? <Target className="size-4 text-accent" /> : <Play className="size-4 text-emerald-600" />}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">
+                      {f.kind === "task" ? f.task.title : f.kind === "goal" ? f.goal.title : "Intentional rest"}
+                    </p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">
+                      {f.minutes} min · {f.reason}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-3 text-xs text-stone-500">In Telegram: /free 45 low</p>
+          </Card>
+
+          <Chat className="h-[28rem]" />
+
+          <Card>
+            <CardTitle icon={<CheckCircle2 className="size-4 text-emerald-600" />}>Done today · {o.day.completedToday.length}</CardTitle>
+            {o.day.completedToday.length ? (
+              <ul className="space-y-1 text-sm">
+                {o.day.completedToday.map((c, i) => (
+                  <li key={i} className="flex justify-between gap-2">
+                    <span>{c.title}</span>
+                    <span className="text-xs tabular-nums text-stone-400">{time(c.completedAt, tz)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty>Nothing yet, and that's fine.</Empty>
+            )}
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}
