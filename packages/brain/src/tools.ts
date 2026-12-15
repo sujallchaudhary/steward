@@ -16,6 +16,11 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   NOTE_KINDS,
+  CATEGORY_IDS,
+  CATEGORIES,
+  activitySummary,
+  renderActivity,
+  setCategory,
   addMinutesTo,
   buildDayContext,
   createNote,
@@ -453,6 +458,42 @@ function domainTools({ db, now }: ToolContext) {
           const ctx = await buildDayContext(db, now());
           await saveCheckIn(db, { date: ctx.day, kind: i.kind, energy: i.energy, mood: i.mood, text: i.summary });
           return `Saved ${i.kind} check-in for ${ctx.day}.`;
+        }),
+    }),
+
+    // ---------- Time tracking ----------
+    betaZodTool({
+      name: "time_report",
+      description:
+        "How the user's time actually went on a day (from their Mac and iPhone): minutes by category, top apps/sites, untracked periods, intentional vs unplanned leisure.",
+      inputSchema: z.object({ date: localDay.optional().describe("Defaults to today") }),
+      run: (i) =>
+        guard(async () => {
+          const p = await getProfile(db);
+          const ctx = await buildDayContext(db, now());
+          const day = i.date ?? ctx.day;
+          const s =
+            day === ctx.day
+              ? ctx.activity
+              : await activitySummary(db, { day, tz: p.timezone, now: now(), wake: p.settings.wakeTime, sleep: p.settings.sleepTime });
+          const top = s.top.slice(0, 8).map((t) => `${t.name} ${t.minutes}m (${t.category ?? "uncategorised"})`).join(", ");
+          return `${renderActivity(s)}${top ? `\nTop: ${top}` : ""}`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "recategorize",
+      description:
+        "Change how an app or website is categorised in time tracking, when the user says so (e.g. 'count youtube.com as learning'). Applies to past and future activity.",
+      inputSchema: z.object({
+        field: z.enum(["app", "domain"]),
+        value: z.string().min(1).describe("Exact app name, iOS bundle id, or domain like www.youtube.com"),
+        category: z.enum(CATEGORY_IDS as [string, ...string[]]),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const n = await setCategory(db, { field: i.field, value: i.value }, i.category as (typeof CATEGORY_IDS)[number]);
+          return `${i.value} now counts as ${CATEGORIES[i.category as keyof typeof CATEGORIES].label} (${n} past blocks updated).`;
         }),
     }),
 

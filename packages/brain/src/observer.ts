@@ -53,7 +53,7 @@ export interface ObserverDeps extends LlmDeps {
 }
 
 /** Spend that counts against the proactive allowance. */
-export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout"];
+export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify"];
 const SCREEN_THRESHOLD = 0.35;
 
 export interface TickReport {
@@ -80,6 +80,8 @@ export function buttonsFor(m: Pick<Matter, "id" | "type" | "taskId">): Button[][
       return [[b("🔄 Rescue plan", "replan"), b("👍 I'm fine", "ok")]];
     case "goal_neglected":
       return [[b("📅 30m tomorrow", "plan"), b("🙅 Not now", "no")]];
+    case "drift":
+      return [[b("☕ It's a break", "wasbreak"), b("▶ Back to it (45m)", "focus45"), b("🙅 Leave me be", "no")]];
     default:
       return [[b("✅ Done", "done"), b("⏰ In 3h", "later"), b("🙅 Not useful", "no")]];
   }
@@ -98,7 +100,7 @@ async function prepare(deps: ObserverDeps, ctx: DayContext, m: Matter) {
     system: `You are Steward's background observer. A detector flagged a matter for the user. Decide whether it is worth interrupting them now, and prepare the work so acting on it takes seconds.
 - interrupt=false if acting now wouldn't change anything, or it is routine. Silence is the default.
 - message: one or two sentences (max 40 words) stating the concrete finding and why now. No guilt, no lectures.
-- prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step.
+- prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step. For drift: no judgement at all; offer the single easiest way back in (the smallest next step of the top planned item), and make clear a break is a fine answer.
 Plain text for Telegram, "•" bullets, absolute dates. Never invent facts not in the data.`,
     user: `${manualBlock(ctx.profile)}
 

@@ -19,3 +19,6 @@ export * from "./services/plans.ts";
 export * from "./services/today.ts";
 export * from "./services/matters.ts";
 export * from "./services/detectors.ts";
+export * from "./planning/categories.ts";
+export * from "./services/activity.ts";
+export * from "./services/devices.ts";

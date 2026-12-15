@@ -8,6 +8,7 @@
  */
 import type Anthropic from "@anthropic-ai/sdk";
 import {
+  classifyUnknown,
   type Notifier,
   type RitualResult,
   createDecider,
@@ -15,7 +16,8 @@ import {
   morningBrief,
   observerTick,
 } from "@steward/brain";
-import { type DB, currentMode, getProfile, localDate, logNudge, nudgeSent } from "@steward/core";
+import { type DB, currentMode, getProfile, localDate, logNudge, nudgeSent, pruneActivity } from "@steward/core";
+import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
 import type { Env } from "./env.ts";
@@ -28,6 +30,8 @@ export const QUEUES = {
   evening: "ritual-evening",
   calendar: "calendar-sync",
   schedules: "schedules-sync",
+  classify: "activity-classify",
+  maintenance: "maintenance",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -114,7 +118,23 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     log.debug({ events: n }, "calendar synced");
   });
   await boss.work(QUEUES.schedules, applyRitualSchedules);
+  await boss.schedule(QUEUES.classify, "*/30 * * * *");
+  await boss.schedule(QUEUES.maintenance, "30 3 * * *");
+  await boss.work(QUEUES.classify, async () => {
+    const n = await classifyUnknown({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD });
+    if (n) log.info({ labelled: n }, "classified new apps/sites");
+  });
+  await boss.work(QUEUES.maintenance, async () => log.info({ pruned: await pruneActivity(deps.db, new Date()) }, "maintenance"));
 
   log.info("background jobs started");
   return boss;
+}
+
+/** A wake signal (Sleep focus off, "wake" Shortcut) starts the morning brief early, once, between 04:30 and noon. */
+export async function onWake(deps: JobDeps, now = new Date()): Promise<string> {
+  const tz = (await getProfile(deps.db)).timezone;
+  const l = new TZDate(now, tz);
+  const minute = l.getHours() * 60 + l.getMinutes();
+  if (minute < 4 * 60 + 30 || minute >= 12 * 60) return "outside morning window";
+  return runRitual(deps, "morning", now);
 }

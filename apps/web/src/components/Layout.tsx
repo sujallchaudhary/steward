@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { BarChart3, Brain, CalendarCheck, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
+import { BarChart3, Brain, CalendarCheck, Clock, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
 import { Link, usePath } from "../lib/router.tsx";
@@ -9,6 +9,7 @@ export const NAV = [
   { href: "/", label: "Today", icon: CalendarCheck },
   { href: "/tasks", label: "Tasks", icon: ListChecks },
   { href: "/goals", label: "Goals", icon: Target },
+  { href: "/time", label: "Time", icon: Clock },
   { href: "/brain", label: "Second brain", icon: Brain },
   { href: "/inbox", label: "Proactive inbox", icon: Inbox },
   { href: "/usage", label: "Usage & audit", icon: BarChart3 },

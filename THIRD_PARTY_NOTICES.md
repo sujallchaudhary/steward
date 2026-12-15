@@ -46,3 +46,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## google-calendar-mcp (pattern)
 - Source: https://github.com/nspady/google-calendar-mcp. License: MIT.
 - Followed its OAuth refresh / `invalid_grant` handling in `apps/server/src/integrations/google.ts` (no code copied).
+
+## activitywatch-mcp-server (pattern)
+- Source: https://github.com/8bitgentleman/activitywatch-mcp-server. License: MIT.
+- Its active-window AW query (window events intersected with not-AFK) is used in `apps/mac-agent/src/aw.ts`; the client is rewritten with fetch.
+
+## screentime (used as-is, not vendored)
+- Source: https://github.com/nichtlegacy/screentime (pinned commit c25696a). License: MIT.
+- Users install it separately; `apps/mac-agent/src/screentime.ts` only reads its SQLite output (read-only).

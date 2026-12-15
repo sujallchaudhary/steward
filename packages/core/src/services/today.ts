@@ -15,6 +15,7 @@ import { type Mode, currentMode } from "./modes.ts";
 import { type DayPlan, checkInFor, latestPlan } from "./plans.ts";
 import { type Profile, getProfile } from "./profile.ts";
 import { type Task, completionsBetween, rankedOpenTasks } from "./tasks.ts";
+import { type ActivitySummary, activitySummary, renderActivity } from "./activity.ts";
 
 export interface DayContext {
   now: Date;
@@ -36,6 +37,8 @@ export interface DayContext {
   completedToday: Array<{ title: string; completedAt: Date }>;
   neglectedGoals: Goal[];
   eveningCheckInDone: boolean;
+  /** What devices actually saw today (empty until a device reports). */
+  activity: ActivitySummary;
 }
 
 const NEGLECT_DAYS = 7;
@@ -70,6 +73,14 @@ export async function buildDayContext(db: DB, now: Date): Promise<DayContext> {
   const range: DayRange = { start: wake, end: sleep > wake ? sleep : 24 * 60 };
   const spans = blockedSpans([], toSpans(events, day, tz));
   const neglectCutoff = now.getTime() - NEGLECT_DAYS * 86_400_000;
+  const activity = await activitySummary(db, {
+    day,
+    tz,
+    now,
+    wake: profile.settings.wakeTime,
+    sleep: profile.settings.sleepTime,
+    events,
+  });
 
   return {
     now,
@@ -87,6 +98,7 @@ export async function buildDayContext(db: DB, now: Date): Promise<DayContext> {
     completedToday: completed.map((c) => ({ title: c.title, completedAt: c.completedAt })),
     neglectedGoals: goals.filter((g) => !g.lastTouchedAt || g.lastTouchedAt.getTime() < neglectCutoff),
     eveningCheckInDone: Boolean(evening),
+    activity,
   };
 }
 
@@ -163,5 +175,6 @@ export function renderDay(ctx: DayContext, opts: { short?: boolean } = {}): stri
     if (ctx.waitingOn.length) lines.push(`Waiting on others: ${ctx.waitingOn.map((t) => `${t.title}${t.person ? ` (${t.person})` : ""}`).join("; ")}`);
     if (ctx.neglectedGoals.length) lines.push(`Goals untouched 7+ days: ${ctx.neglectedGoals.map((g) => g.title).join("; ")}`);
   }
+  lines.push(renderActivity(ctx.activity));
   return lines.join("\n");
 }

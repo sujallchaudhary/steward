@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
 import { Chat } from "../components/Chat.tsx";
+import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
+import { Link } from "../lib/router.tsx";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, PageHeader, Spinner, cn } from "../components/ui.tsx";
 import { type Overview, type Task, api } from "../lib/api.ts";
 import { dayTime, hhmm, longDate, time, usd } from "../lib/format.ts";
@@ -171,6 +173,19 @@ export function Today() {
             <CardTitle icon={<CalendarDays className="size-4 text-sky-600" />}>Your day</CardTitle>
             <Agenda o={o} />
           </Card>
+
+          {o.day.activity.trackedMinutes > 0 && (
+            <Card>
+              <CardTitle
+                icon={<Clock className="size-4 text-sky-600" />}
+                action={<Link href="/time" className="text-xs text-stone-500 underline-offset-2 hover:underline">Details</Link>}
+              >
+                What actually happened · {Math.round(o.day.activity.coverage * 100)}% tracked
+              </CardTitle>
+              <DayStrip s={o.day.activity} nowMinute={o.day.minuteNow} />
+              <KindLegend />
+            </Card>
+          )}
 
           <div className="grid gap-5 md:grid-cols-2">
             <Card>

@@ -9,7 +9,7 @@ import { loadEnv } from "./env.ts";
 import { createHttpApp, createLoginLink } from "./http.ts";
 import type { GoogleConfig } from "./integrations/google.ts";
 import { IntegrationStore } from "./integrations/store.ts";
-import { type JobDeps, runRitual, startJobs } from "./jobs.ts";
+import { type JobDeps, onWake, runRitual, startJobs } from "./jobs.ts";
 import { createNotifier } from "./notifier.ts";
 
 const env = loadEnv();
@@ -58,6 +58,7 @@ const app = createHttpApp({
   log,
   chat: (text) => chat(text),
   ritual,
+  onWake: () => (jobDeps ? onWake(jobDeps) : Promise.resolve("not ready")),
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),
   anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
 });

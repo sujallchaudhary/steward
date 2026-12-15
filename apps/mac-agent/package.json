@@ -1,0 +1,11 @@
+{
+  "name": "@steward/mac-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Runs on your Mac: summarises ActivityWatch + Screen Time locally and sends only 15-minute app/domain totals to Steward.",
+  "bin": { "steward-agent": "./src/index.ts" },
+  "dependencies": {
+    "tsx": "^4.23.16"
+  }
+}

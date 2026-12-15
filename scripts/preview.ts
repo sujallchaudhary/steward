@@ -18,6 +18,12 @@ import {
   upsertCalendarEvents,
   upsertMatter,
   setPrepared,
+  ingestBlocks,
+  createDevice,
+  authenticateDevice,
+  updateDeviceHealth,
+  recordDeviceEvent,
+  setMode,
   localDate,
   localToDate,
 } from "@steward/core";
@@ -32,7 +38,9 @@ const PORT = Number(process.env.PORT ?? 8787);
 const PUBLIC_URL = `http://localhost:${PORT}`;
 const TZ = process.env.PREVIEW_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 const SECRET = "preview-secret-preview-secret-0000";
-const now = new Date();
+// The demo pretends it's 16:30 local today, so "today" looks lived-in whenever you run it.
+const realNow = new Date();
+const now = localToDate(localDate(realNow, TZ), "16:30", TZ);
 const day = localDate(now, TZ);
 const at = (hhmm: string, offsetDays = 0) => localToDate(localDate(new Date(now.getTime() + offsetDays * 86_400_000), TZ), hhmm, TZ);
 
@@ -102,6 +110,46 @@ await logToolCall(db, "create_task", { title: "Send slides to Priya" }, true, "C
 await logToolCall(db, "save_note", { kind: "idea" }, true, "Saved idea: AI tutor that teaches maths through stories #ai #education");
 await logToolCall(db, "update_task", { id: "ffffffff" }, false, 'No record with id "ffffffff"');
 
+// --- Activity (Phase 2): a realistic morning/afternoon from a Mac + iPhone ---
+const { device: mac, token: macToken } = await createDevice(db, "MacBook Pro", "mac");
+await authenticateDevice(db, macToken, now);
+await updateDeviceHealth(db, mac.id, {
+  agentVersion: "0.1.0",
+  sources: {
+    activitywatch: { status: "ok", lastEventAt: now.toISOString() },
+    browser: { status: "ok" },
+    screentime: { status: "ok", lastEventAt: now.toISOString() },
+  },
+});
+const { device: phone, token: phoneToken } = await createDevice(db, "iPhone", "ios");
+await authenticateDevice(db, phoneToken, now);
+await recordDeviceEvent(db, phone.id, { type: "wake", at: at("06:50") });
+const block = (hhmm: string, seconds: number, app: string, domain: string | null = null, source: "mac" | "ios" = "mac") => ({
+  start: at(hhmm).toISOString(),
+  end: new Date(at(hhmm).getTime() + 15 * 60_000).toISOString(),
+  seconds,
+  source,
+  device: source === "mac" ? "MacBook Pro" : "iPhone",
+  app,
+  domain,
+});
+const plan: Array<[string, number, string, string | null, "mac" | "ios"]> = [
+  ["07:00", 600, "com.burbn.instagram", null, "ios"],
+  ["07:15", 420, "com.google.ios.youtube", null, "ios"],
+  ["08:30", 780, "Cursor", null, "mac"], ["08:45", 860, "Cursor", null, "mac"], ["09:00", 700, "Brave Browser", "github.com", "mac"],
+  ["09:15", 820, "Cursor", null, "mac"], ["09:30", 600, "Slack", null, "mac"], ["09:45", 840, "Cursor", null, "mac"],
+  ["10:00", 900, "zoom.us", null, "mac"], ["10:15", 600, "zoom.us", null, "mac"],
+  ["10:30", 500, "Brave Browser", "docs.python.org", "mac"], ["10:45", 760, "Cursor", null, "mac"], ["11:00", 820, "Cursor", null, "mac"],
+  ["11:15", 400, "Brave Browser", "news.ycombinator.com", "mac"], ["11:30", 650, "Mail", null, "mac"], ["11:45", 700, "Notion", null, "mac"],
+  ["12:30", 600, "com.burbn.instagram", null, "ios"], ["12:45", 500, "net.whatsapp.WhatsApp", null, "ios"],
+  ["14:00", 800, "Brave Browser", "www.youtube.com", "mac"], ["14:15", 860, "Brave Browser", "www.youtube.com", "mac"],
+  ["14:30", 620, "Brave Browser", "www.coursera.org", "mac"], ["14:45", 840, "Cursor", null, "mac"], ["15:00", 880, "Cursor", null, "mac"],
+  ["15:15", 300, "Granola", null, "mac"],
+];
+await setMode(db, "break", { until: at("14:30"), note: "lunch + a video" }, at("13:55"));
+await setMode(db, "focus", { until: at("16:00"), note: "proposal" }, at("14:40"));
+await ingestBlocks(db, plan.map(([hm, s, a, d, src]) => block(hm, s, a, d, src)));
+
 const app = createHttpApp({
   db,
   env: { APP_SECRET: SECRET, PUBLIC_URL, DAILY_LLM_BUDGET_USD: 2, PROACTIVE_DAILY_BUDGET_USD: 0.5, NACE_API_KEY: undefined, TELEGRAM_ALLOWED_CHAT_ID: 1 },
@@ -111,7 +159,8 @@ const app = createHttpApp({
   chat: async (text) => `(preview) I'd handle: "${text}". Connect a real API key and Telegram to talk to Steward.`,
   webDist: fileURLToPath(new URL("../apps/web/dist", import.meta.url)),
   anthropicConfigured: false,
+  now: () => now,
 });
 serve({ fetch: app.fetch, port: PORT });
-const links = await Promise.all(["/", "/tasks", "/brain", "/inbox", "/usage", "/connectors"].map(async (p) => `${await createLoginLink(db, PUBLIC_URL)}&next=${p}`));
+const links = await Promise.all(["/", "/tasks", "/brain", "/inbox", "/usage", "/connectors"].map(async (p) => `${await createLoginLink(db, PUBLIC_URL, now)}&next=${p}`));
 console.log(`Steward preview on ${PUBLIC_URL} (${TZ})\nSign in (one-time links):\n${links.join("\n")}`);

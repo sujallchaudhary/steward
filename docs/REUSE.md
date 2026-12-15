@@ -25,7 +25,8 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
 | Tududi | `tasks/recurringTaskService.js` (recurrence math: DST, month-end, intervals) | `core/planning/recurrence.ts` | done |
 | Tududi | `daily-plan/ranking.js` (today grouping) | n/a | skipped: `urgency.ts` + the brief's LLM judgment cover it |
 | Tududi | `inbox/nlpParsers.js` (chrono-node: "every 2nd Thu", @person) | `core/capture/parse.ts` | Phase 1 (if the LLM path proves flaky) |
-| activitywatch-mcp-server (MIT) | AW REST client + active-window query | `apps/mac-agent/src/aw.ts` | Phase 2 |
+| activitywatch-mcp-server (MIT) | AW REST client + active-window query pattern | `apps/mac-agent/src/aw.ts` | done |
+| nichtlegacy/screentime (MIT) | Biome Screen Time parsing (run as-is, pinned) | read via `apps/mac-agent/src/screentime.ts` | done |
 | google-calendar-mcp (MIT) | OAuth refresh / `invalid_grant` handling, multi-calendar list (pattern) | `apps/server/src/integrations/google.ts` | done (web OAuth + windowed polling instead of syncToken) |
 | nod (Apache-2.0) | proactivity engine design: matters, evidence hash, delivery rules, proactive allowance | `core/services/matters.ts`, `brain/src/observer.ts` | done (independent implementation) |
 

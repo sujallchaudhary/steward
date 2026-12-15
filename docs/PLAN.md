@@ -308,3 +308,11 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - **Dashboard pulled forward** (requested): every page, plus a Connectors page with Google sign-in through the web OAuth flow; credentials are encrypted in the DB.
 - **Calendar sync** uses windowed polling (now-1d to now+14d, every 10 min) instead of syncToken bookkeeping.
 - **Still open in Phase 1:** the LLM eval harness (scenario / check / judge, adapted from nod). It needs an API key and budget to run.
+
+### Phase 2 notes (2026-12-16)
+- **Mac agent** (`apps/mac-agent`, launchd every 15 min): ActivityWatch window events intersected with not-AFK periods, plus aw-watcher-web domains. Browser time is split by domain per slot; titles, URLs and incognito tabs never leave the Mac. Includes a `--dry-run` transparency mode.
+- **iPhone Screen Time** comes from nichtlegacy/screentime, run unmodified (pinned commit) and read through its SQLite.
+- **Categories** are coloured by kind (productive / neutral / leisure) in charts, because 11 categories is too many to colour distinctly.
+- **Drift** follows the plan, with stricter rules: only while planned work waits; declared breaks never count, even when declared afterwards.
+- **Untracked periods** exclude declared breaks, so check-out never asks about lunch.
+- **Wake signal** (Sleep focus off, or a "wake" Shortcut) triggers the morning brief between 04:30 and 12:00.

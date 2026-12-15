@@ -19,6 +19,7 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **Proactive engine** (`core/services/{detectors,matters}.ts`, `brain/src/observer.ts`): detectors are code; evidence holds only material fields; delivery is decided by `decideDelivery` (code), never by the model. New proactive features = a new detector type + buttons, not a new loop.
 - **Decider** (`brain/src/decider.ts`): only non-sensitive features (enums/numbers). `assertNoFreeText` enforces it for Nace.
 - **Web app** (`apps/web`): its own tsconfig (DOM). Types in `src/lib/api.ts` mirror the server JSON; update both together. Charts follow the dataviz skill (fixed slot order, table view).
+- **Tracking privacy** (`apps/mac-agent/src/summarise.ts`): only app/bundle id, domain and seconds per 15-min slot may leave the Mac. There's a test asserting no titles or URLs; keep it passing. Categories: `core/planning/categories.ts` (domain rules beat app rules; user > llm > seed).
 - **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite).
 
 ## Conventions

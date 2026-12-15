@@ -365,8 +365,12 @@ export const activityBlocks = pgTable(
   "activity_blocks",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    /** Idempotency key from the sender (device + slot + app/domain): re-sent slots update in place. */
+    extKey: text("ext_key"),
     start: ts("start").notNull(),
     end: ts("end").notNull(),
+    /** Active seconds within [start, end) (a 15-min slot can hold several apps). */
+    seconds: integer("seconds").notNull().default(0),
     source: text("source", { enum: ACTIVITY_SOURCES }).notNull(),
     device: text("device"),
     app: text("app"),
@@ -380,7 +384,43 @@ export const activityBlocks = pgTable(
     confidence: real("confidence"),
     createdAt: createdAt(),
   },
-  (t) => [index("activity_start_idx").on(t.start)],
+  (t) => [index("activity_start_idx").on(t.start), uniqueIndex("activity_ext_key_uq").on(t.extKey)],
+);
+
+// ---------- Devices (Mac agent, iPhone Shortcuts) ----------
+export const DEVICE_KINDS = ["mac", "ios"] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+export interface DeviceHealth {
+  /** Per data source: ok | stale | error | missing, with a human hint. */
+  sources?: Record<string, { status: "ok" | "stale" | "error" | "missing"; detail?: string; lastEventAt?: string | null }>;
+  agentVersion?: string;
+}
+export const devices = pgTable("devices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  kind: text("kind", { enum: DEVICE_KINDS }).notNull(),
+  tokenHash: text("token_hash").notNull(),
+  lastSeenAt: ts("last_seen_at"),
+  health: jsonb("health").$type<DeviceHealth>().notNull().default({}),
+  revokedAt: ts("revoked_at"),
+  createdAt: createdAt(),
+});
+
+/** Raw signals from iPhone Shortcuts (wake, focus, app open/close). Hints, not ground truth. */
+export const DEVICE_EVENT_TYPES = ["wake", "sleep", "focus_on", "focus_off", "app_open", "app_close"] as const;
+export type DeviceEventType = (typeof DEVICE_EVENT_TYPES)[number];
+export const deviceEvents = pgTable(
+  "device_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    deviceId: uuid("device_id").references(() => devices.id, { onDelete: "cascade" }),
+    type: text("type", { enum: DEVICE_EVENT_TYPES }).notNull(),
+    app: text("app"),
+    focus: text("focus"),
+    at: ts("at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("device_events_at_idx").on(t.at)],
 );
 
 export const categoryRules = pgTable("category_rules", {

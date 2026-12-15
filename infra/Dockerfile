@@ -6,6 +6,7 @@ COPY packages/core/package.json packages/core/
 COPY packages/brain/package.json packages/brain/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY apps/mac-agent/package.json apps/mac-agent/
 RUN npm ci --ignore-scripts
 COPY apps/web ./apps/web
 RUN npm run build -w @steward/web
@@ -19,6 +20,7 @@ COPY packages/core/package.json packages/core/
 COPY packages/brain/package.json packages/brain/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY apps/mac-agent/package.json apps/mac-agent/
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY packages ./packages
 COPY apps/server ./apps/server

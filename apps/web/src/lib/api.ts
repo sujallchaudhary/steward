@@ -127,6 +127,7 @@ export interface Overview {
     waitingOn: Task[];
     neglectedGoals: Goal[];
     ranked: Array<Task & { urgency: number }>;
+    activity: ActivitySummary;
   };
   free: FreeOption[];
   spend: { today: number; budget: number };
@@ -182,3 +183,43 @@ export interface SettingsResponse {
   manualMd: string;
   onboarded: boolean;
 }
+
+export interface ActivitySummary {
+  day: string;
+  byCategory: Array<{ category: string; label: string; kind: "productive" | "neutral" | "leisure"; minutes: number }>;
+  bySource: Record<string, number>;
+  top: Array<{ name: string; kind: "app" | "domain"; source: string; category: string | null; minutes: number }>;
+  slots: Array<{ start: number; category: string | null; seconds: number }>;
+  trackedMinutes: number;
+  coverage: number;
+  untracked: Array<{ start: number; end: number }>;
+  firstActivity: string | null;
+  lastActivity: string | null;
+  leisureMinutes: number;
+  intentionalLeisureMinutes: number;
+  unplannedLeisureMinutes: number;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: "mac" | "ios";
+  lastSeenAt: string | null;
+  status: "ok" | "stale" | "never" | "degraded";
+  health: { sources?: Record<string, { status: "ok" | "stale" | "error" | "missing"; detail?: string; lastEventAt?: string | null }>; agentVersion?: string };
+  createdAt: string;
+}
+
+export const CATEGORY_META: Record<string, { label: string; kind: "productive" | "neutral" | "leisure" }> = {
+  deep_work: { label: "Deep work", kind: "productive" },
+  learning: { label: "Learning", kind: "productive" },
+  health: { label: "Health & exercise", kind: "productive" },
+  meetings: { label: "Meetings", kind: "neutral" },
+  communication: { label: "Communication", kind: "neutral" },
+  admin: { label: "Admin & errands", kind: "neutral" },
+  other: { label: "Other", kind: "neutral" },
+  private: { label: "Private", kind: "neutral" },
+  entertainment: { label: "Entertainment", kind: "leisure" },
+  social_media: { label: "Social media", kind: "leisure" },
+  news: { label: "News & browsing", kind: "leisure" },
+};

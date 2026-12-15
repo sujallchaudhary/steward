@@ -9,11 +9,15 @@ import { formatLocalShort } from "../time.ts";
 import type { MatterCandidate } from "./matters.ts";
 import type { DayContext } from "./today.ts";
 import { minuteToHHmm } from "../planning/slots.ts";
+import { CATEGORIES, isCategory } from "../planning/categories.ts";
+import { recentUnplannedLeisure } from "./activity.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected"] as const;
+export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift"] as const;
+export const DRIFT_WINDOW_MIN = 75;
+export const DRIFT_THRESHOLD_MIN = 45;
 
 export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCandidate[]> {
   const { now, tz } = ctx;
@@ -107,5 +111,28 @@ export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCand
       summary: `Goal "${g.title}" untouched for ${days} days`,
     });
   }
+  // 6. Drift: lots of unplanned leisure recently while planned work is waiting. Never during a
+  //    declared break/off/sleep (that time doesn't count at all), never on a day with nothing planned.
+  const pending = plannedLeft + ctx.dueNow.length;
+  const waking = ctx.minuteNow >= hhmm(ctx.profile.settings.wakeTime) && ctx.minuteNow < hhmm(ctx.profile.settings.sleepTime);
+  if (!ctx.mode && pending > 0 && waking) {
+    const recent = await recentUnplannedLeisure(db, now, DRIFT_WINDOW_MIN);
+    if (recent.minutes >= DRIFT_THRESHOLD_MIN) {
+      const what = isCategory(recent.topCategory) ? CATEGORIES[recent.topCategory].label.toLowerCase() : "leisure";
+      out.push({
+        key: `drift:${ctx.day}:${Math.floor(ctx.minuteNow / 180)}`, // at most once per 3-hour window
+        type: "drift",
+        impact: "low",
+        deadline: null,
+        evidence: { window: Math.floor(ctx.minuteNow / 180) },
+        summary: `About ${recent.minutes} min of ${what} in the last ${DRIFT_WINDOW_MIN} min, with ${pending} planned item${pending > 1 ? "s" : ""} waiting`,
+      });
+    }
+  }
   return out;
 }
+
+const hhmm = (s: string) => {
+  const [h, m] = s.split(":").map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};

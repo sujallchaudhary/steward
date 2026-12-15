@@ -14,7 +14,14 @@ import {
   TASK_CONTEXTS,
   TASK_KINDS,
   TASK_STATUSES,
+  CATEGORY_IDS,
+  activitySummary,
   buildDayContext,
+  createDevice,
+  deviceStatus,
+  listDevices,
+  revokeDevice,
+  setCategory,
   createGoal,
   createNote,
   createTask,
@@ -54,6 +61,7 @@ import {
   syncGoogleCalendar,
 } from "./integrations/google.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
+import { createIngestApp } from "./ingest.ts";
 
 export interface HttpDeps {
   db: DB;
@@ -64,6 +72,8 @@ export interface HttpDeps {
   /** Talk to the agent from the dashboard. */
   chat?: (text: string) => Promise<string>;
   ritual?: (kind: "morning" | "evening") => Promise<string>;
+  /** A wake signal from a device (may trigger the morning brief). */
+  onWake?: () => Promise<unknown>;
   /** Directory of the built web app (apps/web/dist). */
   webDist?: string;
   now?: () => Date;
@@ -169,6 +179,7 @@ export function createHttpApp(deps: HttpDeps) {
         waitingOn: ctx.waitingOn,
         neglectedGoals: ctx.neglectedGoals,
         ranked: ctx.ranked.slice(0, 10),
+        activity: ctx.activity,
       },
       free: freeOptions(ctx, 30, "medium"),
       spend: {
@@ -325,6 +336,46 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json({ result: await deps.ritual(kind) });
   });
 
+  // ---------- Devices & time ----------
+  api.get("/devices", async (c) => {
+    const at = now();
+    return c.json((await listDevices(deps.db)).map(({ tokenHash: _h, ...d }) => ({ ...d, status: deviceStatus(d, at) })));
+  });
+  api.post("/devices", async (c) => {
+    const { name, kind } = await body(c, z.object({ name: z.string().min(1).max(60), kind: z.enum(["mac", "ios"]) }));
+    const { device, token } = await createDevice(deps.db, name, kind);
+    const base = deps.env.PUBLIC_URL.replace(/\/$/, "");
+    return c.json(
+      {
+        id: device.id,
+        name: device.name,
+        kind: device.kind,
+        token, // shown once
+        endpoints: { activity: `${base}/ingest/activity`, event: `${base}/ingest/event` },
+      },
+      201,
+    );
+  });
+  api.delete("/devices/:id", async (c) => {
+    await revokeDevice(deps.db, c.req.param("id"), now());
+    return c.json({ ok: true });
+  });
+
+  api.get("/time", async (c) => {
+    const p = await getProfile(deps.db);
+    const day = c.req.query("date") ?? localDate(now(), p.timezone);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, "date must be YYYY-MM-DD");
+    return c.json(await activitySummary(deps.db, { day, tz: p.timezone, now: now(), wake: p.settings.wakeTime, sleep: p.settings.sleepTime }));
+  });
+  api.post("/time/category", async (c) => {
+    const b = await body(
+      c,
+      z.object({ field: z.enum(["app", "domain"]), value: z.string().min(1).max(200), category: z.enum(CATEGORY_IDS as [string, ...string[]]) }),
+    );
+    const updated = await setCategory(deps.db, { field: b.field, value: b.value }, b.category as (typeof CATEGORY_IDS)[number]);
+    return c.json({ updated });
+  });
+
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => {
     const google = await deps.store.get("google");
@@ -359,8 +410,24 @@ export function createHttpApp(deps: HttpDeps) {
         status: nace?.credentials?.apiKey || deps.env.NACE_API_KEY ? "connected" : "disconnected",
         detail: "Optional. Cheap calibrated yes/no checks before background work. Only anonymous features are sent.",
       },
-      { id: "mac", name: "Mac activity (ActivityWatch)", status: "coming_soon", detail: "Phase 2" },
-      { id: "iphone", name: "iPhone (Screen Time + Shortcuts)", status: "coming_soon", detail: "Phase 2" },
+      ...(await (async () => {
+        const at = now();
+        const devs = await listDevices(deps.db);
+        const entry = (kind: "mac" | "ios", id: string, name: string, detail: string) => {
+          const mine = devs.filter((d) => d.kind === kind);
+          const statuses = mine.map((d) => deviceStatus(d, at));
+          return {
+            id,
+            name,
+            status: mine.length === 0 ? "disconnected" : statuses.every((s) => s === "ok") ? "connected" : statuses.includes("never") ? "needs_setup" : "needs_reconnect",
+            detail: mine.length ? `${mine.length} device${mine.length > 1 ? "s" : ""}: ${mine.map((d) => d.name).join(", ")}` : detail,
+          };
+        };
+        return [
+          entry("mac", "mac", "Mac activity (ActivityWatch + Screen Time)", "Apps, sites and iPhone Screen Time, summarised on your Mac. No titles or URLs leave it."),
+          entry("ios", "iphone", "iPhone Shortcuts", "Wake-up, Focus changes and distracting-app opens, in real time."),
+        ];
+      })()),
       { id: "youtube", name: "YouTube Learn Later", status: "coming_soon", detail: "Phase 3" },
     ]);
   });
@@ -386,6 +453,7 @@ export function createHttpApp(deps: HttpDeps) {
   );
 
   app.route("/api", api);
+  app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake }));
 
   // Google OAuth redirect flow (browser navigation, so cookies authenticate it).
   app.get("/connectors/google/start", requireAuth, (c) =>

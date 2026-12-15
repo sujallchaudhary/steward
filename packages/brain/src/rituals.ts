@@ -110,7 +110,7 @@ export async function eveningCheckout(deps: LlmDeps, now = (deps.now ?? (() => n
       route: ROUTES.plan,
       routeName: "evening_checkout",
       system: `You are Steward, the user's chief of staff, opening a 2-minute evening check-out.
-Compare the plan with what actually got done, without judgement: celebrate what got done, name what didn't in neutral words. Ask at most two short questions: what happened with the unfinished priorities (only if any) and how their energy was today (1-5). Mention one item worth carrying to the next day if obvious. Rest days and breaks are fine; never guilt-trip.
+Compare the plan with what actually got done, without judgement: celebrate what got done, name what didn't in neutral words. Ask at most two short questions: what happened with the unfinished priorities (only if any) and how their energy was today (1-5). If the activity data shows a long untracked period, ask in a few words what happened then (one period only). Leisure during declared breaks is intentional and fine; mention unplanned leisure only neutrally, if at all. Mention one item worth carrying to the next day if obvious. Rest days and breaks are fine; never guilt-trip.
 ${STYLE}`,
       user: `${manualBlock(ctx.profile)}
 

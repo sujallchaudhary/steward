@@ -229,6 +229,18 @@ export function createBot(deps: BotDeps): Bot {
           await respondToMatter(deps.db, id, "done", at);
           toast = "🎯 Focus for 60 minutes";
           break;
+        case "wasbreak":
+          // Declared after the fact: the last 75 minutes become an intentional break (never counted as drift).
+          await setMode(deps.db, "break", { until: addMinutesTo(at, 30), note: "declared after the fact" }, addMinutesTo(at, -75));
+          await respondToMatter(deps.db, id, "done", at);
+          toast = "☕ Logged as a break. Enjoy it.";
+          break;
+        case "focus45":
+          await setMode(deps.db, "focus", { until: addMinutesTo(at, 45), note: "back on track" }, at);
+          await respondToMatter(deps.db, id, "useful", at);
+          await respondToMatter(deps.db, id, "done", at);
+          toast = "🎯 45 minutes of focus. You've got this.";
+          break;
         case "break":
           await setMode(deps.db, "break", { until: addMinutesTo(at, 30) }, at);
           await respondToMatter(deps.db, id, "done", at);

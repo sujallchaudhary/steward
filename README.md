@@ -15,7 +15,16 @@ Single user, self-hosted, TypeScript. Product plan: `docs/PLAN.md`. What we reus
 - **Google Calendar** (read-only), shown as free time and agenda.
 - **Dashboard:** Today, Tasks, Goals, Second brain, Proactive inbox, Usage & audit, Connectors, Settings.
 
-Next: Phase 2 (Mac + iPhone activity tracking).
+**Phase 2 (tracker) is done:**
+- **Mac agent:** summarises ActivityWatch and iPhone Screen Time locally and sends only app/domain/seconds per 15 min.
+- **iPhone Shortcuts:** wake-up starts the morning brief; app opens feed real-time drift detection.
+- **Categorisation:** rules first, Claude only for unknown apps/sites, and your corrections always win.
+- **Time page:** an actual-vs-plan strip on Today; the evening check-out asks about untracked gaps.
+- **Drift check-ins:** only for unplanned leisure while planned work waits, never during declared breaks.
+
+Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
+
+Next: Phase 3 (Learning OS).
 
 ## Try the dashboard (no setup)
 
@@ -72,6 +81,7 @@ packages/core     schema + migrations, domain services, planning (slots, recurre
 packages/brain    agent + tools, rituals, proactive observer, decider (Nace → Claude Haiku), prompts, models
 apps/server       Telegram bot, HTTP API + auth, connectors (Google), pg-boss jobs
 apps/web          dashboard (Vite + React + Tailwind)
+apps/mac-agent    runs on your Mac (launchd): ActivityWatch + Screen Time → privacy-preserving 15-min totals
 infra/ scripts/   Docker, Caddy, backups, demo preview
 ```
 
@@ -81,6 +91,7 @@ infra/ scripts/   Docker, Caddy, backups, demo preview
 - **Dashboard:** one-time login links from Telegram, then an HttpOnly signed session cookie (Secure over HTTPS). Connector credentials are AES-256-GCM encrypted at rest. The Google OAuth `state` is signed.
 - **Memory:** notes and the Manual of Me must quote your own words exactly, so injected content can't plant "facts" about you. Calendar titles and web content are wrapped as untrusted data.
 - **Proactivity:** code decides delivery (quiet hours, modes, snooze, daily interruption budget, "fewer of these"). Background work has its own allowance (`PROACTIVE_DAILY_BUDGET_USD`) and reserves the worst-case cost before each call. The third-party decider (Nace) only ever sees anonymous features, never task text.
+- **Tracking:** window titles, URLs and incognito tabs never leave the Mac. Denylisted apps and sites become "private". Devices use revocable, hashed, rate-limited tokens. Raw blocks are deleted after 90 days.
 - **Tool calls:** every one is audited in `tool_calls`. There are no delete tools, only "dropped". A Manual of Me rewrite can't silently remove more than half of it.
 - **Spending:** usage and cost are logged in `llm_usage`. A daily cap (`DAILY_LLM_BUDGET_USD`) pauses replies from the model, while the shortcuts keep working.
 - **Input:** messages are capped at 8k chars. The agent stops after 10 tool steps per message.

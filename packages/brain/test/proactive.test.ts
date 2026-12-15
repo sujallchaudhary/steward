@@ -228,3 +228,50 @@ describe("rituals", () => {
     expect(checkout.text).toMatch(/energy/);
   });
 });
+
+describe("drift", () => {
+  const leisure = (hhmm: string) => ({
+    start: at(`2026-12-16T${hhmm}:00`).toISOString(),
+    end: new Date(at(`2026-12-16T${hhmm}:00`).getTime() + 15 * 60_000).toISOString(),
+    seconds: 900,
+    source: "ios" as const,
+    device: "iPhone",
+    app: "com.burbn.instagram",
+    domain: null,
+  });
+
+  it("checks in kindly about unplanned leisure when planned work is waiting, but not during a declared break", async () => {
+    const { ingestBlocks, savePlan } = await import("@steward/core");
+    await savePlan(db, "2026-12-16", { priorities: [{ title: "Write proposal" }] });
+    await ingestBlocks(db, [leisure("14:00"), leisure("14:15"), leisure("14:30"), leisure("14:45")]);
+    const { client } = fakeClient(() => ({ interrupt: true, message: "Looks like a long scroll.", prepared: "Smallest next step: open the proposal doc and write the first heading." }));
+    const { notify, sent } = notifier();
+    const r = await observerTick({ db, client, decider: yes, notify }, at("2026-12-16T15:00:00"));
+    expect(r.sent.some((k) => k.startsWith("drift:"))).toBe(true);
+    expect(sent.at(-1)?.buttons?.[0]?.map((b) => b.text)).toEqual(["☕ It's a break", "▶ Back to it (45m)", "🙅 Leave me be"]);
+  });
+
+  it("stays silent when the same time was a declared break", async () => {
+    const { ingestBlocks, savePlan } = await import("@steward/core");
+    await savePlan(db, "2026-12-16", { priorities: [{ title: "Write proposal" }] });
+    await setMode(db, "break", { until: at("2026-12-16T15:00:00") }, at("2026-12-16T13:55:00"));
+    await ingestBlocks(db, [leisure("14:00"), leisure("14:15"), leisure("14:30"), leisure("14:45")]);
+    const { client, calls } = fakeClient(() => prepared);
+    const { notify, sent } = notifier();
+    const r = await observerTick({ db, client, decider: yes, notify }, at("2026-12-16T15:00:00"));
+    const all = await db.select().from(matters);
+    expect(all.some((m) => m.type === "drift")).toBe(false);
+    expect(r.sent.some((k) => k.startsWith("drift:"))).toBe(false);
+    expect(sent.every((s) => !/scroll/i.test(s.text))).toBe(true);
+    void calls;
+  });
+
+  it("never nags on a day with nothing planned", async () => {
+    const { ingestBlocks } = await import("@steward/core");
+    await ingestBlocks(db, [leisure("14:00"), leisure("14:15"), leisure("14:30"), leisure("14:45")]);
+    const { client } = fakeClient(() => prepared);
+    const { notify } = notifier();
+    await observerTick({ db, client, decider: yes, notify }, at("2026-12-16T15:00:00"));
+    expect((await db.select().from(matters)).some((m) => m.type === "drift")).toBe(false);
+  });
+});
