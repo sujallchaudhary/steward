@@ -1,0 +1,60 @@
+/**
+ * The per-request state snapshot. Sent as a mid-conversation `role: "system"` message right after the
+ * newest user message, so the cached prefix (tools + system prompt + Manual of Me) stays stable and the
+ * history stays append-only.
+ */
+import {
+  type DB,
+  type Profile,
+  calendarDaysBetween,
+  currentMode,
+  formatLocal,
+  formatLocalShort,
+  listGoals,
+  localDate,
+  rankedOpenTasks,
+  shortId,
+} from "@steward/core";
+
+export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): Promise<string> {
+  const tz = profile.timezone;
+  const [mode, goals, tasks] = await Promise.all([
+    currentMode(db, now),
+    listGoals(db, ["active"]),
+    rankedOpenTasks(db, now, tz, 15),
+  ]);
+
+  const lines: string[] = [];
+  lines.push(`Now: ${formatLocal(now, tz)} (${tz}). Local date: ${localDate(now, tz)}.`);
+  lines.push(`Onboarding: ${profile.onboardedAt ? "done" : "NOT done"}.`);
+
+  if (mode) {
+    const until = mode.until ? ` until ${formatLocalShort(mode.until, tz)}` : "";
+    lines.push(`Mode: ${mode.kind}${until}${mode.note ? ` (${mode.note})` : ""}.`);
+  } else {
+    lines.push("Mode: available.");
+  }
+
+  lines.push("", "Active goals (id · title · area · last touched):");
+  if (goals.length === 0) lines.push("• none yet");
+  for (const g of goals) {
+    const touched = g.lastTouchedAt ? `${calendarDaysBetween(g.lastTouchedAt, now, tz)}d ago` : "never";
+    lines.push(`• ${shortId(g.id)} · ${g.title} · ${g.area ?? "-"} · ${touched}`);
+  }
+
+  lines.push("", "Top open tasks by urgency (id · title · kind · status · due · est · person):");
+  if (tasks.length === 0) lines.push("• none");
+  for (const t of tasks) {
+    const due = t.dueAt ? formatLocalShort(t.dueAt, tz) : t.scheduledFor ? `planned ${t.scheduledFor}` : "-";
+    lines.push(
+      `• ${shortId(t.id)} · ${t.title} · ${t.kind} · ${t.status} · ${due} · ${t.estMin ? `${t.estMin}m` : "-"} · ${t.person ?? "-"}`,
+    );
+  }
+
+  return `<state>\n${lines.join("\n")}\n</state>`;
+}
+
+export function manualBlock(profile: Profile): string {
+  const body = profile.manualMd.trim() || "(empty: onboarding has not captured anything yet)";
+  return `# Manual of Me (what you know about the user)\n${body}`;
+}

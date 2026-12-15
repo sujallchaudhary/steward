@@ -1,0 +1,39 @@
+# Local dev:   npm run db:up                 (Postgres only; run the server with `npm run dev`)
+# Production:  docker compose -f infra/docker-compose.yml --profile app up -d --build
+name: steward
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: steward
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-steward}
+      POSTGRES_DB: steward
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432" # localhost only, never public
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U steward -d steward"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD:-steward}@postgres:5432/steward
+    ports:
+      - "127.0.0.1:8080:8080" # put Caddy in front when the dashboard/ingest endpoints land
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

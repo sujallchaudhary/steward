@@ -1,0 +1,24 @@
+# Steward: notes for Claude Code
+
+Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md` for product intent and `docs/REUSE.md` before writing anything that might already exist in open source.
+
+## Commands
+- `npm test` runs vitest with PGlite (in-process Postgres); no Docker needed. Run it before claiming anything works.
+- `npm run typecheck` runs tsc over every workspace. Keep it clean.
+- `npm run db:generate` creates a migration after editing `packages/core/src/db/schema.ts`. Never hand-edit applied migrations.
+
+## Architecture rules
+- **Domain data changes only through services** in `packages/core/src/services/*`. The LLM reaches them only via the typed tools in `packages/brain/src/tools.ts`.
+- **Services take `now: Date`.** Don't call `new Date()` deep inside logic; it keeps tests deterministic.
+- **Prompt caching depends on a stable prefix.** Keep `SYSTEM_PROMPT` and the tool list byte-stable. Per-request state goes in `buildStateSnapshot` (sent as a trailing `role: "system"` message), never in the system prompt.
+- **History is replayed as plain text only.** Never replay thinking blocks or edit earlier turns (Opus 5.5 binds thinking to an exact prefix).
+- **Model choices live in `packages/brain/src/models.ts`.** Model ids: `claude-opus-5-5` (chat, plans, reviews) and `claude-haiku-5-5` (bulk classification). Opus 5.5 rejects `budget_tokens`, `thinking: disabled`, forced `tool_choice` and prefill; use `output_config.effort`.
+- **Ids:** the LLM sees 8-char short ids; services resolve prefixes via `resolveId`.
+- **Deterministic before LLM:** rules, triggers, budgets and ranking are plain code. The LLM writes language and makes judgment calls on top.
+- **Guardrails** (audit log, spend cap, no deletes, untrusted wrapper) are features; don't bypass them in new code.
+
+## Conventions
+- TypeScript ESM on Node 24, run directly with tsx. Imports use `.ts` extensions inside packages.
+- Workspace packages export `src/index.ts` directly; there is no build step.
+- Ported third-party code keeps a header naming its origin, plus an entry in `THIRD_PARTY_NOTICES.md`.
+- Telegram replies are plain text (no parse_mode); `chunkText` handles the 4096-char limit.

@@ -1,0 +1,154 @@
+/**
+ * The conversation agent: one user message in, one reply out.
+ *
+ * Request shape (append-only, cache-friendly):
+ *   tools (stable) → system: [SYSTEM_PROMPT, Manual of Me (cache breakpoint)]
+ *   → messages: [...recent plain-text turns, newest user turn, role:"system" state snapshot]
+ * Earlier turns are replayed as plain text only (no thinking blocks), so the history never carries
+ * reasoning that could be invalidated by later edits.
+ *
+ * Guardrails here: input length cap, daily spend cap, iteration cap, refusal handling, usage logging.
+ * (Per-tool guardrails, audit log included, live in tools.ts.)
+ */
+import type Anthropic from "@anthropic-ai/sdk";
+import type { BetaMessage, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages";
+import {
+  type DB,
+  appendMessage,
+  getProfile,
+  localDate,
+  localToDate,
+  recentMessages,
+  recordUsage,
+  spendSince,
+} from "@steward/core";
+import { buildStateSnapshot, manualBlock } from "./context.ts";
+import { FALLBACK_BETA, ROUTES, estimateCostUsd } from "./models.ts";
+import { SYSTEM_PROMPT } from "./prompts.ts";
+import { buildTools } from "./tools.ts";
+
+export interface AgentDeps {
+  db: DB;
+  client: Anthropic;
+  now?: () => Date;
+  /** How many past messages to replay. */
+  historyLimit?: number;
+  /** Hard cap on estimated LLM spend per local day (USD). */
+  dailyBudgetUsd?: number;
+}
+
+export interface AgentReply {
+  text: string;
+  stopReason: string | null;
+  costUsd: number;
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** Set when a guardrail stopped the request before calling the model. */
+  blocked?: "too_long" | "budget";
+}
+
+export const MAX_INPUT_CHARS = 8_000;
+export const DEFAULT_DAILY_BUDGET_USD = 2;
+const REFUSAL_TEXT = "I can't help with that one. Anything else I can do?";
+
+export function extractText(message: BetaMessage): string {
+  return message.content
+    .flatMap((b) => (b.type === "text" ? [b.text] : []))
+    .join("\n")
+    .trim();
+}
+
+/** Plain-text history as API messages; drops a leading assistant turn (first message must be user). */
+export function toHistory(rows: Array<{ role: "user" | "assistant"; content: string }>): BetaMessageParam[] {
+  const out: BetaMessageParam[] = rows.map((r) => ({ role: r.role, content: r.content }));
+  while (out[0] && out[0].role !== "user") out.shift();
+  return out;
+}
+
+const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+export async function respond(deps: AgentDeps, userText: string, meta: { telegramMessageId?: number } = {}): Promise<AgentReply> {
+  const { db, client } = deps;
+  const now = deps.now ?? (() => new Date());
+  const at = now();
+  const profile = await getProfile(db);
+
+  // Guardrail: input size.
+  if (userText.length > MAX_INPUT_CHARS) {
+    return {
+      text: `That message is too long for me (${userText.length} chars, max ${MAX_INPUT_CHARS}). Could you send the key part, or share it as a link?`,
+      stopReason: null,
+      costUsd: 0,
+      usage: emptyUsage(),
+      blocked: "too_long",
+    };
+  }
+
+  // Guardrail: daily spend cap (local day).
+  const budget = deps.dailyBudgetUsd ?? DEFAULT_DAILY_BUDGET_USD;
+  const dayStart = localToDate(localDate(at, profile.timezone), "00:00", profile.timezone);
+  if ((await spendSince(db, dayStart)) >= budget) {
+    return {
+      text: `I've hit today's AI budget ($${budget.toFixed(2)}), so I'm pausing smart replies until tomorrow. Shortcuts like /tasks, /focus and /break still work.`,
+      stopReason: null,
+      costUsd: 0,
+      usage: emptyUsage(),
+      blocked: "budget",
+    };
+  }
+
+  const history = await recentMessages(db, deps.historyLimit ?? 20);
+  await appendMessage(db, "user", userText, meta.telegramMessageId);
+
+  const route = ROUTES.chat;
+  const runner = client.beta.messages.toolRunner({
+    model: route.model,
+    max_tokens: route.maxTokens,
+    output_config: { effort: route.effort },
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
+    max_iterations: 10,
+    system: [
+      { type: "text", text: SYSTEM_PROMPT },
+      { type: "text", text: manualBlock(profile), cache_control: { type: "ephemeral" } },
+    ],
+    tools: buildTools({ db, now }),
+    messages: [
+      ...toHistory(history),
+      { role: "user", content: userText },
+      { role: "system", content: await buildStateSnapshot(db, profile, at) },
+    ],
+  });
+
+  // Each iteration is a separate API request; account for all of them.
+  const usage = emptyUsage();
+  let costUsd = 0;
+  let final: BetaMessage | undefined;
+  for await (const message of runner) {
+    final = message;
+    const u = message.usage;
+    usage.input += u.input_tokens;
+    usage.output += u.output_tokens;
+    usage.cacheRead += u.cache_read_input_tokens ?? 0;
+    usage.cacheWrite += u.cache_creation_input_tokens ?? 0;
+    const cost = estimateCostUsd(message.model, u);
+    costUsd += cost;
+    await recordUsage(db, {
+      route: "chat",
+      model: message.model,
+      inputTokens: u.input_tokens,
+      outputTokens: u.output_tokens,
+      cacheReadTokens: u.cache_read_input_tokens ?? 0,
+      cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+      costUsd: cost,
+    });
+  }
+
+  let text: string;
+  if (!final) text = "Sorry, I didn't get a response. Please try again.";
+  else if (final.stop_reason === "refusal") text = REFUSAL_TEXT;
+  else if (final.stop_reason === "tool_use") text = "I ran out of steps on that one. Can you break it into smaller requests?";
+  else text = extractText(final) || "Done.";
+
+  await appendMessage(db, "assistant", text);
+  return { text, stopReason: final?.stop_reason ?? null, costUsd, usage };
+}

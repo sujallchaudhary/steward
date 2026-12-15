@@ -1,0 +1,72 @@
+import { TZDate } from "@date-fns/tz";
+import { addMinutes, differenceInCalendarDays, format } from "date-fns";
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** "2026-12-16" in the user's timezone. */
+export function localDate(now: Date, tz: string): string {
+  return format(new TZDate(now, tz), "yyyy-MM-dd");
+}
+
+/** "Wed 16 Dec 2026, 14:05" in the user's timezone. */
+export function formatLocal(when: Date, tz: string): string {
+  return format(new TZDate(when, tz), "EEE d MMM yyyy, HH:mm");
+}
+
+/** Short relative-friendly local format: "Thu 17 Dec 09:00". */
+export function formatLocalShort(when: Date, tz: string): string {
+  return format(new TZDate(when, tz), "EEE d MMM HH:mm");
+}
+
+/** Build a UTC Date from a local date ("yyyy-MM-dd") and time ("HH:mm") in tz. */
+export function localToDate(day: string, time: string, tz: string): Date {
+  const [y, m, d] = day.split("-").map(Number);
+  const [hh, mm] = time.split(":").map(Number);
+  if ([y, m, d, hh, mm].some((n) => n === undefined || Number.isNaN(n))) {
+    throw new Error(`Invalid local date/time: ${day} ${time}`);
+  }
+  return new Date(new TZDate(y!, m! - 1, d!, hh!, mm!, tz).getTime());
+}
+
+/**
+ * Parse a human/LLM-supplied datetime. Accepts full ISO with offset ("2026-12-17T09:00:00+05:30"),
+ * or local forms interpreted in tz: "2026-12-17", "2026-12-17 09:00", "2026-12-17T09:00".
+ * Date-only values resolve to 23:59 local (end of that day) — appropriate for deadlines.
+ */
+export function parseUserDateTime(input: string, tz: string): Date {
+  const s = input.trim();
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) throw new Error(`Invalid datetime: ${input}`);
+    return d;
+  }
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}:\d{2}))?(?::\d{2})?$/);
+  if (!m) throw new Error(`Unrecognized datetime "${input}". Use YYYY-MM-DD or YYYY-MM-DDTHH:mm.`);
+  return localToDate(m[1]!, m[2] ?? "23:59", tz);
+}
+
+/** Parse "90m", "2h", "1h30m", "1.5h", "45" (minutes). Returns minutes or null. */
+export function parseDuration(input: string): number | null {
+  const s = input.trim().toLowerCase().replace(/\s+/g, "");
+  if (/^\d+$/.test(s)) return Number(s);
+  const m = s.match(/^(?:(\d+(?:\.\d+)?)h(?:ours?|rs?)?)?(?:(\d+)m(?:in(?:utes?|s)?)?)?$/);
+  if (!m || (!m[1] && !m[2])) return null;
+  const minutes = Math.round(Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0));
+  return minutes > 0 ? minutes : null;
+}
+
+export function addMinutesTo(date: Date, minutes: number): Date {
+  return addMinutes(date, minutes);
+}
+
+/** Whole calendar days from `from` to `to` in tz (negative if `to` is before). */
+export function calendarDaysBetween(from: Date, to: Date, tz: string): number {
+  return differenceInCalendarDays(new TZDate(to, tz), new TZDate(from, tz));
+}

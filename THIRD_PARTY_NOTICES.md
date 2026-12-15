@@ -1,0 +1,40 @@
+# Third-party code
+
+Steward vendors or ports code from the following open-source projects. Each ported file names its origin in a header comment.
+
+## Tududi
+- Source: https://github.com/chrisvel/tududi
+- License: MIT. Copyright (c) Chris Veleris.
+- Ported: `backend/modules/daily-plan/slots.js` → `packages/core/src/planning/slots.ts`
+
+```
+The MIT License (MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## nod
+- Source: https://github.com/n8n-io/nod
+- License: Apache-2.0. Copyright 2026 n8n GmbH. "This product includes software developed at n8n GmbH (https://n8n.io/)."
+- Adapted:
+  - `src/shared/untrusted.ts` → `untrusted()` in `packages/core/src/services/guardrails.ts`
+  - Credential patterns from `src/server/redaction.ts` → `redactSecrets()` in the same file
+  - `isQuietTime` / `deliveryTime` from `src/server/preferences.ts` → `packages/core/src/planning/quiet.ts`
+- Full license text: https://www.apache.org/licenses/LICENSE-2.0
+
+## Dex (prompt ideas only, no code)
+- Source: https://github.com/davekilleen/Dex. License: MIT.
+- The date-accuracy rules, the "never invent results" rule, and confirm-before-creating for inferred commitments in `packages/brain/src/prompts.ts` are adapted from its CLAUDE.md and skills.

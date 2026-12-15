@@ -1,0 +1,365 @@
+/**
+ * Steward data model. One user, one Postgres.
+ *
+ * Conventions:
+ * - Status/kind columns are `text` with a TS enum (not pg enums) so values can evolve without
+ *   painful enum migrations.
+ * - All timestamps are timestamptz (UTC). "Local day" is computed with profile.timezone.
+ * - Domain data is only ever changed through typed services/tools — never freeform LLM writes.
+ */
+import {
+  bigserial,
+  boolean,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  real,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
+const createdAt = () => ts("created_at").notNull().defaultNow();
+const updatedAt = () =>
+  ts("updated_at")
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date());
+
+// ---------- Enums (TS-level) ----------
+export const TASK_KINDS = ["task", "commitment", "follow_up"] as const;
+export const TASK_STATUSES = ["inbox", "next", "scheduled", "waiting", "done", "dropped"] as const;
+export const ENERGY_LEVELS = ["low", "medium", "high"] as const;
+export const TASK_CONTEXTS = ["mac", "phone", "offline", "anywhere"] as const;
+export const GOAL_STATUSES = ["active", "paused", "done", "dropped"] as const;
+export const GOAL_HORIZONS = ["week", "quarter", "year", "someday"] as const;
+export const MODE_KINDS = ["focus", "break", "off", "paused", "sleep"] as const;
+export const MESSAGE_ROLES = ["user", "assistant"] as const;
+export const NUDGE_RESPONSES = ["accepted", "snoozed", "dismissed", "ignored"] as const;
+export const LEARNING_ITEM_TYPES = ["video", "article", "course", "book", "paper", "project", "podcast", "other"] as const;
+export const LEARNING_ITEM_STATUSES = ["suggested", "queued", "in_progress", "done", "dropped", "rejected"] as const;
+export const ACTIVITY_SOURCES = ["mac", "ios", "calendar", "manual", "inferred"] as const;
+export const ACTIVITY_INTENTS = ["planned", "unplanned", "intentional_break"] as const;
+export const INSIGHT_STATUSES = ["proposed", "confirmed", "rejected", "expired"] as const;
+
+export type TaskKind = (typeof TASK_KINDS)[number];
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type Energy = (typeof ENERGY_LEVELS)[number];
+export type TaskContext = (typeof TASK_CONTEXTS)[number];
+export type GoalStatus = (typeof GOAL_STATUSES)[number];
+export type GoalHorizon = (typeof GOAL_HORIZONS)[number];
+export type ModeKind = (typeof MODE_KINDS)[number];
+
+export interface ProfileSettings {
+  /** "HH:mm" local times */
+  wakeTime: string;
+  sleepTime: string;
+  morningBriefTime: string;
+  eveningCheckoutTime: string;
+  quietHours: { start: string; end: string };
+  /** Max unsolicited nudges per day. */
+  nudgeBudget: number;
+  /** 0 = Sunday, 1 = Monday */
+  weekStartsOn: 0 | 1;
+}
+
+export const DEFAULT_SETTINGS: ProfileSettings = {
+  wakeTime: "07:30",
+  sleepTime: "23:30",
+  morningBriefTime: "08:00",
+  eveningCheckoutTime: "21:30",
+  quietHours: { start: "22:30", end: "08:00" },
+  nudgeBudget: 3,
+  weekStartsOn: 1,
+};
+
+// ---------- Profile (single row, id = 1) ----------
+export const profile = pgTable("profile", {
+  id: integer("id").primaryKey().default(1),
+  /** "Manual of Me" — human-readable, user-editable markdown. */
+  manualMd: text("manual_md").notNull().default(""),
+  timezone: text("timezone").notNull().default("UTC"),
+  settings: jsonb("settings").$type<ProfileSettings>().notNull().default(DEFAULT_SETTINGS),
+  onboardedAt: ts("onboarded_at"),
+  updatedAt: updatedAt(),
+});
+
+// ---------- Goals ----------
+export const goals = pgTable(
+  "goals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    why: text("why"),
+    area: text("area"),
+    horizon: text("horizon", { enum: GOAL_HORIZONS }).notNull().default("quarter"),
+    status: text("status", { enum: GOAL_STATUSES }).notNull().default("active"),
+    weeklyTargetMin: integer("weekly_target_min"),
+    targetDate: date("target_date"),
+    lastTouchedAt: ts("last_touched_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("goals_status_idx").on(t.status)],
+);
+
+// ---------- Tasks / commitments / follow-ups ----------
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    notes: text("notes"),
+    goalId: uuid("goal_id").references(() => goals.id, { onDelete: "set null" }),
+    kind: text("kind", { enum: TASK_KINDS }).notNull().default("task"),
+    status: text("status", { enum: TASK_STATUSES }).notNull().default("inbox"),
+    /** Hard deadline. */
+    dueAt: ts("due_at"),
+    /** Local date the user intends to do it. */
+    scheduledFor: date("scheduled_for"),
+    estMin: integer("est_min"),
+    energy: text("energy", { enum: ENERGY_LEVELS }),
+    context: text("context", { enum: TASK_CONTEXTS }),
+    /** For commitments/follow-ups: who it involves. */
+    person: text("person"),
+    /** Simple recurrence: "daily" | "weekdays" | "weekly:MO,TH" | "monthly:15" */
+    recurrence: text("recurrence"),
+    priority: integer("priority").notNull().default(0), // -1 low, 0 normal, 1 high, 2 urgent
+    snoozedUntil: ts("snoozed_until"),
+    completedAt: ts("completed_at"),
+    source: text("source").notNull().default("chat"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("tasks_status_idx").on(t.status), index("tasks_due_idx").on(t.dueAt)],
+);
+
+// ---------- Modes (focus/break/off/paused/sleep) ----------
+export const modes = pgTable(
+  "modes",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    kind: text("kind", { enum: MODE_KINDS }).notNull(),
+    note: text("note"),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    /** Planned end; null = until explicitly ended. */
+    until: ts("until"),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [index("modes_started_idx").on(t.startedAt)],
+);
+
+// ---------- Conversation log ----------
+export const messages = pgTable(
+  "messages",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    role: text("role", { enum: MESSAGE_ROLES }).notNull(),
+    content: text("content").notNull(),
+    telegramMessageId: integer("telegram_message_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("messages_created_idx").on(t.createdAt)],
+);
+
+// ---------- Day plans (each replan = new version) ----------
+export interface PlanPriority {
+  taskId?: string;
+  title: string;
+  why?: string;
+}
+export const dayPlans = pgTable(
+  "day_plans",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    date: date("date").notNull(),
+    version: integer("version").notNull().default(1),
+    priorities: jsonb("priorities").$type<PlanPriority[]>().notNull().default([]),
+    queue: jsonb("queue").$type<PlanPriority[]>().notNull().default([]),
+    rationale: text("rationale"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("day_plans_date_version_uq").on(t.date, t.version)],
+);
+
+// ---------- Check-ins (morning / evening) ----------
+export const checkIns = pgTable("check_ins", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  date: date("date").notNull(),
+  kind: text("kind", { enum: ["morning", "evening"] }).notNull(),
+  energy: integer("energy"),
+  mood: integer("mood"),
+  text: text("text"),
+  parsed: jsonb("parsed").$type<Record<string, unknown>>(),
+  createdAt: createdAt(),
+});
+
+// ---------- Nudges ----------
+export const nudges = pgTable(
+  "nudges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    type: text("type").notNull(),
+    trigger: jsonb("trigger").$type<Record<string, unknown>>(),
+    message: text("message").notNull(),
+    sentAt: ts("sent_at").notNull().defaultNow(),
+    telegramMessageId: integer("telegram_message_id"),
+    response: text("response", { enum: NUDGE_RESPONSES }),
+    respondedAt: ts("responded_at"),
+  },
+  (t) => [index("nudges_sent_idx").on(t.sentAt)],
+);
+
+// ---------- Learning ----------
+export interface RoadmapMilestone {
+  title: string;
+  done: boolean;
+  notes?: string;
+}
+export const learningTracks = pgTable("learning_tracks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  title: text("title").notNull(),
+  why: text("why"),
+  goalId: uuid("goal_id").references(() => goals.id, { onDelete: "set null" }),
+  status: text("status", { enum: ["active", "paused", "done", "dropped"] }).notNull().default("active"),
+  roadmap: jsonb("roadmap").$type<RoadmapMilestone[]>().notNull().default([]),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const learningItems = pgTable(
+  "learning_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    trackId: uuid("track_id").references(() => learningTracks.id, { onDelete: "set null" }),
+    url: text("url"),
+    title: text("title").notNull(),
+    type: text("type", { enum: LEARNING_ITEM_TYPES }).notNull().default("other"),
+    estMin: integer("est_min"),
+    status: text("status", { enum: LEARNING_ITEM_STATUSES }).notNull().default("queued"),
+    source: text("source").notNull().default("chat"),
+    takeaway: text("takeaway"),
+    rating: integer("rating"),
+    startedAt: ts("started_at"),
+    finishedAt: ts("finished_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("learning_items_status_idx").on(t.status), uniqueIndex("learning_items_url_uq").on(t.url)],
+);
+
+// ---------- Activity ----------
+export const activityBlocks = pgTable(
+  "activity_blocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    start: ts("start").notNull(),
+    end: ts("end").notNull(),
+    source: text("source", { enum: ACTIVITY_SOURCES }).notNull(),
+    device: text("device"),
+    app: text("app"),
+    domain: text("domain"),
+    titleRedacted: text("title_redacted"),
+    category: text("category"),
+    intent: text("intent", { enum: ACTIVITY_INTENTS }),
+    goalId: uuid("goal_id").references(() => goals.id, { onDelete: "set null" }),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    learningItemId: uuid("learning_item_id").references(() => learningItems.id, { onDelete: "set null" }),
+    confidence: real("confidence"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("activity_start_idx").on(t.start)],
+);
+
+export const categoryRules = pgTable("category_rules", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  /** Matches against "app" or "domain" (case-insensitive regex). */
+  field: text("field", { enum: ["app", "domain", "title"] }).notNull(),
+  pattern: text("pattern").notNull(),
+  category: text("category").notNull(),
+  origin: text("origin", { enum: ["seed", "user_correction", "llm"] }).notNull().default("seed"),
+  createdAt: createdAt(),
+});
+
+// ---------- Reviews & insights ----------
+export const reviews = pgTable(
+  "reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    period: text("period", { enum: ["day", "week", "month"] }).notNull(),
+    periodStart: date("period_start").notNull(),
+    metrics: jsonb("metrics").$type<Record<string, unknown>>().notNull().default({}),
+    contentMd: text("content_md").notNull().default(""),
+    proposals: jsonb("proposals").$type<unknown[]>().notNull().default([]),
+    accepted: boolean("accepted"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("reviews_period_uq").on(t.period, t.periodStart)],
+);
+
+/** Durable facts about the user, bi-temporal (valid_from / valid_to). */
+export const insights = pgTable("insights", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  text: text("text").notNull(),
+  kind: text("kind", { enum: ["fact", "preference", "pattern"] }).notNull().default("fact"),
+  status: text("status", { enum: INSIGHT_STATUSES }).notNull().default("proposed"),
+  source: text("source").notNull().default("chat"),
+  validFrom: ts("valid_from").notNull().defaultNow(),
+  validTo: ts("valid_to"),
+  createdAt: createdAt(),
+});
+
+// ---------- Integrations & auth ----------
+export const integrations = pgTable("integrations", {
+  provider: text("provider").primaryKey(),
+  /** Encrypted JSON blob (AES-GCM with APP_SECRET). */
+  credentialsEnc: text("credentials_enc"),
+  syncCursor: text("sync_cursor"),
+  lastSyncAt: ts("last_sync_at"),
+  status: text("status").notNull().default("disconnected"),
+  meta: jsonb("meta").$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt: updatedAt(),
+});
+
+// ---------- Guardrails: audit + spend ----------
+/** Every tool call the agent makes: what it tried, with what input, and what happened. */
+export const toolCalls = pgTable(
+  "tool_calls",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    tool: text("tool").notNull(),
+    input: jsonb("input").$type<unknown>().notNull(),
+    ok: boolean("ok").notNull(),
+    result: text("result").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("tool_calls_created_idx").on(t.createdAt)],
+);
+
+/** Token usage + estimated cost per LLM request, for the daily spend cap. */
+export const llmUsage = pgTable(
+  "llm_usage",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    route: text("route").notNull(),
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    costUsd: real("cost_usd").notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [index("llm_usage_created_idx").on(t.createdAt)],
+);
+
+export const loginTokens = pgTable("login_tokens", {
+  tokenHash: text("token_hash").primaryKey(),
+  expiresAt: ts("expires_at").notNull(),
+  usedAt: ts("used_at"),
+  createdAt: createdAt(),
+});
