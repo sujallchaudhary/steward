@@ -32,7 +32,7 @@ export function Settings() {
     onSuccess: () => qc.invalidateQueries(),
   });
   if (isLoading || !s) return error ? <ErrorNote error={error} /> : <Spinner />;
-  const time = (k: keyof Pick<S, "wakeTime" | "sleepTime" | "morningBriefTime" | "eveningCheckoutTime">) => (
+  const time = (k: keyof Pick<S, "wakeTime" | "sleepTime" | "morningBriefTime" | "eveningCheckoutTime" | "weeklyReviewTime">) => (
     <Input type="time" value={s[k]} onChange={(e) => setS({ ...s, [k]: e.target.value })} />
   );
 
@@ -69,6 +69,14 @@ export function Settings() {
             <Field label="Usually sleep">{time("sleepTime")}</Field>
             <Field label="Morning brief">{time("morningBriefTime")}</Field>
             <Field label="Evening check-out">{time("eveningCheckoutTime")}</Field>
+            <Field label="Weekly review day">
+              <select className="h-9 w-full rounded-lg bg-white px-3 text-sm ring-1 ring-stone-200 dark:bg-stone-900 dark:ring-stone-700" value={s.weeklyReviewDay} onChange={(e) => setS({ ...s, weeklyReviewDay: Number(e.target.value) })}>
+                {["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d, i) => <option key={d} value={i}>{d}</option>)}
+              </select>
+            </Field>
+            <Field label="Weekly review time">
+              <Input type="time" value={s.weeklyReviewTime} onChange={(e) => setS({ ...s, weeklyReviewTime: e.target.value })} />
+            </Field>
           </div>
         </Card>
         <Card>

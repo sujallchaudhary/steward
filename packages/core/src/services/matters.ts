@@ -171,6 +171,8 @@ export interface DeliveryInput {
   rejection: { sent: number; rejected: number };
   /** When the user's next day starts (for "try tomorrow"). */
   nextMorning: Date;
+  /** The user switched this matter type off. */
+  muted?: boolean;
 }
 
 export type Delivery = { action: "send" } | { action: "defer"; until: Date; reason: string } | { action: "hold"; reason: string };
@@ -183,6 +185,7 @@ export function decideDelivery(d: DeliveryInput): Delivery {
   const { matter, now } = d;
   const urgentBefore = (t: Date) => matter.impact === "high" && matter.deadline !== null && matter.deadline < t;
 
+  if (d.muted && matter.impact !== "high") return { action: "hold", reason: "this kind of nudge is muted" };
   if (matter.snoozedUntil && matter.snoozedUntil > now) return { action: "defer", until: matter.snoozedUntil, reason: "snoozed" };
 
   if (d.mode) {

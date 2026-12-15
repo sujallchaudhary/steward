@@ -112,6 +112,9 @@ export interface Settings {
   quietHours: { start: string; end: string };
   nudgeBudget: number;
   weekStartsOn: 0 | 1;
+  weeklyReviewDay: number;
+  weeklyReviewTime: string;
+  mutedNudgeTypes: string[];
 }
 
 export interface Overview {
@@ -264,4 +267,48 @@ export interface LearningResponse {
   tracks: Track[];
   items: LearningItem[];
   takeaways: LearningItem[];
+}
+
+export interface WeekMetrics {
+  weekStart: string;
+  days: Array<{ day: string; trackedMinutes: number; coverage: number; productive: number; neutral: number; leisure: number; unplannedLeisure: number; plannedPriorities: number; prioritiesDone: number; tasksDone: number; energy: number | null }>;
+  byCategory: Array<{ category: string; label: string; minutes: number }>;
+  totals: { tracked: number; productive: number; leisure: number; unplannedLeisure: number; intentionalLeisure: number; tasksDone: number };
+  plans: { daysPlanned: number; priorities: number; prioritiesDone: number };
+  commitments: { keptOnTime: number; late: number; missed: Array<{ title: string; person: string | null }> };
+  goals: Array<{ id: string; title: string; weeklyTargetMin: number | null; focusMinutes: number; tasksDone: number; learningDone: number; lastTouchedAt: string | null }>;
+  learning: { finished: Array<{ title: string; takeaway: string | null; track: string | null }>; learningMinutes: number; tracks: Array<{ title: string; milestonesDone: number; milestones: number }> };
+  nudges: Array<{ type: string; sent: number; accepted: number; snoozed: number; dismissed: number; ignored: number }>;
+  leisureByHour: number[];
+  driftCheckIns: number;
+  avgEnergy: number | null;
+}
+export interface Insight {
+  id: string;
+  text: string;
+  evidence: string | null;
+  status: "proposed" | "confirmed" | "rejected" | "expired";
+  createdAt: string;
+}
+export interface WeeklyPlan {
+  weekStart: string;
+  priorities: Array<{ title: string; why?: string; goalId?: string }>;
+  accepted: boolean;
+}
+export interface ReviewResponse {
+  weekStart: string;
+  days: string[];
+  metrics: WeekMetrics;
+  review: { id: string; contentMd: string; createdAt: string } | null;
+  plans: { thisWeek: WeeklyPlan | null; nextWeek: WeeklyPlan | null };
+  insights: Insight[];
+  history: Array<{ id: string; periodStart: string }>;
+}
+
+export interface ChatMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  source: "chat" | "proactive";
+  createdAt: string;
 }

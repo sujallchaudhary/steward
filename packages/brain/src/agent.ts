@@ -22,7 +22,7 @@ import {
   recordUsage,
   spendSince,
 } from "@steward/core";
-import { buildStateSnapshot, manualBlock } from "./context.ts";
+import { buildStateSnapshot, memoryBlock } from "./context.ts";
 import { FALLBACK_BETA, ROUTES, estimateCostUsd } from "./models.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
@@ -111,7 +111,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
     max_iterations: 10,
     system: [
       { type: "text", text: SYSTEM_PROMPT },
-      { type: "text", text: manualBlock(profile), cache_control: { type: "ephemeral" } },
+      { type: "text", text: await memoryBlock(db, profile), cache_control: { type: "ephemeral" } },
     ],
     tools: buildTools({ db, now, capture: deps.capture, recommend: deps.recommend }),
     messages: [

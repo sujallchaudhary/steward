@@ -75,6 +75,11 @@ export interface ProfileSettings {
   nudgeBudget: number;
   /** 0 = Sunday, 1 = Monday */
   weekStartsOn: 0 | 1;
+  /** Weekly review: day of week (0 = Sunday) and local time. */
+  weeklyReviewDay: number;
+  weeklyReviewTime: string;
+  /** Proactive matter types the user has switched off ("fewer of these" → "none of these"). */
+  mutedNudgeTypes: string[];
 }
 
 export const DEFAULT_SETTINGS: ProfileSettings = {
@@ -85,6 +90,9 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   quietHours: { start: "22:30", end: "08:00" },
   nudgeBudget: 3,
   weekStartsOn: 1,
+  weeklyReviewDay: 0,
+  weeklyReviewTime: "18:00",
+  mutedNudgeTypes: [],
 };
 
 // ---------- Profile (single row, id = 1) ----------
@@ -155,6 +163,10 @@ export const modes = pgTable(
     id: bigserial("id", { mode: "number" }).primaryKey(),
     kind: text("kind", { enum: MODE_KINDS }).notNull(),
     note: text("note"),
+    /** What a focus session was for (time-per-goal attribution). */
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    goalId: uuid("goal_id").references(() => goals.id, { onDelete: "set null" }),
+    learningItemId: uuid("learning_item_id"),
     startedAt: ts("started_at").notNull().defaultNow(),
     /** Planned end; null = until explicitly ended. */
     until: ts("until"),
@@ -170,6 +182,8 @@ export const messages = pgTable(
     id: bigserial("id", { mode: "number" }).primaryKey(),
     role: text("role", { enum: MESSAGE_ROLES }).notNull(),
     content: text("content").notNull(),
+    /** chat = a turn of conversation; proactive = something Steward sent on its own (brief, nudge, review). */
+    source: text("source", { enum: ["chat", "proactive"] }).notNull().default("chat"),
     telegramMessageId: integer("telegram_message_id"),
     createdAt: createdAt(),
     search: tsvector("search").generatedAlwaysAs((): SQL => sql`to_tsvector('english', ${messages.content})`),
@@ -460,6 +474,23 @@ export const reviews = pgTable(
   (t) => [uniqueIndex("reviews_period_uq").on(t.period, t.periodStart)],
 );
 
+/** Next week's priorities, proposed by the weekly review and accepted (or edited) by the user. */
+export interface WeeklyPriority {
+  title: string;
+  why?: string;
+  goalId?: string;
+}
+export const weeklyPlans = pgTable("weekly_plans", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  /** Local date of the first day of the week. */
+  weekStart: date("week_start").notNull().unique(),
+  priorities: jsonb("priorities").$type<WeeklyPriority[]>().notNull().default([]),
+  accepted: boolean("accepted").notNull().default(false),
+  reviewId: uuid("review_id").references(() => reviews.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
 /** Durable facts about the user, bi-temporal (valid_from / valid_to). */
 export const insights = pgTable("insights", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -467,6 +498,9 @@ export const insights = pgTable("insights", {
   kind: text("kind", { enum: ["fact", "preference", "pattern"] }).notNull().default("fact"),
   status: text("status", { enum: INSIGHT_STATUSES }).notNull().default("proposed"),
   source: text("source").notNull().default("chat"),
+  /** The data behind a proposed pattern ("drift peaks 14:00-16:00 on 4 of 5 weekdays"). */
+  evidence: text("evidence"),
+  reviewId: uuid("review_id"),
   validFrom: ts("valid_from").notNull().defaultNow(),
   validTo: ts("valid_to"),
   createdAt: createdAt(),

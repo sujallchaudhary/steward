@@ -1,60 +1,82 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { SendHorizonal, Sparkles } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BellRing, SendHorizonal, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../lib/api.ts";
+import { type ChatMessage, api } from "../lib/api.ts";
 import { Button, Card, CardTitle, cn } from "./ui.tsx";
 
-interface Line {
-  role: "user" | "assistant";
-  text: string;
-}
+const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-/** Talk to Steward from the dashboard (same agent and memory as Telegram). */
+/** The whole conversation with Steward: Telegram and dashboard turns, plus what it sent on its own. */
 export function Chat({ className }: { className?: string }) {
-  const [lines, setLines] = useState<Line[]>([]);
-  const [text, setText] = useState("");
   const qc = useQueryClient();
+  const { data: history = [] } = useQuery({ queryKey: ["messages"], queryFn: () => api.get<ChatMessage[]>("/api/messages?limit=60") });
+  const [pendingText, setPendingText] = useState<string | null>(null);
+  const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const send = useMutation({
     mutationFn: (t: string) => api.post<{ reply: string }>("/api/chat", { text: t }),
-    onSuccess: (r) => {
-      setLines((l) => [...l, { role: "assistant", text: r.reply }]);
-      void qc.invalidateQueries(); // the agent may have changed tasks, plans, notes…
+    onSettled: async () => {
+      await qc.invalidateQueries(); // the agent may have changed tasks, plans, notes…
+      setPendingText(null);
     },
-    onError: (e) => setLines((l) => [...l, { role: "assistant", text: `⚠️ ${e.message}` }]),
   });
-  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), [lines, send.isPending]);
+  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), [history.length, pendingText, send.isPending]);
 
   const submit = () => {
     const t = text.trim();
     if (!t || send.isPending) return;
-    setLines((l) => [...l, { role: "user", text: t }]);
+    setPendingText(t);
     setText("");
     send.mutate(t);
   };
 
   return (
     <Card className={cn("flex flex-col", className)}>
-      <CardTitle icon={<Sparkles className="size-4 text-accent" />}>Ask Steward</CardTitle>
-      <div className="min-h-32 flex-1 space-y-3 overflow-y-auto pr-1 text-sm">
-        {lines.length === 0 && (
+      <CardTitle icon={<Sparkles className="size-4 text-accent" />}>Steward</CardTitle>
+      <div className="min-h-32 flex-1 space-y-2.5 overflow-y-auto pr-1 text-sm">
+        {history.length === 0 && !pendingText && (
           <p className="text-stone-500 dark:text-stone-400">
-            Same assistant as in Telegram. Try “I lost the morning, replan my day”, “I'm free for 40 minutes, low energy” or “what was that AI tutor idea?”
+            The same conversation as Telegram. Try “I lost the morning, replan my day”, “I'm free for 40 minutes, low energy” or “what was that AI tutor idea?”
           </p>
         )}
-        {lines.map((l, i) => (
-          <div key={i} className={cn("flex", l.role === "user" ? "justify-end" : "justify-start")}>
+        {history.map((m) => (
+          <div key={m.id} className={cn("flex", m.role === "user" ? "justify-end" : "justify-start")}>
             <div
               className={cn(
-                "max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2",
-                l.role === "user" ? "bg-ink text-white dark:bg-stone-100 dark:text-stone-900" : "bg-stone-100 dark:bg-stone-800",
+                "max-w-[88%] whitespace-pre-wrap rounded-2xl px-3.5 py-2",
+                m.role === "user"
+                  ? "bg-ink text-white dark:bg-stone-100 dark:text-stone-900"
+                  : m.source === "proactive"
+                    ? "border-l-2 border-accent bg-accent-soft/60 dark:bg-amber-950/40"
+                    : "bg-stone-100 dark:bg-stone-800",
               )}
             >
-              {l.text}
+              {m.source === "proactive" && (
+                <span className="mb-0.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                  <BellRing className="size-3" /> Steward reached out
+                </span>
+              )}
+              {m.content}
+              <span className={cn("mt-0.5 block text-[10px]", m.role === "user" ? "text-white/60 dark:text-stone-500" : "text-stone-400")}>{time(m.createdAt)}</span>
             </div>
           </div>
         ))}
-        {send.isPending && <div className="text-xs text-stone-400">Steward is thinking…</div>}
+        {pendingText && (
+          <div className="flex justify-end">
+            <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl bg-ink px-3.5 py-2 text-white opacity-70 dark:bg-stone-100 dark:text-stone-900">{pendingText}</div>
+          </div>
+        )}
+        {send.isPending && (
+          <div className="flex items-center gap-1.5 text-xs text-stone-400">
+            <span className="flex gap-0.5">
+              <span className="size-1.5 animate-bounce rounded-full bg-stone-400 [animation-delay:-0.3s]" />
+              <span className="size-1.5 animate-bounce rounded-full bg-stone-400 [animation-delay:-0.15s]" />
+              <span className="size-1.5 animate-bounce rounded-full bg-stone-400" />
+            </span>
+            Steward is working…
+          </div>
+        )}
+        {send.isError && <p className="text-xs text-red-600">⚠️ {send.error.message}</p>}
         <div ref={end} />
       </div>
       <form

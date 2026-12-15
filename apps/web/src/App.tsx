@@ -15,12 +15,14 @@ import { Time } from "./pages/Time.tsx";
 import { Today } from "./pages/Today.tsx";
 // Recharts is heavy: load the Usage page on demand.
 const Usage = lazy(() => import("./pages/Usage.tsx").then((m) => ({ default: m.Usage })));
+const Review = lazy(() => import("./pages/Review.tsx").then((m) => ({ default: m.Review })));
 
 const PAGES: Record<string, React.ComponentType> = {
   "/": Today,
   "/tasks": Tasks,
   "/goals": Goals,
   "/learning": Learning,
+  "/review": Review,
   "/time": Time,
   "/brain": Brain,
   "/inbox": Inbox,

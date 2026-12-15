@@ -16,6 +16,16 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   NOTE_KINDS,
+  DETECTOR_TYPES,
+  computeWeekMetrics,
+  listInsights,
+  localDate,
+  nextWeekStart,
+  renderWeek,
+  respondInsight,
+  saveWeeklyPlan,
+  weekStartOf,
+  weeklyPlanFor,
   LEARNING_ITEM_STATUSES,
   LEARNING_ITEM_TYPES,
   addLearningItem,
@@ -60,6 +70,8 @@ import {
   updateGoal,
   updateProfile,
   updateTask,
+  resolveGoalId,
+  resolveTaskId,
 } from "@steward/core";
 import { z } from "zod";
 
@@ -313,6 +325,8 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         duration: z.string().optional().describe('e.g. "90m", "2h", "1h30m"'),
         until: dateLike.optional(),
         note: z.string().optional().describe('e.g. "movie night", "writing the report"'),
+        task_id: z.string().optional().describe("For focus: the task it's for (counts toward its goal)"),
+        goal_id: z.string().optional().describe("For focus: the goal it's for"),
       }),
       run: (i) =>
         guard(async () => {
@@ -329,7 +343,17 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
           } else if (i.until) {
             until = parseUserDateTime(i.until, await tz());
           }
-          const m = await setMode(db, i.mode, { until, note: i.note }, at);
+          const m = await setMode(
+            db,
+            i.mode,
+            {
+              until,
+              note: i.note,
+              taskId: i.task_id ? await resolveTaskId(db, i.task_id) : null,
+              goalId: i.goal_id ? await resolveGoalId(db, i.goal_id) : null,
+            },
+            at,
+          );
           return `Mode set: ${m.kind}${m.until ? ` until ${formatLocalShort(m.until, await tz())}` : ""}.`;
         }),
     }),
@@ -652,6 +676,81 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         guard(async () => {
           if (!recommend) throw new Error("recommendations are not available here");
           return untrusted("web research", await recommend(i.track_id));
+        }),
+    }),
+
+    // ---------- Reviews & insights ----------
+    betaZodTool({
+      name: "week_review",
+      description: "Exact numbers for a week: time by kind and category, plan follow-through, promises kept, goal focus time, learning, nudge effectiveness, leisure peaks. Defaults to the current week.",
+      inputSchema: z.object({ week_start: localDay.optional().describe("Any date in the week; defaults to this week") }),
+      run: (i) =>
+        guard(async () => {
+          const p = await getProfile(db);
+          const ws = weekStartOf(i.week_start ?? localDate(now(), p.timezone), p.settings.weekStartsOn);
+          return renderWeek(await computeWeekMetrics(db, ws, now()));
+        }),
+    }),
+
+    betaZodTool({
+      name: "set_week_priorities",
+      description: "Save the user's agreed priorities (max 3) for this week or next week. Use after the user accepts or edits the weekly review's proposal.",
+      inputSchema: z.object({
+        week: z.enum(["this", "next"]),
+        priorities: z.array(z.object({ title: z.string().min(1), why: z.string().optional(), goal_id: z.string().optional() })).min(1).max(3),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const p = await getProfile(db);
+          const thisWeek = weekStartOf(localDate(now(), p.timezone), p.settings.weekStartsOn);
+          const ws = i.week === "this" ? thisWeek : nextWeekStart(thisWeek);
+          const prev = await weeklyPlanFor(db, ws);
+          const plan = await saveWeeklyPlan(db, ws, {
+            priorities: i.priorities.map((x) => ({ title: x.title, why: x.why, goalId: x.goal_id })),
+            accepted: true,
+            reviewId: prev?.reviewId,
+          });
+          return `Week of ${plan.weekStart}: ${plan.priorities.map((x, n) => `${n + 1}. ${x.title}`).join("  ")} (agreed)`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "respond_insight",
+      description: "Confirm or reject a proposed pattern about the user, or retire a confirmed one that's no longer true. Only on the user's say-so.",
+      inputSchema: z.object({ id: z.string(), action: z.enum(["confirm", "reject", "retire"]) }),
+      run: (i) =>
+        guard(async () => {
+          const all = await listInsights(db, ["proposed", "confirmed"]);
+          const match = all.find((x) => x.id.startsWith(i.id.toLowerCase()));
+          if (!match) throw new Error(`No open insight ${i.id}`);
+          const r = await respondInsight(db, match.id, i.action, now());
+          return `Insight "${r.text}" → ${r.status}`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "list_insights",
+      description: "Patterns about the user: proposed (awaiting confirmation) and confirmed.",
+      inputSchema: z.object({}),
+      run: () =>
+        guard(async () => {
+          const all = await listInsights(db, ["proposed", "confirmed"]);
+          return all.length ? all.map((x) => `• ${x.status} ${shortId(x.id)}: ${x.text}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`).join("\n") : "No insights yet.";
+        }),
+    }),
+
+    betaZodTool({
+      name: "mute_nudge_type",
+      description: "Turn a kind of proactive nudge off or back on (due_soon, follow_up, free_gap, plan_slipping, goal_neglected, drift, learning_stalled). High-impact items still get through.",
+      inputSchema: z.object({ type: z.enum(DETECTOR_TYPES), muted: z.boolean() }),
+      run: (i) =>
+        guard(async () => {
+          const p = await getProfile(db);
+          const set = new Set(p.settings.mutedNudgeTypes);
+          if (i.muted) set.add(i.type);
+          else set.delete(i.type);
+          await updateProfile(db, { settings: { mutedNudgeTypes: [...set] } });
+          return `${i.type} nudges ${i.muted ? "muted" : "back on"}. Muted now: ${[...set].join(", ") || "none"}.`;
         }),
     }),
 

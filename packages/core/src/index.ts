@@ -23,3 +23,4 @@ export * from "./planning/categories.ts";
 export * from "./services/activity.ts";
 export * from "./services/devices.ts";
 export * from "./services/learning.ts";
+export * from "./services/review.ts";

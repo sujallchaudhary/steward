@@ -31,14 +31,21 @@ Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
 - **"What next?":** web research in an isolated step. Suggestions wait for your OK, and only links the search actually returned are kept.
 - **Elsewhere:** `/learn` in Telegram; the Learning page; `/free` offers your next learning item; a nudge when a track stalls for a week.
 
-Next: Phase 4 (weekly review and insights).
+**Phase 4 (reviews and insights) is done:**
+- **Weekly review:** at your chosen time, with numbers computed by code. It covers time by kind and category, daily plan follow-through, promises kept/late/missed, focus time per goal (from focus sessions started on a task, goal or learning item), learning, nudge effectiveness, and when unplanned leisure peaks.
+- **What Opus proposes:** next week's 3 priorities (you accept or edit), 1–3 patterns (you confirm; confirmed ones join Steward's always-loaded memory), and nudge types worth muting.
+- **Where it shows up:** the Review page on the dashboard and `/review` in Telegram. Accepted weekly priorities steer every morning brief that week.
+- **Live dashboard:** updates instantly over a server event stream. The conversation panel shows everything, including messages Steward sent on its own.
+
+Next: Phase 5 (expansion, driven by real use).
 
 ## Try the dashboard (no setup)
 
 ```bash
-npm install && npm run web:build && npm run preview
+npm install && npm run web:build && npm run preview                       # scripted demo
+ANTHROPIC_API_KEY=sk-ant-… npm run preview                               # live: the real Claude on demo data ($1/day cap)
 ```
-This uses demo data and in-memory Postgres; no Docker, Telegram or API key needed. Open one of the printed sign-in links.
+This uses demo data and in-memory Postgres; no Docker or Telegram needed. Open one of the printed sign-in links. Things happen on their own: activity flows in and nudges arrive. In live mode the real proactive observer runs every minute.
 
 ## Quick start (local, real)
 
@@ -65,13 +72,7 @@ Everything else is plain conversation.
 
 ## Deploy (VPS)
 
-```bash
-git clone <your repo> /opt/steward && cd /opt/steward
-cp .env.example .env          # production values; PUBLIC_URL=https://your-domain
-# edit infra/Caddyfile → your domain (Caddy handles HTTPS)
-docker compose -f infra/docker-compose.yml --profile app up -d --build
-```
-Nightly encrypted backups: `scripts/backup.sh` (instructions inside).
+Every push to `main` is tested, built into a Docker image, smoke-tested, scanned and deployed to your VPS. The deploy backs up the database first and rolls back automatically if the new version isn't healthy. One-time setup takes about 15 minutes: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Development
 

@@ -1,75 +1,117 @@
 /**
- * Dashboard preview with demo data: in-memory Postgres (PGlite), no Docker, no Telegram, no API key.
+ * Dashboard preview: in-memory Postgres (PGlite), demo data, no Docker or Telegram.
+ *
  *   npm run web:build && npm run preview
- * Prints a sign-in link. The chat panel answers with a canned reply (no model is called).
+ *
+ * LIVE mode (ANTHROPIC_API_KEY set, or `ant auth login` + PREVIEW_LIVE=1): the real agent, rituals,
+ * weekly review, recommendations, and the proactive observer ticking every minute: on demo data,
+ * with a $1/day budget. SCRIPTED mode (no key): live demo events play out so the dashboard moves.
+ * Proactive messages that would go to Telegram show up in the dashboard conversation instead.
  */
+import Anthropic from "@anthropic-ai/sdk";
 import { serve } from "@hono/node-server";
+import { type Notifier, classifyUnknown, createDecider, observerTick, recommendNext, respond } from "@steward/brain";
 import {
+  addLearningItem,
   appendMessage,
+  authenticateDevice,
+  createDevice,
   createGoal,
   createNote,
   createTask,
-  logToolCall,
-  matters,
-  recordUsage,
-  savePlan,
-  updateProfile,
-  updateTask,
-  upsertCalendarEvents,
-  upsertMatter,
-  setPrepared,
-  ingestBlocks,
-  createDevice,
-  authenticateDevice,
-  updateDeviceHealth,
-  recordDeviceEvent,
-  setMode,
-  addLearningItem,
   createTrack,
-  updateLearningItem,
-  updateTrack,
+  ingestBlocks,
   localDate,
   localToDate,
+  logToolCall,
+  matters,
+  proposeInsight,
+  recordDeviceEvent,
+  recordUsage,
+  respondInsight,
+  savePlan,
+  saveWeeklyPlan,
+  setMode,
+  setPrepared,
+  shortId,
+  updateDeviceHealth,
+  updateLearningItem,
+  updateProfile,
+  updateTask,
+  updateTrack,
+  upsertCalendarEvents,
+  upsertMatter,
+  weekStartOf,
+  nextWeekStart,
 } from "@steward/core";
 import { createTestDb } from "@steward/core/testing";
+import { TZDate } from "@date-fns/tz";
 import { eq, sql } from "drizzle-orm";
-import pino from "pino";
 import { fileURLToPath } from "node:url";
+import pino from "pino";
+import { captureLink } from "../apps/server/src/capture.ts";
+import type { Env } from "../apps/server/src/env.ts";
+import { EventBus, recordingNotifier } from "../apps/server/src/events.ts";
 import { createHttpApp, createLoginLink } from "../apps/server/src/http.ts";
 import { IntegrationStore } from "../apps/server/src/integrations/store.ts";
-import { captureLink } from "../apps/server/src/capture.ts";
+import { type JobDeps, runRitual, runWeeklyReview } from "../apps/server/src/jobs.ts";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const PUBLIC_URL = `http://localhost:${PORT}`;
 const TZ = process.env.PREVIEW_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 const SECRET = "preview-secret-preview-secret-0000";
-// The demo pretends it's 16:30 local today, so "today" looks lived-in whenever you run it.
-const realNow = new Date();
-const now = localToDate(localDate(realNow, TZ), "16:30", TZ);
-const day = localDate(now, TZ);
-const at = (hhmm: string, offsetDays = 0) => localToDate(localDate(new Date(now.getTime() + offsetDays * 86_400_000), TZ), hhmm, TZ);
+const LIVE = Boolean(process.env.ANTHROPIC_API_KEY) || process.env.PREVIEW_LIVE === "1";
+const BUDGET = Number(process.env.PREVIEW_BUDGET_USD ?? 1);
+const log = pino({ level: "warn" });
+
+// ---------- A moving clock (shifted to the afternoon if you run this early in the day) ----------
+const real = new Date();
+const realHour = new TZDate(real, TZ).getHours();
+const shiftMs = realHour < 10 ? localToDate(localDate(real, TZ), "16:30", TZ).getTime() - real.getTime() : 0;
+const now = () => new Date(Date.now() + shiftMs);
+const START = now();
+const DAY = localDate(START, TZ);
+const at = (hhmm: string, dayOffset = 0) => localToDate(localDate(new Date(START.getTime() + dayOffset * 86_400_000), TZ), hhmm, TZ);
+const past = (d: Date) => d.getTime() <= START.getTime();
 
 const { db } = await createTestDb();
+const bus = new EventBus();
+const silent: Notifier = { send: async () => undefined };
+const notifier = recordingNotifier(silent, db, bus); // "Telegram" = the dashboard conversation
+const store = new IntegrationStore(db, SECRET);
+
+// ---------- Seed: a lived-in week ----------
 await updateProfile(db, {
   timezone: TZ,
-  onboardedAt: now,
+  onboardedAt: new Date(START.getTime() - 10 * 86_400_000),
   manualMd: "- Works best on deep work before lunch.\n- Gets derailed by YouTube after 9pm.\n- Wants blunt, short feedback.",
-  settings: { wakeTime: "07:00", sleepTime: "23:30" },
+  settings: { wakeTime: "07:00", sleepTime: "23:30", weekStartsOn: 1 },
 });
 
-const rust = await createGoal(db, { title: "Learn Rust", why: "Build faster tools at work", area: "learning", horizon: "quarter" });
-const fit = await createGoal(db, { title: "Run a 10k", why: "Energy and headspace", area: "health" });
+const rust = await createGoal(db, { title: "Learn Rust", why: "Build faster tools at work", area: "learning", horizon: "quarter", weeklyTargetMin: 240 });
+const fit = await createGoal(db, { title: "Run a 10k", why: "Energy and headspace", area: "health", weeklyTargetMin: 150 });
 await createGoal(db, { title: "Ship Steward v1", why: "Use it daily", area: "career", horizon: "week" });
 
-const proposal = await createTask(db, { title: "Write the client proposal", priority: 2, estMin: 90, energy: "high", dueAt: at("18:00", 1) }, now);
-const slides = await createTask(db, { title: "Send slides to Priya", kind: "commitment", person: "Priya", estMin: 20, dueAt: at("17:00") }, now);
-await createTask(db, { title: "Invoice from landlord", kind: "follow_up", status: "waiting", person: "landlord" }, new Date(now.getTime() - 5 * 86_400_000));
-await createTask(db, { title: "Rustlings: ownership exercises", goalId: rust.id.slice(0, 8), estMin: 30 }, now);
-await createTask(db, { title: "Water plants", recurrence: "weekly:MO,TH", dueAt: at("19:00") }, now);
-const gym = await createTask(db, { title: "Easy 5k run", goalId: fit.id.slice(0, 8), estMin: 35 }, now);
-await updateTask(db, gym.id, { status: "done" }, at("07:40"));
+const proposal = await createTask(db, { title: "Write the client proposal", priority: 2, estMin: 90, energy: "high", dueAt: at("18:00", 1) }, at("09:00", -2));
+const slides = await createTask(db, { title: "Send slides to Priya", kind: "commitment", person: "Priya", estMin: 20, dueAt: at("17:00") }, at("09:00", -1));
+await createTask(db, { title: "Invoice from landlord", kind: "follow_up", status: "waiting", person: "landlord" }, at("10:00", -5));
+await createTask(db, { title: "Rustlings: ownership exercises", goalId: rust.id, estMin: 30 }, at("09:00", -1));
+await createTask(db, { title: "Water plants", recurrence: "weekly:MO,TH", dueAt: at("19:00") }, at("09:00", -3));
+await createTask(db, { title: "Book dentist appointment", estMin: 10, energy: "low" }, at("09:00", -1));
+const gym = await createTask(db, { title: "Easy 5k run", goalId: fit.id, estMin: 35 }, at("06:00"));
+if (past(at("07:40"))) {
+  await setMode(db, "focus", { until: at("07:40"), taskId: gym.id, note: "run" }, at("07:05"));
+  await updateTask(db, gym.id, { status: "done" }, at("07:40"));
+}
+// Earlier this week: a few completions and focus sessions so the weekly review has substance.
+for (const [d, title] of [[-2, "Fix login bug"], [-2, "Reply to investors"], [-1, "Draft blog outline"], [-1, "Pay electricity bill"]] as const) {
+  const t = await createTask(db, { title }, at("09:00", d));
+  await updateTask(db, t.id, { status: "done" }, at("15:00", d));
+}
+await setMode(db, "focus", { until: at("21:45", -1), goalId: rust.id, note: "rust" }, at("21:00", -1));
+await setMode(db, "focus", { until: at("07:30", -2), goalId: fit.id, note: "run" }, at("07:00", -2));
 
-await savePlan(db, day, {
+await savePlan(db, DAY, {
   priorities: [
     { taskId: proposal.id, title: "Write the client proposal", why: "due tomorrow, needs your best hours" },
     { taskId: slides.id, title: "Send slides to Priya", why: "promised for today" },
@@ -77,70 +119,51 @@ await savePlan(db, day, {
   ],
   rationale: "morning brief (moderate day)",
 });
-
 await upsertCalendarEvents(db, [
   { id: "p:standup", calendarId: "primary", summary: "Team standup", start: at("10:00"), end: at("10:30") },
   { id: "p:lunch", calendarId: "primary", summary: "Lunch with Arjun", start: at("13:00"), end: at("14:00") },
   { id: "p:review", calendarId: "primary", summary: "Design review", start: at("16:00"), end: at("17:00") },
+  { id: "p:1on1", calendarId: "primary", summary: "1:1 with Maya", start: at("11:00", 1), end: at("11:30", 1) },
 ]);
 
-await createNote(db, { kind: "idea", title: "AI tutor that teaches maths through stories", body: "Voice-first, adapts to the child's pace. Start with 8-year-olds.", tags: ["ai", "education"] }, new Date(now.getTime() - 32 * 86_400_000));
-await createNote(db, { kind: "decision", title: "AI tutor: start with Hindi", rationale: "My nephew speaks it, so there's an easy first tester.", tags: ["ai"] }, new Date(now.getTime() - 30 * 86_400_000));
-await createNote(db, { kind: "learning", title: "Rust: borrowing rules finally clicked", body: "Either one &mut or many & — never both at once.", tags: ["rust"] }, new Date(now.getTime() - 3 * 86_400_000));
-await createNote(db, { kind: "question", title: "Should Steward use Sonnet for chat to halve cost?", tags: ["steward"] }, now);
-await appendMessage(db, "user", "I was thinking the AI tutor should start with maths for 8 year olds", undefined, new Date(now.getTime() - 32 * 86_400_000));
+await createNote(db, { kind: "idea", title: "AI tutor that teaches maths through stories", body: "Voice-first, adapts to the child's pace. Start with 8-year-olds.", tags: ["ai", "education"] }, at("20:00", -32));
+await createNote(db, { kind: "decision", title: "AI tutor: start with Hindi", rationale: "My nephew speaks it, so there's an easy first tester.", tags: ["ai"] }, at("20:10", -30));
+await createNote(db, { kind: "learning", title: "Rust: borrowing rules finally clicked", body: "Either one &mut or many & — never both at once.", tags: ["rust"] }, at("22:00", -3));
+await createNote(db, { kind: "question", title: "Should Steward use Sonnet for chat to halve cost?", tags: ["steward"] }, at("12:00"));
+await appendMessage(db, "user", "I was thinking the AI tutor should start with maths for 8 year olds", undefined, at("20:05", -32));
 
-const { matter } = await upsertMatter(db, {
-  key: `due_soon:${slides.id}`, type: "due_soon", impact: "medium", deadline: at("17:00"), taskId: slides.id,
-  evidence: { due: at("17:00") }, summary: 'Promise to Priya "Send slides to Priya" is due today 17:00',
-}, now);
-await setPrepared(db, matter.id, "Draft: Hi Priya, attaching the slides from Tuesday. Slide 6 has the revised numbers. Happy to walk through them tomorrow.\n• Export as PDF\n• Attach and send");
-await db.update(matters).set({ state: "offered", offeredAt: now }).where(eq(matters.id, matter.id));
-const { matter: g } = await upsertMatter(db, {
-  key: `goal_neglected:${rust.id}`, type: "goal_neglected", impact: "low", evidence: { week: 1 }, summary: 'Goal "Learn Rust" untouched for 11 days',
-}, now);
-await setPrepared(db, g.id, "One 30-minute step: finish the Rustlings ownership section (exercises 1–4).");
-
-const routes = ["chat", "morning_brief", "evening_checkout", "observer", "decide"];
-for (let d = 13; d >= 0; d--) {
-  const when = new Date(now.getTime() - d * 86_400_000);
-  for (const [i, route] of routes.entries()) {
-    const n = route === "chat" ? 6 + ((d * 7) % 9) : route === "observer" ? 2 + (d % 3) : 1;
-    const cost = route === "chat" ? 0.018 * n : route === "decide" ? 0.0004 * n : [0, 0.03, 0.025, 0.012][i]! * n;
-    await recordUsage(db, { route, model: "claude-opus-5-5", inputTokens: 4000 * n, outputTokens: 400 * n, cacheReadTokens: 9000 * n, cacheWriteTokens: 0, costUsd: cost });
-    await db.execute(sql`update llm_usage set created_at = ${when.toISOString()}::timestamptz where id = (select max(id) from llm_usage)`);
-  }
+// Conversation so far today (what Telegram would show).
+if (past(at("08:00"))) {
+  await appendMessage(
+    db,
+    "assistant",
+    "Good morning. Moderate day: standup, lunch with Arjun, design review at 16:00.\nFocus:\n• Write the client proposal (due tomorrow, best hours)\n• Send slides to Priya (promised today)\n• Easy 5k run\nHeads-up: 2 hours free before lunch. That's your proposal window. 👍 or tell me what to change.",
+    undefined,
+    at("07:02"),
+    "proactive",
+  );
+  await appendMessage(db, "user", "👍 but I'll run first", undefined, at("07:03"));
+  await appendMessage(db, "assistant", "Run first, then proposal from 08:30. Logged the run as focus for your 10k goal.", undefined, at("07:03"));
 }
-await logToolCall(db, "create_task", { title: "Send slides to Priya" }, true, "Created: Send slides to Priya · commitment · inbox · due today 17:00");
-await logToolCall(db, "save_note", { kind: "idea" }, true, "Saved idea: AI tutor that teaches maths through stories #ai #education");
-await logToolCall(db, "update_task", { id: "ffffffff" }, false, 'No record with id "ffffffff"');
 
-// --- Activity (Phase 2): a realistic morning/afternoon from a Mac + iPhone ---
+// Activity: a real-looking day from a Mac + iPhone, up to "now".
 const { device: mac, token: macToken } = await createDevice(db, "MacBook Pro", "mac");
-await authenticateDevice(db, macToken, now);
-await updateDeviceHealth(db, mac.id, {
-  agentVersion: "0.1.0",
-  sources: {
-    activitywatch: { status: "ok", lastEventAt: now.toISOString() },
-    browser: { status: "ok" },
-    screentime: { status: "ok", lastEventAt: now.toISOString() },
-  },
-});
+await authenticateDevice(db, macToken, START);
+await updateDeviceHealth(db, mac.id, { agentVersion: "0.1.0", sources: { activitywatch: { status: "ok" }, browser: { status: "ok" }, screentime: { status: "ok" } } });
 const { device: phone, token: phoneToken } = await createDevice(db, "iPhone", "ios");
-await authenticateDevice(db, phoneToken, now);
+await authenticateDevice(db, phoneToken, START);
 await recordDeviceEvent(db, phone.id, { type: "wake", at: at("06:50") });
-const block = (hhmm: string, seconds: number, app: string, domain: string | null = null, source: "mac" | "ios" = "mac") => ({
-  start: at(hhmm).toISOString(),
-  end: new Date(at(hhmm).getTime() + 15 * 60_000).toISOString(),
+const block = (d: Date, seconds: number, app: string, domain: string | null = null, source: "mac" | "ios" = "mac") => ({
+  start: d.toISOString(),
+  end: new Date(d.getTime() + 15 * 60_000).toISOString(),
   seconds,
   source,
   device: source === "mac" ? "MacBook Pro" : "iPhone",
   app,
   domain,
 });
-const plan: Array<[string, number, string, string | null, "mac" | "ios"]> = [
-  ["07:00", 600, "com.burbn.instagram", null, "ios"],
-  ["07:15", 420, "com.google.ios.youtube", null, "ios"],
+const dayPlan: Array<[string, number, string, string | null, "mac" | "ios"]> = [
+  ["07:45", 600, "com.burbn.instagram", null, "ios"], ["08:00", 420, "com.google.ios.youtube", null, "ios"],
   ["08:30", 780, "Cursor", null, "mac"], ["08:45", 860, "Cursor", null, "mac"], ["09:00", 700, "Brave Browser", "github.com", "mac"],
   ["09:15", 820, "Cursor", null, "mac"], ["09:30", 600, "Slack", null, "mac"], ["09:45", 840, "Cursor", null, "mac"],
   ["10:00", 900, "zoom.us", null, "mac"], ["10:15", 600, "zoom.us", null, "mac"],
@@ -149,48 +172,185 @@ const plan: Array<[string, number, string, string | null, "mac" | "ios"]> = [
   ["12:30", 600, "com.burbn.instagram", null, "ios"], ["12:45", 500, "net.whatsapp.WhatsApp", null, "ios"],
   ["14:00", 800, "Brave Browser", "www.youtube.com", "mac"], ["14:15", 860, "Brave Browser", "www.youtube.com", "mac"],
   ["14:30", 620, "Brave Browser", "www.coursera.org", "mac"], ["14:45", 840, "Cursor", null, "mac"], ["15:00", 880, "Cursor", null, "mac"],
-  ["15:15", 300, "Granola", null, "mac"],
+  ["15:15", 300, "Granola", null, "mac"], ["15:30", 820, "Cursor", null, "mac"], ["15:45", 700, "Brave Browser", "github.com", "mac"],
 ];
-await setMode(db, "break", { until: at("14:30"), note: "lunch + a video" }, at("13:55"));
-await setMode(db, "focus", { until: at("16:00"), note: "proposal" }, at("14:40"));
-await ingestBlocks(db, plan.map(([hm, s, a, d, src]) => block(hm, s, a, d, src)));
+if (past(at("14:30"))) await setMode(db, "break", { until: at("14:30"), note: "lunch + a video" }, at("13:55"));
+await ingestBlocks(db, dayPlan.filter(([hm]) => past(at(hm))).map(([hm, s, a, d, src]) => block(at(hm), s, a, d, src)));
+// Previous days, lighter, so the week chart has shape.
+for (let d = -6; d <= -1; d++) {
+  const blocks = [];
+  for (const [hm, app, dom, src] of [["09:00", "Cursor", null, "mac"], ["10:30", "Brave Browser", "github.com", "mac"], ["14:00", "Slack", null, "mac"], ["21:30", "Brave Browser", "www.youtube.com", "mac"], ["22:15", "com.burbn.instagram", null, "ios"]] as const) {
+    for (let k = 0; k < (app === "Cursor" ? 6 : 3); k++) blocks.push(block(new Date(at(hm, d).getTime() + k * 15 * 60_000), 700 + ((d * 37 + k * 53) % 200), app, dom, src));
+  }
+  await ingestBlocks(db, blocks);
+}
 
-// --- Learning (Phase 3) ---
-const rustTrack = await createTrack(db, {
-  title: "Rust for systems tools",
-  why: "Build faster CLIs at work",
-  goalId: rust.id,
-  milestones: ["Ownership & borrowing", "Traits & generics", "Error handling", "Build a CLI with clap", "Async with tokio"],
-});
+// Learning.
+const rustTrack = await createTrack(db, { title: "Rust for systems tools", why: "Build faster CLIs at work", goalId: rust.id, milestones: ["Ownership & borrowing", "Traits & generics", "Error handling", "Build a CLI with clap", "Async with tokio"] });
 await updateTrack(db, rustTrack.id, { completeMilestones: [0] });
 const statsTrack = await createTrack(db, { title: "Statistics for product decisions", why: "Read experiments without fooling myself", milestones: ["Distributions", "A/B testing", "Bayesian basics"] });
-const L = async (input: Parameters<typeof addLearningItem>[1], daysAgo = 3) =>
-  (await addLearningItem(db, input, new Date(now.getTime() - daysAgo * 86_400_000))).item;
+const L = async (input: Parameters<typeof addLearningItem>[1], daysAgo = 3) => (await addLearningItem(db, input, new Date(START.getTime() - daysAgo * 86_400_000))).item;
 const book = await L({ url: "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", title: "The Rust Book, ch. 4: Ownership", siteName: "doc.rust-lang.org", type: "article", estMin: 35, trackId: rustTrack.id }, 9);
-await updateLearningItem(db, book.id, { status: "done", takeaway: "One &mut or many & — never both at the same time." }, new Date(now.getTime() - 2 * 86_400_000));
+await updateLearningItem(db, book.id, { status: "done", takeaway: "One &mut or many & — never both at the same time." }, at("22:00", -2));
 const traits = await L({ url: "https://doc.rust-lang.org/rust-by-example/trait.html", title: "Rust By Example: Traits", siteName: "doc.rust-lang.org", type: "article", estMin: 25, trackId: rustTrack.id });
-await updateLearningItem(db, traits.id, { status: "in_progress" }, now);
+await updateLearningItem(db, traits.id, { status: "in_progress" }, START);
 await L({ url: "https://github.com/rust-lang/rustlings", title: "Rustlings exercises", siteName: "GitHub", type: "project", estMin: 180, trackId: rustTrack.id });
 await L({ url: "https://www.youtube.com/watch?v=rAl-9HwD858", title: "Crust of Rust: Lifetime Annotations", siteName: "YouTube", author: "Jon Gjengset", type: "video", estMin: 93, trackId: rustTrack.id, source: "youtube" });
 await L({ url: "https://exercism.org/tracks/rust", title: "Exercism Rust track", siteName: "exercism.org", type: "project", estMin: 60, trackId: rustTrack.id, status: "suggested", reason: "Hands-on practice for traits & generics, your next milestone", source: "recommendation" }, 0);
 await L({ url: "https://www.evanmiller.org/ab-testing/sample-size.html", title: "Evan Miller: How not to run an A/B test", siteName: "evanmiller.org", type: "article", estMin: 12, trackId: statsTrack.id });
 await L({ url: "https://seeing-theory.brown.edu/", title: "Seeing Theory: visual probability", siteName: "brown.edu", type: "course", estMin: 120 }, 41);
-await L({ url: "https://www.youtube.com/watch?v=aircAruvnKk", title: "3Blue1Brown: But what is a neural network?", siteName: "YouTube", type: "video", estMin: 19, source: "youtube" }, 5);
 await L({ url: "https://paulgraham.com/greatwork.html", title: "How to Do Great Work", siteName: "paulgraham.com", type: "article", estMin: 55, note: "weekend read" }, 1);
+
+// Weekly review state: this week's agreed priorities, one confirmed and one proposed pattern.
+const ws = weekStartOf(DAY, 1);
+await saveWeeklyPlan(db, ws, { priorities: [{ title: "Ship Steward Phase 4", goalId: undefined }, { title: "Rust: finish traits", goalId: rust.id }, { title: "Run 3×", goalId: fit.id }], accepted: true });
+await saveWeeklyPlan(db, nextWeekStart(ws), { priorities: [{ title: "Client proposal follow-through" }, { title: "Rust: error handling" }], accepted: false });
+const known = await proposeInsight(db, { text: "Deep work holds best before lunch", evidence: "5 of 6 planned mornings done" });
+await respondInsight(db, known.id, "confirm");
+await proposeInsight(db, { text: "Unplanned YouTube clusters after 21:00", evidence: "≈45 min/night on 5 of 6 nights" });
+
+// Usage history + audit log.
+for (let d = 13; d >= 0; d--) {
+  for (const [route, n, unit] of [["chat", 6 + ((d * 7) % 9), 0.018], ["morning_brief", 1, 0.03], ["evening_checkout", 1, 0.025], ["observer", 2 + (d % 3), 0.012], ["decide", 4, 0.0004]] as const) {
+    await recordUsage(db, { route, model: "claude-opus-5-5", inputTokens: 4000 * n, outputTokens: 400 * n, cacheReadTokens: 9000 * n, cacheWriteTokens: 0, costUsd: unit * n });
+    await db.execute(sql`update llm_usage set created_at = ${new Date(START.getTime() - d * 86_400_000 - 3_600_000).toISOString()}::timestamptz where id = (select max(id) from llm_usage)`);
+  }
+}
+await logToolCall(db, "create_task", { title: "Send slides to Priya" }, true, "Created: Send slides to Priya · commitment · due today 17:00");
+await logToolCall(db, "save_note", { kind: "idea" }, true, "Saved idea: AI tutor that teaches maths through stories #ai #education");
+
+// ---------- Brains: live (real Claude) or scripted ----------
+const client = LIVE ? new Anthropic() : null;
+const env = {
+  TELEGRAM_BOT_TOKEN: "preview:preview-preview-preview",
+  TELEGRAM_ALLOWED_CHAT_ID: 1,
+  DATABASE_URL: "postgres://preview",
+  PORT,
+  DAILY_LLM_BUDGET_USD: BUDGET,
+  PROACTIVE_DAILY_BUDGET_USD: Math.min(0.4, BUDGET / 2),
+  LOG_LEVEL: "warn",
+  APP_SECRET: SECRET,
+  PUBLIC_URL,
+  NACE_API_KEY: process.env.NACE_API_KEY,
+} satisfies Env;
+const jobDeps: JobDeps | null = client ? { env, db, client, notifier, store, google: { publicUrl: PUBLIC_URL }, log, onChange: () => bus.emit("all") } : null;
+const llm = client ? { db, client, dailyBudgetUsd: BUDGET, now } : null;
+
+const chat = async (text: string): Promise<string> => {
+  if (!llm) {
+    await appendMessage(db, "user", text, undefined, now());
+    const reply = "(demo mode) I can't think without an API key. Restart with ANTHROPIC_API_KEY set (npm run preview) to talk to the real Steward: it will run on this demo data with a $1 budget.";
+    await appendMessage(db, "assistant", reply, undefined, now());
+    bus.emit("messages");
+    return reply;
+  }
+  const r = await respond(
+    {
+      ...llm,
+      capture: async (url, o) => {
+        const c = await captureLink({ db, client: llm.client, dailyBudgetUsd: BUDGET }, url, { note: o.note, trackId: o.trackId, source: "chat", now: now() });
+        return `${c.duplicate ? "Already saved" : "Saved"}: ${shortId(c.item.id)} "${c.item.title}" → ${c.item.status}`;
+      },
+      recommend: async (trackId) => (await recommendNext(llm, trackId, now())).map((i) => `• ${i.title}: ${i.reason}`).join("\n") || "Nothing new.",
+    },
+    text,
+  );
+  bus.emit("all");
+  return r.text;
+};
 
 const app = createHttpApp({
   db,
-  env: { APP_SECRET: SECRET, PUBLIC_URL, DAILY_LLM_BUDGET_USD: 2, PROACTIVE_DAILY_BUDGET_USD: 0.5, NACE_API_KEY: undefined, TELEGRAM_ALLOWED_CHAT_ID: 1 },
-  store: new IntegrationStore(db, SECRET),
+  env,
+  store,
   google: { publicUrl: PUBLIC_URL },
-  log: pino({ level: "warn" }),
-  // Real link capture (safe fetch + metadata); no track guessing in the preview (no API key).
-  capture: (url, note) => captureLink({ db }, url, { note, source: "dashboard", now }),
-  chat: async (text) => `(preview) I'd handle: "${text}". Connect a real API key and Telegram to talk to Steward.`,
+  log,
+  bus,
+  now,
+  chat,
+  capture: (url, note) => captureLink({ db, client: llm?.client, dailyBudgetUsd: BUDGET }, url, { note, source: "dashboard", now: now() }),
+  recommend: llm ? (trackId) => recommendNext(llm, trackId, now()) : undefined,
+  ritual: async (kind) => {
+    if (!jobDeps) {
+      const text = { morning: "(demo) Your morning brief would arrive here.", evening: "(demo) Your evening check-out would arrive here.", weekly: "(demo) Your weekly review would arrive here." }[kind];
+      await notifier.send(`${text} Set ANTHROPIC_API_KEY to generate the real one.`);
+      return "demo";
+    }
+    return kind === "weekly" ? runWeeklyReview(jobDeps, now()) : runRitual(jobDeps, kind, now());
+  },
   webDist: fileURLToPath(new URL("../apps/web/dist", import.meta.url)),
-  anthropicConfigured: false,
-  now: () => now,
+  anthropicConfigured: LIVE,
 });
 serve({ fetch: app.fetch, port: PORT });
-const links = await Promise.all(["/", "/learning", "/time", "/tasks", "/brain", "/inbox", "/usage", "/connectors"].map(async (p) => `${await createLoginLink(db, PUBLIC_URL, now)}&next=${p}`));
-console.log(`Steward preview on ${PUBLIC_URL} (${TZ})\nSign in (one-time links):\n${links.join("\n")}`);
+
+// ---------- Things happening on their own ----------
+// Activity keeps flowing in (both modes), one block per minute for the current slot.
+const apps = [["Cursor", null], ["Brave Browser", "github.com"], ["Cursor", null], ["Slack", null], ["Brave Browser", "docs.rs"]] as const;
+let tick = 0;
+setInterval(() => {
+  const t = now();
+  const slot = new Date(t.getTime() - (t.getTime() % (15 * 60_000)));
+  const [a, d] = apps[tick++ % apps.length]!;
+  void ingestBlocks(db, [block(slot, Math.min(900, 120 + (tick % 7) * 110), a, d)]).then(() => bus.emit("activity"));
+}, 60_000);
+
+if (jobDeps && llm) {
+  // The real proactive engine, every minute (the server does every 5).
+  const decider = createDecider(llm, { naceApiKey: env.NACE_API_KEY });
+  const runTick = async () => {
+    try {
+      const r = await observerTick({ ...llm, decider, notify: notifier, proactiveBudgetUsd: env.PROACTIVE_DAILY_BUDGET_USD });
+      if (r.due || r.sent.length) bus.emit("matters");
+      if (r.sent.length) console.log(`observer: sent ${r.sent.join(", ")}`);
+    } catch (err) {
+      console.warn("observer tick failed:", (err as Error).message);
+    }
+  };
+  setTimeout(runTick, 3_000);
+  setInterval(runTick, 60_000);
+  setInterval(() => void classifyUnknown(llm).catch(() => {}), 10 * 60_000);
+} else {
+  // Scripted: what a real afternoon looks like, one beat at a time.
+  const beats: Array<() => Promise<void>> = [
+    async () => {
+      const { matter } = await upsertMatter(db, {
+        key: `due_soon:${slides.id}`, type: "due_soon", impact: "medium", deadline: slides.dueAt, taskId: slides.id,
+        evidence: { due: slides.dueAt }, summary: 'Promise to Priya "Send slides to Priya" is due today 17:00',
+      }, now());
+      const prep = "Draft: Hi Priya, attaching the slides from Tuesday. Slide 6 has the revised numbers. Happy to walk through them tomorrow.\n• Export as PDF\n• Attach and send";
+      await setPrepared(db, matter.id, prep);
+      await db.update(matters).set({ state: "offered", offeredAt: now() }).where(eq(matters.id, matter.id));
+      await notifier.send(`Your promise to Priya is due at 17:00 and the design review starts at 16:00, so now's the window.\n\n${prep}`);
+    },
+    async () => {
+      const r = await addLearningItem(db, { url: "https://fasterthanli.me/articles/a-half-hour-to-learn-rust", title: "A half-hour to learn Rust", siteName: "fasterthanli.me", type: "article", estMin: 30, trackId: rustTrack.id, source: "telegram" }, now());
+      await appendMessage(db, "user", "https://fasterthanli.me/articles/a-half-hour-to-learn-rust", undefined, now());
+      await notifier.send(`📚 ${r.item.title}\narticle · 30 min · queued in Rust for systems tools`);
+      bus.emit("learning");
+    },
+    async () => {
+      await updateTask(db, slides.id, { status: "done" }, now());
+      await appendMessage(db, "user", "sent the slides to priya", undefined, now());
+      await appendMessage(db, "assistant", "Nice, marked done. That's 2 of today's 3 priorities. The proposal is left: want 45 minutes on it before the design review?", undefined, now());
+      bus.emit("all");
+    },
+    async () => {
+      await setMode(db, "focus", { until: new Date(now().getTime() + 45 * 60_000), taskId: proposal.id, note: "proposal" }, now());
+      await notifier.send("🎯 Focus on until " + new TZDate(new Date(now().getTime() + 45 * 60_000), TZ).toTimeString().slice(0, 5) + ". I'll hold everything that isn't urgent.");
+      bus.emit("all");
+    },
+  ];
+  let beat = 0;
+  const playNext = () => void beats[beat++]?.().catch((e) => console.warn(e));
+  setTimeout(playNext, 15_000);
+  const timer = setInterval(() => (beat < beats.length ? playNext() : clearInterval(timer)), 25_000);
+}
+
+const links = await Promise.all(
+  ["/", "/review", "/learning", "/time", "/inbox", "/brain", "/usage", "/connectors"].map(async (p) => `${await createLoginLink(db, PUBLIC_URL, now())}&next=${p}`),
+);
+console.log(
+  `Steward preview on ${PUBLIC_URL} (${TZ}${shiftMs ? `, clock shifted to the afternoon` : ""})\n` +
+    `Mode: ${LIVE ? `LIVE: real Claude on demo data, $${BUDGET}/day budget` : "SCRIPTED: no API key; demo events will play out. Set ANTHROPIC_API_KEY for the real thing."}\n` +
+    `Sign in (one-time links):\n${links.join("\n")}`,
+);

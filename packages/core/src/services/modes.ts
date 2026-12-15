@@ -1,11 +1,12 @@
-import { and, desc, gt, isNull, or } from "drizzle-orm";
+import { and, desc, gt, isNull, lte, or } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import { type ModeKind, modes } from "../db/schema.ts";
 
 export type Mode = typeof modes.$inferSelect;
 
+/** Active at `now`: already started, not ended, and not past its planned end. */
 function activeWhere(now: Date) {
-  return and(isNull(modes.endedAt), or(isNull(modes.until), gt(modes.until, now)));
+  return and(lte(modes.startedAt, now), isNull(modes.endedAt), or(isNull(modes.until), gt(modes.until, now)));
 }
 
 /** The mode in effect right now, or null for normal "available" state. */
@@ -23,13 +24,21 @@ export async function endMode(db: DB, now = new Date()): Promise<number> {
 export async function setMode(
   db: DB,
   kind: ModeKind,
-  opts: { until?: Date | null; note?: string | null } = {},
+  opts: { until?: Date | null; note?: string | null; taskId?: string | null; goalId?: string | null; learningItemId?: string | null } = {},
   now = new Date(),
 ): Promise<Mode> {
   await endMode(db, now);
   const [row] = await db
     .insert(modes)
-    .values({ kind, until: opts.until ?? null, note: opts.note ?? null, startedAt: now })
+    .values({
+      kind,
+      until: opts.until ?? null,
+      note: opts.note ?? null,
+      startedAt: now,
+      taskId: opts.taskId ?? null,
+      goalId: opts.goalId ?? null,
+      learningItemId: opts.learningItemId ?? null,
+    })
     .returning();
   return row!;
 }

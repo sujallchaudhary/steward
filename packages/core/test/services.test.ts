@@ -108,3 +108,14 @@ describe("time helpers", () => {
     expect(parseUserDateTime("2026-12-17T09:00:00Z", TZ).toISOString()).toBe("2026-12-17T09:00:00.000Z");
   });
 });
+
+describe("modes regression", () => {
+  it("starting a mode never ends one that begins later (backdated breaks)", async () => {
+    const { modes } = await import("../src/db/schema.ts");
+    const later = await setMode(db, "focus", { until: new Date("2026-12-20T11:00:00Z") }, new Date("2026-12-20T10:00:00Z"));
+    await setMode(db, "break", { until: new Date("2026-12-19T13:00:00Z") }, new Date("2026-12-19T12:00:00Z"));
+    const { eq } = await import("drizzle-orm");
+    const [row] = await db.select().from(modes).where(eq(modes.id, later.id));
+    expect(row?.endedAt).toBeNull();
+  });
+});

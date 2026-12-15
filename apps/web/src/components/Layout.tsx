@@ -1,7 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
-import { BarChart3, Brain, CalendarCheck, Clock, GraduationCap, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
+import { BarChart3, Brain, CalendarCheck, CalendarRange, Clock, GraduationCap, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
+import { useLiveUpdates } from "../lib/live.ts";
 import { Link, usePath } from "../lib/router.tsx";
 import { cn } from "./ui.tsx";
 
@@ -11,6 +12,7 @@ export const NAV = [
   { href: "/goals", label: "Goals", icon: Target },
   { href: "/learning", label: "Learning", icon: GraduationCap },
   { href: "/time", label: "Time", icon: Clock },
+  { href: "/review", label: "Weekly review", icon: CalendarRange },
   { href: "/brain", label: "Second brain", icon: Brain },
   { href: "/inbox", label: "Proactive inbox", icon: Inbox },
   { href: "/usage", label: "Usage & audit", icon: BarChart3 },
@@ -33,6 +35,7 @@ function useTheme() {
 export function Layout({ children }: { children: ReactNode }) {
   const path = usePath();
   const [dark, setDark] = useTheme();
+  const live = useLiveUpdates();
   const logout = useMutation({ mutationFn: () => api.post("/auth/logout"), onSuccess: () => window.location.assign("/") });
 
   return (
@@ -41,6 +44,13 @@ export function Layout({ children }: { children: ReactNode }) {
         <div className="flex items-center gap-2.5 px-5 py-4">
           <img src="/favicon.svg" alt="" className="size-7" />
           <span className="text-[15px] font-semibold tracking-tight">Steward</span>
+          <span
+            className={cn("ml-auto flex items-center gap-1.5 text-[11px]", live ? "text-emerald-600 dark:text-emerald-400" : "text-stone-400")}
+            title={live ? "Live: updates appear instantly" : "Reconnecting…"}
+          >
+            <span className={cn("size-1.5 rounded-full", live ? "animate-pulse bg-emerald-500" : "bg-stone-300")} />
+            {live ? "Live" : "Offline"}
+          </span>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
           {NAV.map(({ href, label, icon: Icon }) => {

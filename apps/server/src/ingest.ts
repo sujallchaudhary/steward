@@ -21,6 +21,8 @@ export interface IngestDeps {
   now?: () => Date;
   /** Called on a wake signal (e.g. Sleep focus turned off): may start the morning brief early. */
   onWake?: () => Promise<unknown>;
+  /** Data changed (live dashboard updates). */
+  onChange?: () => void;
 }
 
 const Block = z.object({
@@ -83,6 +85,7 @@ export function createIngestApp(deps: IngestDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") }, 400);
     const result = await ingestBlocks(deps.db, parsed.data.blocks);
     if (parsed.data.health) await updateDeviceHealth(deps.db, device.id, parsed.data.health);
+    deps.onChange?.();
     return c.json(result);
   });
 
@@ -93,6 +96,7 @@ export function createIngestApp(deps: IngestDeps) {
     const e = parsed.data;
     const at = e.at ? new Date(e.at) : now();
     await recordDeviceEvent(deps.db, device.id, { type: e.event, app: e.app, focus: e.focus, at });
+    deps.onChange?.();
     const isWake = e.event === "wake" || (e.event === "focus_off" && /sleep/i.test(e.focus ?? ""));
     if (isWake && deps.onWake) {
       void deps.onWake().catch((err) => deps.log.warn({ err }, "wake handler failed"));

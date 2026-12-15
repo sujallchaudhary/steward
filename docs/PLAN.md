@@ -322,3 +322,10 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - **Recommendations** come from a two-step pipeline: Opus with web_search only, then Haiku extracting from the research text (wrapped as untrusted). Code keeps only URLs that appeared in the search results, and saves them as "suggested".
 - **YouTube** uses the read-only scope added to the Google connection (existing connections must reconnect). Duration comes from the Data API; without it, oEmbed gives title and channel only.
 - **Readwise** and the weekly discovery digest are deferred to Phase 5, as planned.
+
+### Phase 4 notes (2026-12-16)
+- **Goal time** is measured honestly: focus sessions record their task, goal or learning item, and the review sums them per goal. Activity isn't guessed into goals.
+- **Insights** come from the weekly review as proposals with evidence. Only confirmed ones join the always-loaded memory, and they can be retired later.
+- **Fix: proactive messages now enter the conversation.** Briefs, nudges and reviews previously went only to Telegram, so the agent lacked context when the user replied.
+- **Live updates:** server-sent events from an in-process bus. Every mutation, Telegram update, ingest and job announces changes.
+- **Preview** runs in a live mode (real Claude on demo data) or a scripted mode.

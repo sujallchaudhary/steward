@@ -8,6 +8,7 @@
  */
 import type Anthropic from "@anthropic-ai/sdk";
 import {
+  weeklyReview,
   classifyUnknown,
   type Notifier,
   type RitualResult,
@@ -16,7 +17,7 @@ import {
   morningBrief,
   observerTick,
 } from "@steward/brain";
-import { type DB, currentMode, getProfile, localDate, logNudge, nudgeSent, pruneActivity } from "@steward/core";
+import { type DB, currentMode, getProfile, localDate, logNudge, nudgeSent, pruneActivity, shortId, storeDayReview } from "@steward/core";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
@@ -35,6 +36,7 @@ export const QUEUES = {
   schedules: "schedules-sync",
   classify: "activity-classify",
   youtube: "youtube-sync",
+  weekly: "ritual-weekly",
   maintenance: "maintenance",
 } as const;
 
@@ -51,6 +53,8 @@ export interface JobDeps {
   store: IntegrationStore;
   google: GoogleConfig;
   log: Logger;
+  /** Data changed in the background (live dashboard updates). */
+  onChange?: () => void;
 }
 
 export async function naceKey(deps: Pick<JobDeps, "env" | "store">): Promise<string | undefined> {
@@ -93,6 +97,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     const p = await getProfile(deps.db);
     await boss.schedule(QUEUES.morning, cronAt(p.settings.morningBriefTime), null, { tz: p.timezone });
     await boss.schedule(QUEUES.evening, cronAt(p.settings.eveningCheckoutTime), null, { tz: p.timezone });
+    await boss.schedule(QUEUES.weekly, cronAt(p.settings.weeklyReviewTime).replace(/\*$/, String(p.settings.weeklyReviewDay)), null, { tz: p.timezone });
   };
   await applyRitualSchedules();
   await boss.schedule(QUEUES.tick, "*/5 * * * *");
@@ -114,12 +119,14 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
       log: (msg, data) => log.warn(data, msg),
     });
     if (report.due || report.sent.length) log.info(report, "observer tick");
+    if (report.due) deps.onChange?.();
   });
   await boss.work(QUEUES.morning, async () => log.info({ result: await runRitual(deps, "morning") }, "morning ritual"));
   await boss.work(QUEUES.evening, async () => log.info({ result: await runRitual(deps, "evening") }, "evening ritual"));
   await boss.work(QUEUES.calendar, async () => {
     const n = await syncGoogleCalendar(deps.google, deps.store, deps.db);
     log.debug({ events: n }, "calendar synced");
+    deps.onChange?.();
   });
   await boss.work(QUEUES.schedules, applyRitualSchedules);
   await boss.schedule(QUEUES.classify, "*/30 * * * *");
@@ -130,7 +137,13 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   });
   if (googleConfigured(deps.google)) await boss.schedule(QUEUES.youtube, "*/30 * * * *");
   await boss.work(QUEUES.youtube, async () => log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync"));
-  await boss.work(QUEUES.maintenance, async () => log.info({ pruned: await pruneActivity(deps.db, new Date()) }, "maintenance"));
+  await boss.work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
+  await boss.work(QUEUES.maintenance, async () => {
+    const now = new Date();
+    const tz = (await getProfile(deps.db)).timezone;
+    await storeDayReview(deps.db, localDate(new Date(now.getTime() - 86_400_000), tz), now);
+    log.info({ pruned: await pruneActivity(deps.db, now) }, "maintenance");
+  });
 
   log.info("background jobs started");
   return boss;
@@ -163,4 +176,31 @@ export async function syncLearnLater(deps: JobDeps): Promise<number> {
     added++;
   }
   return added;
+}
+
+/** Sunday review: summary + accept/change buttons, then each candidate insight and mute suggestion. Once per week. */
+export async function runWeeklyReview(deps: JobDeps, now = new Date()): Promise<string> {
+  const mode = await currentMode(deps.db, now);
+  if (mode?.kind === "paused") return "skipped (paused)";
+  const r = await weeklyReview({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD }, now);
+  const key = `ritual:weekly:${r.weekStart}`;
+  if (await nudgeSent(deps.db, key)) return "already sent";
+  const id = await deps.notifier.send(
+    r.text,
+    r.priorities.length
+      ? [[{ text: "✅ Accept priorities", data: `w:${r.nextWeek}:accept` }, { text: "✏️ Change them", data: `w:${r.nextWeek}:edit` }]]
+      : undefined,
+  );
+  await logNudge(deps.db, { type: "ritual", key, message: r.text, sentAt: now, telegramMessageId: id });
+  for (const i of r.insights) {
+    await deps.notifier.send(`Pattern I noticed: ${i.text}${i.evidence ? `\n(${i.evidence})` : ""}\nTrue for you?`, [
+      [{ text: "👍 That's true", data: `i:${shortId(i.id)}:yes` }, { text: "👎 Not really", data: `i:${shortId(i.id)}:no` }],
+    ]);
+  }
+  for (const m of r.muteSuggestions) {
+    await deps.notifier.send(`You mostly skipped "${m.type.replace(/_/g, " ")}" nudges: ${m.reason}`, [
+      [{ text: "🔕 Mute them", data: `u:${m.type}:mute` }, { text: "Keep them", data: `u:${m.type}:keep` }],
+    ]);
+  }
+  return r.fallback ? "sent (fallback)" : "sent";
 }

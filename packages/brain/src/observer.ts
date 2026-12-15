@@ -30,7 +30,7 @@ import {
   type DayContext,
 } from "@steward/core";
 import { z } from "zod";
-import { manualBlock } from "./context.ts";
+import { memoryBlock } from "./context.ts";
 import type { Decider } from "./decider.ts";
 import { type LlmDeps, structured } from "./llm.ts";
 import { ROUTES, worstCaseUsd } from "./models.ts";
@@ -104,7 +104,7 @@ async function prepare(deps: ObserverDeps, ctx: DayContext, m: Matter) {
 - message: one or two sentences (max 40 words) stating the concrete finding and why now. No guilt, no lectures.
 - prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step. For a stalled learning track: name the single next queued item and the smallest first step. For drift: no judgement at all; offer the single easiest way back in (the smallest next step of the top planned item), and make clear a break is a fine answer.
 Plain text for Telegram, "•" bullets, absolute dates. Never invent facts not in the data.`,
-    user: `${manualBlock(ctx.profile)}
+    user: `${await memoryBlock(deps.db, ctx.profile)}
 
 Now: ${formatLocal(ctx.now, ctx.tz)}
 Matter: ${m.summary}
@@ -150,6 +150,7 @@ export async function observerTick(deps: ObserverDeps, now = (deps.now ?? (() =>
         dailyBudget: ctx.profile.settings.nudgeBudget,
         rejection: await rejectionRate(db, m.type, thirtyDaysAgo),
         nextMorning: morning,
+        muted: ctx.profile.settings.mutedNudgeTypes.includes(m.type),
       });
       if (delivery.action === "defer") {
         await deferMatter(db, m.id, delivery.until);

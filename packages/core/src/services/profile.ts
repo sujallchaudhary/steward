@@ -5,12 +5,15 @@ import { isValidTimezone } from "../time.ts";
 
 export type Profile = typeof profile.$inferSelect;
 
+/** Settings saved before a field existed still get its default. */
+const withDefaults = (p: Profile): Profile => ({ ...p, settings: { ...DEFAULT_SETTINGS, ...p.settings } });
+
 export async function getProfile(db: DB): Promise<Profile> {
   const [row] = await db.select().from(profile).where(eq(profile.id, 1));
-  if (row) return row;
+  if (row) return withDefaults(row);
   await db.insert(profile).values({ id: 1 }).onConflictDoNothing();
   const [created] = await db.select().from(profile).where(eq(profile.id, 1));
-  return created!;
+  return withDefaults(created!);
 }
 
 export interface ProfilePatch {
@@ -38,5 +41,5 @@ export async function updateProfile(db: DB, patch: ProfilePatch): Promise<Profil
     })
     .where(eq(profile.id, 1))
     .returning();
-  return row!;
+  return withDefaults(row!);
 }

@@ -11,8 +11,9 @@ import { loadEnv } from "./env.ts";
 import { createHttpApp, createLoginLink } from "./http.ts";
 import type { GoogleConfig } from "./integrations/google.ts";
 import { IntegrationStore } from "./integrations/store.ts";
-import { type JobDeps, onWake, runRitual, startJobs } from "./jobs.ts";
+import { type JobDeps, onWake, runRitual, runWeeklyReview, startJobs } from "./jobs.ts";
 import { createNotifier } from "./notifier.ts";
+import { EventBus, recordingNotifier } from "./events.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -22,6 +23,7 @@ await database.migrate();
 log.info("database migrated");
 
 const db = database.db;
+const bus = new EventBus();
 const client = new Anthropic();
 const store = new IntegrationStore(db, env.APP_SECRET);
 const google: GoogleConfig = { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, publicUrl: env.PUBLIC_URL };
@@ -56,12 +58,14 @@ const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => 
     { ms: Date.now() - started, stop: reply.stopReason, blocked: reply.blocked, costUsd: reply.costUsd, ...reply.usage },
     "agent replied",
   );
+  bus.emit("all");
   return reply.text;
 };
 
 // The bot needs `ritual`, which needs the notifier, which needs the bot: wire lazily.
 let jobDeps: JobDeps | undefined;
-const ritual = (kind: "morning" | "evening") => (jobDeps ? runRitual(jobDeps, kind) : Promise.resolve("not ready"));
+const ritual = (kind: "morning" | "evening" | "weekly") =>
+  !jobDeps ? Promise.resolve("not ready") : kind === "weekly" ? runWeeklyReview(jobDeps) : runRitual(jobDeps, kind);
 
 const bot = createBot({
   token: env.TELEGRAM_BOT_TOKEN,
@@ -72,9 +76,10 @@ const bot = createBot({
   ritual,
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   capture: (url, note) => capture(url, { note, source: "telegram" }),
+  onChange: () => bus.emit("all"),
 });
-const notifier = createNotifier(bot, env.TELEGRAM_ALLOWED_CHAT_ID, log);
-jobDeps = { env, db, client, notifier, store, google, log };
+const notifier = recordingNotifier(createNotifier(bot, env.TELEGRAM_ALLOWED_CHAT_ID, log), db, bus);
+jobDeps = { env, db, client, notifier, store, google, log, onChange: () => bus.emit("all") };
 
 const app = createHttpApp({
   db,
@@ -86,6 +91,7 @@ const app = createHttpApp({
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
   recommend: (trackId) => recommendNext({ db, client, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD }, trackId),
   ritual,
+  bus,
   onWake: () => (jobDeps ? onWake(jobDeps) : Promise.resolve("not ready")),
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),
   anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
@@ -97,7 +103,10 @@ const boss = await startJobs(jobDeps);
 if (env.TELEGRAM_ALLOWED_CHAT_ID === undefined) {
   log.warn("TELEGRAM_ALLOWED_CHAT_ID is not set: send the bot any message to learn your chat id");
 }
-void bot.start({ onStart: (me) => log.info(`telegram bot @${me.username} polling`) });
+// Telegram problems (bad token, outage) must not take down the dashboard, API or jobs.
+bot.start({ onStart: (me) => log.info(`telegram bot @${me.username} polling`) }).catch((err) =>
+  log.error({ err: String(err) }, "telegram bot stopped; dashboard, API and jobs keep running"),
+);
 
 let stopping = false;
 async function shutdown(signal: string) {

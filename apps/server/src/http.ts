@@ -15,6 +15,17 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   CATEGORY_IDS,
+  DETECTOR_TYPES,
+  computeWeekMetrics,
+  getReview,
+  listInsights,
+  listReviews,
+  nextWeekStart,
+  respondInsight,
+  saveWeeklyPlan,
+  weekDays,
+  weekStartOf,
+  weeklyPlanFor,
   LEARNING_ITEM_STATUSES,
   LEARNING_ITEM_TYPES,
   addLearningItem,
@@ -44,6 +55,7 @@ import {
   loginTokens,
   parseUserDateTime,
   recentToolCalls,
+  recentMessages,
   respondToMatter,
   searchNotes,
   spendSince,
@@ -58,6 +70,8 @@ import {
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { streamSSE } from "hono/streaming";
+import type { EventBus } from "./events.ts";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { randomToken, sha256, sign, verify } from "./crypto.ts";
@@ -82,13 +96,15 @@ export interface HttpDeps {
   log: Logger;
   /** Talk to the agent from the dashboard. */
   chat?: (text: string) => Promise<string>;
-  ritual?: (kind: "morning" | "evening") => Promise<string>;
+  ritual?: (kind: "morning" | "evening" | "weekly") => Promise<string>;
   /** Save a link to the learning queue. */
   capture?: (url: string, note: string | null) => Promise<{ item: unknown; duplicate: boolean }>;
   /** Research suggestions for a track (isolated web-search pipeline). */
   recommend?: (trackId: string) => Promise<unknown[]>;
   /** A wake signal from a device (may trigger the morning brief). */
   onWake?: () => Promise<unknown>;
+  /** Change notifications for the dashboard's live updates. */
+  bus?: EventBus;
   /** Directory of the built web app (apps/web/dist). */
   webDist?: string;
   now?: () => Date;
@@ -171,6 +187,40 @@ export function createHttpApp(deps: HttpDeps) {
   // ---------- API (authenticated) ----------
   const api = new Hono();
   api.use("*", requireAuth);
+  // Any successful change through the API → tell other open dashboards (and Telegram-driven views) to refresh.
+  api.use("*", async (c, next) => {
+    await next();
+    if (c.req.method !== "GET" && c.res.status < 400) deps.bus?.emit("all");
+  });
+
+  api.get("/messages", async (c) => {
+    const rows = await recentMessages(deps.db, Math.min(Number(c.req.query("limit")) || 60, 200));
+    return c.json(rows.map(({ id, role, content, source, createdAt }) => ({ id, role, content, source, createdAt })));
+  });
+
+  /** Server-sent events: topics that changed. The UI refetches what it shows. */
+  api.get("/events", (c) =>
+    streamSSE(c, async (stream) => {
+      let pending = new Set<string>();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const flush = () => {
+        const topics = [...pending];
+        pending = new Set();
+        timer = undefined;
+        void stream.writeSSE({ event: "change", data: JSON.stringify({ topics }) });
+      };
+      const unsubscribe = deps.bus?.subscribe((t) => {
+        pending.add(t);
+        timer ??= setTimeout(flush, 300); // coalesce bursts
+      });
+      await stream.writeSSE({ event: "ready", data: "{}" });
+      const heartbeat = setInterval(() => void stream.writeSSE({ event: "ping", data: "{}" }), 25_000);
+      await new Promise<void>((resolve) => stream.onAbort(resolve));
+      clearInterval(heartbeat);
+      if (timer) clearTimeout(timer);
+      unsubscribe?.();
+    }),
+  );
 
   api.get("/overview", async (c) => {
     const ctx = await buildDayContext(deps.db, now());
@@ -331,6 +381,9 @@ export function createHttpApp(deps: HttpDeps) {
             quietHours: z.object({ start: hhmm, end: hhmm }),
             nudgeBudget: z.number().int().min(0).max(10),
             weekStartsOn: z.union([z.literal(0), z.literal(1)]),
+            weeklyReviewDay: z.number().int().min(0).max(6),
+            weeklyReviewTime: hhmm,
+            mutedNudgeTypes: z.array(z.enum(DETECTOR_TYPES)),
           })
           .partial()
           .optional(),
@@ -347,7 +400,7 @@ export function createHttpApp(deps: HttpDeps) {
   });
   api.post("/rituals/:kind/run", async (c) => {
     const kind = c.req.param("kind");
-    if (!deps.ritual || (kind !== "morning" && kind !== "evening")) throw new HttpError(400, "unknown ritual");
+    if (!deps.ritual || (kind !== "morning" && kind !== "evening" && kind !== "weekly")) throw new HttpError(400, "unknown ritual");
     return c.json({ result: await deps.ritual(kind) });
   });
 
@@ -389,6 +442,48 @@ export function createHttpApp(deps: HttpDeps) {
     );
     const updated = await setCategory(deps.db, { field: b.field, value: b.value }, b.category as (typeof CATEGORY_IDS)[number]);
     return c.json({ updated });
+  });
+
+  // ---------- Reviews & insights ----------
+  api.get("/review", async (c) => {
+    const p = await getProfile(deps.db);
+    const day = c.req.query("week") ?? localDate(now(), p.timezone);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, "week must be YYYY-MM-DD");
+    const ws = weekStartOf(day, p.settings.weekStartsOn);
+    const [metrics, review, thisPlan, nextPlan, insightRows, history] = await Promise.all([
+      computeWeekMetrics(deps.db, ws, now()),
+      getReview(deps.db, "week", ws),
+      weeklyPlanFor(deps.db, ws),
+      weeklyPlanFor(deps.db, nextWeekStart(ws)),
+      listInsights(deps.db, ["proposed", "confirmed"]),
+      listReviews(deps.db, "week", 20),
+    ]);
+    return c.json({
+      weekStart: ws,
+      days: weekDays(ws),
+      metrics,
+      review,
+      plans: { thisWeek: thisPlan, nextWeek: nextPlan },
+      insights: insightRows,
+      history: history.map((r) => ({ id: r.id, periodStart: r.periodStart, createdAt: r.createdAt })),
+    });
+  });
+  api.patch("/insights/:id", async (c) => {
+    const { action } = await body(c, z.object({ action: z.enum(["confirm", "reject", "retire"]) }));
+    return c.json(await respondInsight(deps.db, c.req.param("id"), action, now()));
+  });
+  api.put("/weekly-plan/:weekStart", async (c) => {
+    const ws = c.req.param("weekStart");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ws)) throw new HttpError(400, "weekStart must be YYYY-MM-DD");
+    const b = await body(
+      c,
+      z.object({
+        priorities: z.array(z.object({ title: z.string().min(1).max(200), why: z.string().max(300).optional(), goalId: z.string().optional() })).max(3),
+        accepted: z.boolean(),
+      }),
+    );
+    const prev = await weeklyPlanFor(deps.db, ws);
+    return c.json(await saveWeeklyPlan(deps.db, ws, { ...b, reviewId: prev?.reviewId }));
   });
 
   // ---------- Learning ----------
@@ -540,7 +635,7 @@ export function createHttpApp(deps: HttpDeps) {
   );
 
   app.route("/api", api);
-  app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake }));
+  app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake, onChange: () => deps.bus?.emit("activity") }));
 
   // Google OAuth redirect flow (browser navigation, so cookies authenticate it).
   app.get("/connectors/google/start", requireAuth, (c) =>

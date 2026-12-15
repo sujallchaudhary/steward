@@ -4,6 +4,8 @@
  * history stays append-only.
  */
 import {
+  currentWeekPriorities,
+  listInsights,
   buildDayContext,
   renderDay,
   type DB,
@@ -53,6 +55,8 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): P
     );
   }
 
+  const weekly = await currentWeekPriorities(db, now);
+  if (weekly.length) lines.push("", `This week's priorities (agreed in the weekly review): ${weekly.map((p, i) => `${i + 1}. ${p.title}`).join("  ")}`);
   const day = await buildDayContext(db, now);
   lines.push("", renderDay(day, { short: true }));
   const eveningTime = profile.settings.eveningCheckoutTime;
@@ -63,7 +67,15 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): P
   return `<state>\n${lines.join("\n")}\n</state>`;
 }
 
-export function manualBlock(profile: Profile): string {
+export function manualBlock(profile: Profile, confirmedInsights: Array<{ text: string }> = []): string {
   const body = profile.manualMd.trim() || "(empty: onboarding has not captured anything yet)";
-  return `# Manual of Me (what you know about the user)\n${body}`;
+  const patterns = confirmedInsights.length
+    ? `\n\n## Patterns the user confirmed\n${confirmedInsights.map((i) => `- ${i.text}`).join("\n")}`
+    : "";
+  return `# Manual of Me (what you know about the user)\n${body}${patterns}`;
+}
+
+/** Manual of Me + confirmed insights (the always-loaded memory). */
+export async function memoryBlock(db: DB, profile: Profile): Promise<string> {
+  return manualBlock(profile, await listInsights(db, ["confirmed"]));
 }

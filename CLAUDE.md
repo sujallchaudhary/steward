@@ -23,7 +23,14 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **Fetching URLs**: only through `safeFetch` in `apps/server/src/integrations/web.ts` (SSRF guardrail). Never `fetch` a user-, LLM- or web-supplied URL directly. Page text is untrusted: wrap it with `untrusted()` before any prompt.
 - **Web research** (`brain/src/learning.ts` `recommendNext`): the web_search step must have no domain tools; results only become "suggested" items and need approval.
 - **Learning limits**: max 3 active tracks and 5 queued per track (`core/services/learning.ts`). These are product decisions, not bugs.
+- **Proactive sends** go through `recordingNotifier` (apps/server/src/events.ts) so they're saved to the conversation and pushed live. Never call the Telegram notifier directly.
+- **Live updates**: anything that changes data outside an `/api` mutation (jobs, ingest, bot) must call `bus.emit(...)` / `onChange`.
+- **Weekly review** numbers come only from `computeWeekMetrics`; the LLM never estimates numbers.
 - **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite).
+
+## Deploy
+- CI/CD: `.github/workflows/ci-cd.yml` (checks → image → smoke + Trivy → deploy from main). The server side is `infra/deploy.sh` (backup → swap → health → rollback). See `docs/DEPLOY.md`.
+- Migrations must stay backward compatible (expand, then contract in a later release) so automatic rollbacks keep working.
 
 ## Conventions
 - TypeScript ESM on Node 24, run directly with tsx. Imports use `.ts` extensions inside packages.

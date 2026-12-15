@@ -25,6 +25,11 @@ import {
   listTracks,
   resolveItemId,
   updateLearningItem,
+  listInsights,
+  respondInsight,
+  saveWeeklyPlan,
+  updateProfile,
+  weeklyPlanFor,
   touchGoal,
   resolveGoalId,
   resolveTaskId,
@@ -39,14 +44,16 @@ export interface BotDeps {
   db: DB;
   /** Free-text handler (the LLM agent). Returns the reply text. */
   onText: (text: string, meta: { telegramMessageId: number }) => Promise<string>;
-  /** Run a ritual now (manual /plan, /checkout). */
-  ritual?: (kind: "morning" | "evening") => Promise<string>;
+  /** Run a ritual now (manual /plan, /checkout, /review). */
+  ritual?: (kind: "morning" | "evening" | "weekly") => Promise<string>;
   /** One-time dashboard login link. */
   loginLink?: () => Promise<string>;
   /** Save a link to learn from (no LLM chat call). */
   capture?: (url: string, note: string | null) => Promise<Captured>;
   log: Logger;
   now?: () => Date;
+  /** Called after every handled update (live dashboard refresh). */
+  onChange?: () => void;
   /** For tests: skip getMe. */
   botInfo?: BotConfig<Context>["botInfo"];
   client?: BotConfig<Context>["client"];
@@ -83,7 +90,7 @@ const HELP = `I'm Steward, your chief of staff. Just talk to me normally, e.g.
 Shortcuts:
 /today: your day at a glance
 /free 45 [low|medium|high]: options for free time
-/plan: morning brief now · /checkout: evening check-out now
+/plan: morning brief now · /checkout: evening check-out now · /review: weekly review now
 /focus 90m · /break 2h · /back
 /pause: stop all proactive messages (/back resumes)
 /tasks: top open tasks
@@ -113,6 +120,7 @@ export function createBot(deps: BotDeps): Bot {
       return;
     }
     await next();
+    deps.onChange?.();
   });
 
   const tz = async () => (await getProfile(deps.db)).timezone;
@@ -203,6 +211,13 @@ export function createBot(deps: BotDeps): Bot {
     if (r === "already sent") await ctx.reply("Check-out already started today: just reply with how the day went.");
   });
 
+  bot.command("review", async (ctx) => {
+    if (!deps.ritual) return ctx.reply("Rituals aren't running in this process.");
+    await ctx.replyWithChatAction("typing").catch(() => {});
+    const r = await deps.ritual("weekly");
+    if (r === "already sent") await ctx.reply("This week's review is already out. Reply to it, or ask me for any week's numbers.");
+  });
+
   bot.command("login", async (ctx) => {
     if (!deps.loginLink) return ctx.reply("The dashboard isn't enabled.");
     return ctx.reply(`Your one-time dashboard link (valid 10 minutes):\n${await deps.loginLink()}`);
@@ -253,7 +268,7 @@ export function createBot(deps: BotDeps): Bot {
           toast = "Got it, fewer of these";
           break;
         case "focus":
-          await setMode(deps.db, "focus", { until: addMinutesTo(at, 60), note: m.summary.slice(0, 80) }, at);
+          await setMode(deps.db, "focus", { until: addMinutesTo(at, 60), note: m.summary.slice(0, 80), taskId: m.taskId }, at);
           await respondToMatter(deps.db, id, "useful", at);
           await respondToMatter(deps.db, id, "done", at);
           toast = "🎯 Focus for 60 minutes";
@@ -304,7 +319,7 @@ export function createBot(deps: BotDeps): Bot {
       if (!item) return ctx.answerCallbackQuery({ text: "That item no longer exists." });
       if (action === "start") {
         await updateLearningItem(deps.db, itemId, { status: "in_progress" }, at);
-        await setMode(deps.db, "focus", { until: addMinutesTo(at, Math.min(item.estMin ?? 30, 120)), note: `learning: ${item.title.slice(0, 60)}` }, at);
+        await setMode(deps.db, "focus", { until: addMinutesTo(at, Math.min(item.estMin ?? 30, 120)), note: `learning: ${item.title.slice(0, 60)}`, learningItemId: itemId }, at);
         toast = "▶ Enjoy. Focus mode is on.";
         await ctx.reply(`${item.title}${item.url ? `\n${item.url}` : ""}`, {
           reply_markup: { inline_keyboard: [[{ text: "✅ Finished", callback_data: `l:${ref}:done` }, { text: "⏸ Later", callback_data: `l:${ref}:pause` }]] },
@@ -331,6 +346,25 @@ export function createBot(deps: BotDeps): Bot {
         await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
         toast = "📚 Filed";
       }
+    } else if (kind === "w" && ref && action) {
+      const plan = await weeklyPlanFor(deps.db, ref);
+      if (action === "accept" && plan) {
+        await saveWeeklyPlan(deps.db, ref, { priorities: plan.priorities, accepted: true, reviewId: plan.reviewId });
+        toast = "✅ Locked in for next week";
+      } else {
+        toast = "Tell me what to change";
+        await ctx.reply("What should next week's priorities be? Edit freely, e.g. \"swap #2 for the tax filing\".");
+      }
+    } else if (kind === "i" && ref && action) {
+      const match = (await listInsights(deps.db, ["proposed"])).find((x) => x.id.startsWith(ref));
+      if (match) await respondInsight(deps.db, match.id, action === "yes" ? "confirm" : "reject", at);
+      toast = action === "yes" ? "👍 Noted. I'll keep that in mind" : "👎 Dropped";
+    } else if (kind === "u" && ref && action) {
+      const p = await getProfile(deps.db);
+      const set = new Set(p.settings.mutedNudgeTypes);
+      if (action === "mute") set.add(ref);
+      await updateProfile(deps.db, { settings: { mutedNudgeTypes: [...set] } });
+      toast = action === "mute" ? "🔕 Muted (urgent items still get through)" : "Keeping them";
     } else if (kind === "r" && ref === "morning") {
       toast = action === "ok" ? "👍 Plan locked in" : "Tell me what to change";
       if (action === "edit") follow = undefined;
@@ -341,12 +375,12 @@ export function createBot(deps: BotDeps): Bot {
       if (ref === "t") {
         const taskId = await resolveTaskId(deps.db, action);
         const t = (await rankedOpenTasks(deps.db, at, await tz(), 50)).find((x) => x.id === taskId);
-        await setMode(deps.db, "focus", { until, note: t?.title.slice(0, 80) }, at);
+        await setMode(deps.db, "focus", { until, note: t?.title.slice(0, 80), taskId, goalId: t?.goalId ?? null }, at);
         toast = `🎯 Focus ${minutes}m${t ? `: ${t.title.slice(0, 40)}` : ""}`;
       } else if (ref === "g") {
         const goalId = await resolveGoalId(deps.db, action);
         await touchGoal(deps.db, goalId, at);
-        await setMode(deps.db, "focus", { until, note: "goal time" }, at);
+        await setMode(deps.db, "focus", { until, note: "goal time", goalId }, at);
         toast = `🎯 ${minutes} minutes on your goal`;
       } else {
         await setMode(deps.db, "break", { until }, at);

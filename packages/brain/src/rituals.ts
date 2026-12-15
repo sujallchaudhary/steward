@@ -12,6 +12,7 @@ import {
   type PlanPriority,
   buildDayContext,
   checkInFor,
+  currentWeekPriorities,
   formatLocal,
   formatLocalShort,
   localDate,
@@ -20,7 +21,7 @@ import {
   shortId,
 } from "@steward/core";
 import { z } from "zod";
-import { manualBlock } from "./context.ts";
+import { memoryBlock } from "./context.ts";
 import { type LlmDeps, structured } from "./llm.ts";
 import { ROUTES } from "./models.ts";
 
@@ -57,6 +58,7 @@ export async function morningBrief(deps: LlmDeps, now = (deps.now ?? (() => new 
   const ctx = await buildDayContext(deps.db, now);
   const yesterday = localDate(new Date(now.getTime() - 86_400_000), ctx.tz);
   const lastEvening = await checkInFor(deps.db, yesterday, "evening");
+  const weekly = await currentWeekPriorities(deps.db, now);
 
   try {
     const out = await structured(deps, {
@@ -66,14 +68,14 @@ export async function morningBrief(deps: LlmDeps, now = (deps.now ?? (() => new 
 Decide the day's shape (open / moderate / stacked) from the calendar, then pick at most 3 priorities that fit the free time: overdue items and promises to people first, then high-urgency tasks, then one step on a neglected goal if there is room. A stacked day gets fewer priorities. Use task ids from the list when a priority is an existing task (task_id = the id in brackets), else null.
 The message: one line on the day's shape, the priorities as bullets with a few words of why, then a heads-up only if something needs it (back-to-back meetings, a promise due with no time for it, waiting-on items to chase). End by inviting a 👍 or changes.
 ${STYLE}`,
-      user: `${manualBlock(ctx.profile)}
+      user: `${await memoryBlock(deps.db, ctx.profile)}
 
 Now: ${formatLocal(now, ctx.tz)} (${ctx.tz})
 ${renderDay(ctx)}
 
 Open tasks by urgency:
 ${taskLines(ctx) || "• none"}
-${lastEvening?.text ? `\nLast evening's check-out notes: ${lastEvening.text}` : ""}`,
+${lastEvening?.text ? `\nLast evening's check-out notes: ${lastEvening.text}` : ""}${weekly.length ? `\nThis week's agreed priorities (steer today toward them): ${weekly.map((w) => w.title).join("; ")}` : ""}`,
       schema: BriefSchema,
     });
     const valid = new Set(ctx.ranked.map((t) => shortId(t.id)));
@@ -112,7 +114,7 @@ export async function eveningCheckout(deps: LlmDeps, now = (deps.now ?? (() => n
       system: `You are Steward, the user's chief of staff, opening a 2-minute evening check-out.
 Compare the plan with what actually got done, without judgement: celebrate what got done, name what didn't in neutral words. Ask at most two short questions: what happened with the unfinished priorities (only if any) and how their energy was today (1-5). If the activity data shows a long untracked period, ask in a few words what happened then (one period only). Leisure during declared breaks is intentional and fine; mention unplanned leisure only neutrally, if at all. Mention one item worth carrying to the next day if obvious. Rest days and breaks are fine; never guilt-trip.
 ${STYLE}`,
-      user: `${manualBlock(ctx.profile)}
+      user: `${await memoryBlock(deps.db, ctx.profile)}
 
 Now: ${formatLocal(now, ctx.tz)} (${ctx.tz})
 ${renderDay(ctx)}`,
