@@ -6,16 +6,20 @@
   "dependencies": {
     "@date-fns/tz": "^1.5.0",
     "@googleapis/calendar": "^20.2.0",
+    "@googleapis/youtube": "^42.0.0",
     "@hono/node-server": "^2.1.13",
+    "@mozilla/readability": "^0.6.0",
     "@steward/brain": "*",
     "@steward/core": "*",
     "drizzle-orm": "^0.45.4",
     "google-auth-library": "^11.4.1",
     "grammy": "^1.48.0",
     "hono": "^5.0.3",
+    "linkedom": "^0.18.15",
     "pg-boss": "^12.42.1",
     "pino": "^10.4.0",
     "tsx": "^4.23.16",
+    "undici": "^8.14.1",
     "zod": "^4.3.0"
   }
 }

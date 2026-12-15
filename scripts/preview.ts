@@ -24,6 +24,10 @@ import {
   updateDeviceHealth,
   recordDeviceEvent,
   setMode,
+  addLearningItem,
+  createTrack,
+  updateLearningItem,
+  updateTrack,
   localDate,
   localToDate,
 } from "@steward/core";
@@ -33,6 +37,7 @@ import pino from "pino";
 import { fileURLToPath } from "node:url";
 import { createHttpApp, createLoginLink } from "../apps/server/src/http.ts";
 import { IntegrationStore } from "../apps/server/src/integrations/store.ts";
+import { captureLink } from "../apps/server/src/capture.ts";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const PUBLIC_URL = `http://localhost:${PORT}`;
@@ -150,17 +155,42 @@ await setMode(db, "break", { until: at("14:30"), note: "lunch + a video" }, at("
 await setMode(db, "focus", { until: at("16:00"), note: "proposal" }, at("14:40"));
 await ingestBlocks(db, plan.map(([hm, s, a, d, src]) => block(hm, s, a, d, src)));
 
+// --- Learning (Phase 3) ---
+const rustTrack = await createTrack(db, {
+  title: "Rust for systems tools",
+  why: "Build faster CLIs at work",
+  goalId: rust.id,
+  milestones: ["Ownership & borrowing", "Traits & generics", "Error handling", "Build a CLI with clap", "Async with tokio"],
+});
+await updateTrack(db, rustTrack.id, { completeMilestones: [0] });
+const statsTrack = await createTrack(db, { title: "Statistics for product decisions", why: "Read experiments without fooling myself", milestones: ["Distributions", "A/B testing", "Bayesian basics"] });
+const L = async (input: Parameters<typeof addLearningItem>[1], daysAgo = 3) =>
+  (await addLearningItem(db, input, new Date(now.getTime() - daysAgo * 86_400_000))).item;
+const book = await L({ url: "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", title: "The Rust Book, ch. 4: Ownership", siteName: "doc.rust-lang.org", type: "article", estMin: 35, trackId: rustTrack.id }, 9);
+await updateLearningItem(db, book.id, { status: "done", takeaway: "One &mut or many & — never both at the same time." }, new Date(now.getTime() - 2 * 86_400_000));
+const traits = await L({ url: "https://doc.rust-lang.org/rust-by-example/trait.html", title: "Rust By Example: Traits", siteName: "doc.rust-lang.org", type: "article", estMin: 25, trackId: rustTrack.id });
+await updateLearningItem(db, traits.id, { status: "in_progress" }, now);
+await L({ url: "https://github.com/rust-lang/rustlings", title: "Rustlings exercises", siteName: "GitHub", type: "project", estMin: 180, trackId: rustTrack.id });
+await L({ url: "https://www.youtube.com/watch?v=rAl-9HwD858", title: "Crust of Rust: Lifetime Annotations", siteName: "YouTube", author: "Jon Gjengset", type: "video", estMin: 93, trackId: rustTrack.id, source: "youtube" });
+await L({ url: "https://exercism.org/tracks/rust", title: "Exercism Rust track", siteName: "exercism.org", type: "project", estMin: 60, trackId: rustTrack.id, status: "suggested", reason: "Hands-on practice for traits & generics, your next milestone", source: "recommendation" }, 0);
+await L({ url: "https://www.evanmiller.org/ab-testing/sample-size.html", title: "Evan Miller: How not to run an A/B test", siteName: "evanmiller.org", type: "article", estMin: 12, trackId: statsTrack.id });
+await L({ url: "https://seeing-theory.brown.edu/", title: "Seeing Theory: visual probability", siteName: "brown.edu", type: "course", estMin: 120 }, 41);
+await L({ url: "https://www.youtube.com/watch?v=aircAruvnKk", title: "3Blue1Brown: But what is a neural network?", siteName: "YouTube", type: "video", estMin: 19, source: "youtube" }, 5);
+await L({ url: "https://paulgraham.com/greatwork.html", title: "How to Do Great Work", siteName: "paulgraham.com", type: "article", estMin: 55, note: "weekend read" }, 1);
+
 const app = createHttpApp({
   db,
   env: { APP_SECRET: SECRET, PUBLIC_URL, DAILY_LLM_BUDGET_USD: 2, PROACTIVE_DAILY_BUDGET_USD: 0.5, NACE_API_KEY: undefined, TELEGRAM_ALLOWED_CHAT_ID: 1 },
   store: new IntegrationStore(db, SECRET),
   google: { publicUrl: PUBLIC_URL },
   log: pino({ level: "warn" }),
+  // Real link capture (safe fetch + metadata); no track guessing in the preview (no API key).
+  capture: (url, note) => captureLink({ db }, url, { note, source: "dashboard", now }),
   chat: async (text) => `(preview) I'd handle: "${text}". Connect a real API key and Telegram to talk to Steward.`,
   webDist: fileURLToPath(new URL("../apps/web/dist", import.meta.url)),
   anthropicConfigured: false,
   now: () => now,
 });
 serve({ fetch: app.fetch, port: PORT });
-const links = await Promise.all(["/", "/tasks", "/brain", "/inbox", "/usage", "/connectors"].map(async (p) => `${await createLoginLink(db, PUBLIC_URL, now)}&next=${p}`));
+const links = await Promise.all(["/", "/learning", "/time", "/tasks", "/brain", "/inbox", "/usage", "/connectors"].map(async (p) => `${await createLoginLink(db, PUBLIC_URL, now)}&next=${p}`));
 console.log(`Steward preview on ${PUBLIC_URL} (${TZ})\nSign in (one-time links):\n${links.join("\n")}`);

@@ -101,6 +101,7 @@ export interface PlanPriority {
 export type FreeOption =
   | { kind: "task"; task: Task; minutes: number; reason: string }
   | { kind: "goal"; goal: Goal; minutes: number; reason: string }
+  | { kind: "learn"; item: LearningItem; minutes: number; reason: string }
   | { kind: "rest"; minutes: number; reason: string };
 
 export interface Settings {
@@ -223,3 +224,44 @@ export const CATEGORY_META: Record<string, { label: string; kind: "productive" |
   social_media: { label: "Social media", kind: "leisure" },
   news: { label: "News & browsing", kind: "leisure" },
 };
+
+export type LearningStatus = "suggested" | "backlog" | "queued" | "in_progress" | "done" | "dropped" | "rejected";
+export interface LearningItem {
+  id: string;
+  trackId: string | null;
+  url: string | null;
+  title: string;
+  author: string | null;
+  siteName: string | null;
+  description: string | null;
+  note: string | null;
+  reason: string | null;
+  type: "video" | "article" | "course" | "book" | "paper" | "project" | "podcast" | "other";
+  estMin: number | null;
+  status: LearningStatus;
+  source: string;
+  takeaway: string | null;
+  rating: number | null;
+  finishedAt: string | null;
+  createdAt: string;
+}
+export interface Track {
+  id: string;
+  title: string;
+  why: string | null;
+  goalId: string | null;
+  status: "active" | "paused" | "done" | "dropped";
+  roadmap: Array<{ title: string; done: boolean }>;
+}
+export interface LearningResponse {
+  overview: {
+    tracks: Array<Track & { queued: number; backlog: number; doneThisWeek: number; lastProgressAt: string | null }>;
+    untriaged: number;
+    staleBacklog: number;
+    suggested: number;
+    finishedThisWeek: number;
+  };
+  tracks: Track[];
+  items: LearningItem[];
+  takeaways: LearningItem[];
+}

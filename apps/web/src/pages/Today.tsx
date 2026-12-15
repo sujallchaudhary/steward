@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
+import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
 import { Chat } from "../components/Chat.tsx";
 import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
 import { Link } from "../lib/router.tsx";
@@ -213,10 +213,18 @@ export function Today() {
             <ul className="space-y-2">
               {o.free.map((f, i) => (
                 <li key={i} className="flex items-center gap-3 rounded-xl bg-stone-50 px-3 py-2.5 dark:bg-stone-900">
-                  {f.kind === "rest" ? <Coffee className="size-4 text-sky-600" /> : f.kind === "goal" ? <Target className="size-4 text-accent" /> : <Play className="size-4 text-emerald-600" />}
+                  {f.kind === "rest" ? (
+                    <Coffee className="size-4 text-sky-600" />
+                  ) : f.kind === "goal" ? (
+                    <Target className="size-4 text-accent" />
+                  ) : f.kind === "learn" ? (
+                    <GraduationCap className="size-4 text-violet-500" />
+                  ) : (
+                    <Play className="size-4 text-emerald-600" />
+                  )}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">
-                      {f.kind === "task" ? f.task.title : f.kind === "goal" ? f.goal.title : "Intentional rest"}
+                      {f.kind === "task" ? f.task.title : f.kind === "goal" ? f.goal.title : f.kind === "learn" ? f.item.title : "Intentional rest"}
                     </p>
                     <p className="text-xs text-stone-500 dark:text-stone-400">
                       {f.minutes} min · {f.reason}

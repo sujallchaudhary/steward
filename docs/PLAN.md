@@ -316,3 +316,9 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - **Drift** follows the plan, with stricter rules: only while planned work waits; declared breaks never count, even when declared afterwards.
 - **Untracked periods** exclude declared breaks, so check-out never asks about lunch.
 - **Wake signal** (Sleep focus off, or a "wake" Shortcut) triggers the morning brief between 04:30 and 12:00.
+
+### Phase 3 notes (2026-12-16)
+- **Statuses** are suggested → backlog → queued (5 per track) → in_progress → done/dropped. Finishing or dropping an item pulls the oldest backlog item for that track into the queue.
+- **Recommendations** come from a two-step pipeline: Opus with web_search only, then Haiku extracting from the research text (wrapped as untrusted). Code keeps only URLs that appeared in the search results, and saves them as "suggested".
+- **YouTube** uses the read-only scope added to the Google connection (existing connections must reconnect). Duration comes from the Data API; without it, oEmbed gives title and channel only.
+- **Readwise** and the weekly discovery digest are deferred to Phase 5, as planned.

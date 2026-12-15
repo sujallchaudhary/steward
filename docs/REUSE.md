@@ -13,7 +13,7 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
 | Jobs (Phase 1) | `pg-boss` |
 | Mac activity (Phase 2) | ActivityWatch v0.14 + aw-watcher-web (installed app, REST API) |
 | iPhone usage (Phase 2) | `nichtlegacy/screentime` (MIT), installed with `uv tool install` and read through its SQLite using `node:sqlite` |
-| Link capture (Phase 3) | `@mozilla/readability`, `metascraper` |
+| Link capture | `@mozilla/readability` (reading time) + `linkedom` (HTML parsing) + `undici` (DNS-checked fetch dispatcher). metascraper wasn't needed: OG/meta tags are read directly |
 | Discovery feeds (Phase 3) | RSSHub container (run unmodified) |
 | Fast decisions (Phase 1+) | Nace Drex (`nace-sdk`) behind a `Decider` interface, with Claude Haiku as fallback |
 

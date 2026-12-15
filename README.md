@@ -24,7 +24,14 @@ Single user, self-hosted, TypeScript. Product plan: `docs/PLAN.md`. What we reus
 
 Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
 
-Next: Phase 3 (Learning OS).
+**Phase 3 (Learning OS) is done:**
+- **Tracks:** up to 3 learning tracks, each with roadmap milestones (Claude proposes in chat; you approve). A queue of 5 per track; the rest waits in the backlog.
+- **Saving links:** share any link to the bot and it's saved with title, length and a likely track, with no chat call. Videos in your YouTube "Learn Later" playlist sync automatically.
+- **Takeaways:** finishing an item asks for a one-line takeaway.
+- **"What next?":** web research in an isolated step. Suggestions wait for your OK, and only links the search actually returned are kept.
+- **Elsewhere:** `/learn` in Telegram; the Learning page; `/free` offers your next learning item; a nudge when a track stalls for a week.
+
+Next: Phase 4 (weekly review and insights).
 
 ## Try the dashboard (no setup)
 
@@ -92,6 +99,7 @@ infra/ scripts/   Docker, Caddy, backups, demo preview
 - **Memory:** notes and the Manual of Me must quote your own words exactly, so injected content can't plant "facts" about you. Calendar titles and web content are wrapped as untrusted data.
 - **Proactivity:** code decides delivery (quiet hours, modes, snooze, daily interruption budget, "fewer of these"). Background work has its own allowance (`PROACTIVE_DAILY_BUDGET_USD`) and reserves the worst-case cost before each call. The third-party decider (Nace) only ever sees anonymous features, never task text.
 - **Tracking:** window titles, URLs and incognito tabs never leave the Mac. Denylisted apps and sites become "private". Devices use revocable, hashed, rate-limited tokens. Raw blocks are deleted after 90 days.
+- **Links:** fetching links you send is SSRF-protected (public addresses only, checked at connect time and on every redirect, 2 MB / 10 s caps). Page text is untrusted. Web research runs with no write tools, and its suggestions need your approval.
 - **Tool calls:** every one is audited in `tool_calls`. There are no delete tools, only "dropped". A Manual of Me rewrite can't silently remove more than half of it.
 - **Spending:** usage and cost are logged in `llm_usage`. A daily cap (`DAILY_LLM_BUDGET_USD`) pauses replies from the model, while the shortcuts keep working.
 - **Input:** messages are capped at 8k chars. The agent stops after 10 tool steps per message.

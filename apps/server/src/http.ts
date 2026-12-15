@@ -15,6 +15,16 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   CATEGORY_IDS,
+  LEARNING_ITEM_STATUSES,
+  LEARNING_ITEM_TYPES,
+  addLearningItem,
+  createTrack,
+  learningOverview,
+  listLearningItems,
+  listTracks,
+  recentTakeaways,
+  updateLearningItem,
+  updateTrack,
   activitySummary,
   buildDayContext,
   createDevice,
@@ -57,6 +67,7 @@ import {
   completeGoogleAuth,
   googleAuthUrl,
   googleConfigured,
+  YOUTUBE_SCOPE,
   listGoogleCalendars,
   syncGoogleCalendar,
 } from "./integrations/google.ts";
@@ -72,6 +83,10 @@ export interface HttpDeps {
   /** Talk to the agent from the dashboard. */
   chat?: (text: string) => Promise<string>;
   ritual?: (kind: "morning" | "evening") => Promise<string>;
+  /** Save a link to the learning queue. */
+  capture?: (url: string, note: string | null) => Promise<{ item: unknown; duplicate: boolean }>;
+  /** Research suggestions for a track (isolated web-search pipeline). */
+  recommend?: (trackId: string) => Promise<unknown[]>;
   /** A wake signal from a device (may trigger the morning brief). */
   onWake?: () => Promise<unknown>;
   /** Directory of the built web app (apps/web/dist). */
@@ -376,6 +391,64 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json({ updated });
   });
 
+  // ---------- Learning ----------
+  api.get("/learning", async (c) => {
+    const [overview, tracks, items, takeaways] = await Promise.all([
+      learningOverview(deps.db, now()),
+      listTracks(deps.db, ["active", "paused"]),
+      listLearningItems(deps.db, { statuses: ["suggested", "backlog", "queued", "in_progress"], limit: 300 }),
+      recentTakeaways(deps.db, 15),
+    ]);
+    return c.json({ overview, tracks, items, takeaways });
+  });
+  api.post("/learning/links", async (c) => {
+    if (!deps.capture) throw new HttpError(503, "link saving unavailable");
+    const { url, note } = await body(c, z.object({ url: z.string().url(), note: z.string().max(500).optional() }));
+    return c.json(await deps.capture(url, note ?? null), 201);
+  });
+  api.post("/learning/items", async (c) => {
+    const b = await body(
+      c,
+      z.object({ title: z.string().min(1).max(300), type: z.enum(LEARNING_ITEM_TYPES), estMin: z.number().int().positive().optional(), trackId: z.string().optional() }),
+    );
+    return c.json(await addLearningItem(deps.db, { ...b, source: "dashboard" }, now()), 201);
+  });
+  api.patch("/learning/items/:id", async (c) => {
+    const b = await body(
+      c,
+      z.object({
+        status: z.enum(LEARNING_ITEM_STATUSES).optional(),
+        trackId: z.string().nullable().optional(),
+        takeaway: z.string().max(1000).nullable().optional(),
+        rating: z.number().int().min(1).max(5).nullable().optional(),
+      }),
+    );
+    return c.json(await updateLearningItem(deps.db, c.req.param("id"), b, now()));
+  });
+  const trackBody = z.object({
+    title: z.string().min(1).max(120),
+    why: z.string().max(400).nullable().optional(),
+    goalId: z.string().nullable().optional(),
+    milestones: z.array(z.string().min(1).max(160)).max(12).optional(),
+  });
+  api.post("/learning/tracks", async (c) => c.json(await createTrack(deps.db, await body(c, trackBody)), 201));
+  api.patch("/learning/tracks/:id", async (c) => {
+    const b = await body(
+      c,
+      trackBody.partial().extend({
+        status: z.enum(["active", "paused", "done", "dropped"]).optional(),
+        completeMilestones: z.array(z.number().int().min(0)).optional(),
+        reopenMilestones: z.array(z.number().int().min(0)).optional(),
+        addMilestones: z.array(z.string().min(1)).optional(),
+      }),
+    );
+    return c.json(await updateTrack(deps.db, c.req.param("id"), b));
+  });
+  api.post("/learning/tracks/:id/suggest", async (c) => {
+    if (!deps.recommend) throw new HttpError(503, "recommendations unavailable");
+    return c.json(await deps.recommend(c.req.param("id")));
+  });
+
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => {
     const google = await deps.store.get("google");
@@ -428,7 +501,21 @@ export function createHttpApp(deps: HttpDeps) {
           entry("ios", "iphone", "iPhone Shortcuts", "Wake-up, Focus changes and distracting-app opens, in real time."),
         ];
       })()),
-      { id: "youtube", name: "YouTube Learn Later", status: "coming_soon", detail: "Phase 3" },
+      {
+        id: "youtube",
+        name: "YouTube Learn Later",
+        status: !googleConfigured(deps.google)
+          ? "unavailable"
+          : google?.status !== "connected"
+            ? "disconnected"
+            : ((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
+              ? "connected"
+              : "needs_reconnect",
+        detail:
+          google?.status === "connected" && !((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
+            ? "Reconnect Google to grant read-only YouTube access."
+            : 'Make a playlist named "Learn Later" on YouTube; new videos land in your learning backlog with their length.',
+      },
     ]);
   });
   api.put("/connectors/nace", async (c) => {

@@ -15,7 +15,7 @@ import { recentUnplannedLeisure } from "./activity.ts";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift"] as const;
+export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift", "learning_stalled"] as const;
 export const DRIFT_WINDOW_MIN = 75;
 export const DRIFT_THRESHOLD_MIN = 45;
 
@@ -128,6 +128,21 @@ export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCand
         summary: `About ${recent.minutes} min of ${what} in the last ${DRIFT_WINDOW_MIN} min, with ${pending} planned item${pending > 1 ? "s" : ""} waiting`,
       });
     }
+  }
+  // 7. A learning track with a queue but no progress for a week: offer one small step (weekly at most).
+  for (const t of ctx.learning.tracks) {
+    if (t.queued === 0) continue;
+    const since = t.lastProgressAt ?? t.createdAt;
+    const days = Math.floor((now.getTime() - since.getTime()) / DAY);
+    if (days < 7) continue;
+    out.push({
+      key: `learning_stalled:${t.id}`,
+      type: "learning_stalled",
+      impact: "low",
+      deadline: null,
+      evidence: { week: Math.floor(days / 7) },
+      summary: `Learning track "${t.title}" hasn't moved in ${days} days`,
+    });
   }
   return out;
 }

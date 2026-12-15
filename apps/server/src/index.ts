@@ -1,7 +1,9 @@
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { serve } from "@hono/node-server";
-import { respond } from "@steward/brain";
+import { recommendNext, respond } from "@steward/brain";
+import { shortId } from "@steward/core";
+import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
 import pino from "pino";
 import { createBot } from "./bot.ts";
@@ -24,9 +26,32 @@ const client = new Anthropic();
 const store = new IntegrationStore(db, env.APP_SECRET);
 const google: GoogleConfig = { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, publicUrl: env.PUBLIC_URL };
 
+const captureDeps = { db, client, google, store, log, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD };
+const capture = (url: string, opts: { note?: string | null; trackId?: string | null; source?: string }) =>
+  captureLink(captureDeps, url, { note: opts.note, trackId: opts.trackId, source: opts.source ?? "chat" });
+const recommend = async (trackId: string) => {
+  const items = await recommendNext({ db, client, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD }, trackId);
+  return items.length
+    ? `Saved ${items.length} suggestion(s) awaiting approval:\n${items.map((i) => `• ${shortId(i.id)} ${i.type}: ${i.title}${i.estMin ? ` (${i.estMin}m)` : ""}: ${i.reason ?? ""}`).join("\n")}`
+    : "No good new resources found this time.";
+};
+
 const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => {
   const started = Date.now();
-  const reply = await respond({ db, client, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD }, text, meta);
+  const reply = await respond(
+    {
+      db,
+      client,
+      dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD,
+      capture: async (url, o) => {
+        const c = await capture(url, { note: o.note, trackId: o.trackId });
+        return `${c.duplicate ? "Already saved" : "Saved"}: ${shortId(c.item.id)} ${c.item.type} "${c.item.title}"${c.item.estMin ? ` (${c.item.estMin}m)` : ""} → ${c.item.status}${c.trackTitle ? ` in ${c.trackTitle}` : ""}`;
+      },
+      recommend,
+    },
+    text,
+    meta,
+  );
   log.info(
     { ms: Date.now() - started, stop: reply.stopReason, blocked: reply.blocked, costUsd: reply.costUsd, ...reply.usage },
     "agent replied",
@@ -46,6 +71,7 @@ const bot = createBot({
   onText: chat,
   ritual,
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+  capture: (url, note) => capture(url, { note, source: "telegram" }),
 });
 const notifier = createNotifier(bot, env.TELEGRAM_ALLOWED_CHAT_ID, log);
 jobDeps = { env, db, client, notifier, store, google, log };
@@ -57,6 +83,8 @@ const app = createHttpApp({
   google,
   log,
   chat: (text) => chat(text),
+  capture: (url, note) => capture(url, { note, source: "dashboard" }),
+  recommend: (trackId) => recommendNext({ db, client, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD }, trackId),
   ritual,
   onWake: () => (jobDeps ? onWake(jobDeps) : Promise.resolve("not ready")),
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),

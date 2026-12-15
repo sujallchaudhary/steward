@@ -165,6 +165,11 @@ function ConnectorCard({ c }: { c: Connector }) {
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
+        {c.id === "youtube" && c.status === "needs_reconnect" && (
+          <Button variant="primary" onClick={() => window.location.assign("/connectors/google/start")}>
+            <Calendar className="size-4" /> Reconnect Google
+          </Button>
+        )}
         {c.id === "google" && (c.status === "disconnected" || c.status === "needs_reconnect") && (
           <Button variant="primary" onClick={() => window.location.assign("/connectors/google/start")}>
             <Calendar className="size-4" /> {c.status === "needs_reconnect" ? "Reconnect" : "Sign in with Google"}

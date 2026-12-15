@@ -19,12 +19,19 @@ import {
   respondToMatter,
   setMode,
   shortId,
+  learningItems,
+  learningOverview,
+  listLearningItems,
+  listTracks,
+  resolveItemId,
+  updateLearningItem,
   touchGoal,
   resolveGoalId,
   resolveTaskId,
 } from "@steward/core";
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
+import { type Captured, URL_RE } from "./capture.ts";
 
 export interface BotDeps {
   token: string;
@@ -36,6 +43,8 @@ export interface BotDeps {
   ritual?: (kind: "morning" | "evening") => Promise<string>;
   /** One-time dashboard login link. */
   loginLink?: () => Promise<string>;
+  /** Save a link to learn from (no LLM chat call). */
+  capture?: (url: string, note: string | null) => Promise<Captured>;
   log: Logger;
   now?: () => Date;
   /** For tests: skip getMe. */
@@ -78,6 +87,8 @@ Shortcuts:
 /focus 90m · /break 2h · /back
 /pause: stop all proactive messages (/back resumes)
 /tasks: top open tasks
+/learn: your learning tracks and queue
+Share any link to save it for learning.
 /login: open the dashboard`;
 
 const ENERGIES = ["low", "medium", "high"] as const;
@@ -197,6 +208,24 @@ export function createBot(deps: BotDeps): Bot {
     return ctx.reply(`Your one-time dashboard link (valid 10 minutes):\n${await deps.loginLink()}`);
   });
 
+  bot.command("learn", async (ctx) => {
+    const o = await learningOverview(deps.db, now());
+    if (!o.tracks.length) return ctx.reply("No learning tracks yet. Tell me what you want to learn and I'll propose a roadmap.");
+    const queue = await listLearningItems(deps.db, { limit: 30 });
+    const lines: string[] = [];
+    for (const t of o.tracks) {
+      const done = t.roadmap.filter((m) => m.done).length;
+      const next = queue.find((q) => q.trackId === t.id);
+      lines.push(`📚 ${t.title}: ${done}/${t.roadmap.length} milestones · ${t.queued} queued`);
+      if (next) lines.push(`   next: ${next.title}${next.estMin ? ` (${next.estMin}m)` : ""}`);
+    }
+    if (o.untriaged) lines.push(`\n📥 ${o.untriaged} saved links without a track (sort them on the dashboard or ask me)`);
+    if (o.suggested) lines.push(`💡 ${o.suggested} suggestions waiting for your OK`);
+    lines.push(`\nFinished this week: ${o.finishedThisWeek}`);
+    const first = queue[0];
+    return ctx.reply(lines.join("\n"), first ? { reply_markup: { inline_keyboard: [[{ text: `▶ Start: ${first.title.slice(0, 30)}`, callback_data: `l:${shortId(first.id)}:start` }]] } } : {});
+  });
+
   // ---------- Buttons ----------
   bot.on("callback_query:data", async (ctx) => {
     const [kind, ref, action, arg] = ctx.callbackQuery.data.split(":");
@@ -269,6 +298,39 @@ export function createBot(deps: BotDeps): Bot {
           break;
         }
       }
+    } else if (kind === "l" && ref && action) {
+      const itemId = await resolveItemId(deps.db, ref);
+      const [item] = await deps.db.select().from(learningItems).where(eq(learningItems.id, itemId));
+      if (!item) return ctx.answerCallbackQuery({ text: "That item no longer exists." });
+      if (action === "start") {
+        await updateLearningItem(deps.db, itemId, { status: "in_progress" }, at);
+        await setMode(deps.db, "focus", { until: addMinutesTo(at, Math.min(item.estMin ?? 30, 120)), note: `learning: ${item.title.slice(0, 60)}` }, at);
+        toast = "▶ Enjoy. Focus mode is on.";
+        await ctx.reply(`${item.title}${item.url ? `\n${item.url}` : ""}`, {
+          reply_markup: { inline_keyboard: [[{ text: "✅ Finished", callback_data: `l:${ref}:done` }, { text: "⏸ Later", callback_data: `l:${ref}:pause` }]] },
+        });
+      } else if (action === "done") {
+        await updateLearningItem(deps.db, itemId, { status: "done" }, at);
+        await endMode(deps.db, at);
+        toast = "✅ Nice!";
+        await ctx.reply(`Done: ${item.title}. What's one thing you'll remember from it? (just reply)`);
+      } else if (action === "pause") {
+        await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
+        await endMode(deps.db, at);
+        toast = "⏸ Back in the queue";
+      } else if (action === "drop") {
+        await updateLearningItem(deps.db, itemId, { status: "dropped" }, at);
+        toast = "🗑 Dropped";
+      } else if (action === "ok") {
+        await updateLearningItem(deps.db, itemId, { status: item.trackId ? "queued" : "backlog" }, at).catch(async () => {
+          await updateLearningItem(deps.db, itemId, { status: "backlog" }, at);
+        });
+        toast = "👍 Added";
+      } else if (action === "t" && arg) {
+        await updateLearningItem(deps.db, itemId, { trackId: arg }, at);
+        await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
+        toast = "📚 Filed";
+      }
     } else if (kind === "r" && ref === "morning") {
       toast = action === "ok" ? "👍 Plan locked in" : "Tell me what to change";
       if (action === "edit") follow = undefined;
@@ -296,6 +358,42 @@ export function createBot(deps: BotDeps): Bot {
     // One press per message: remove the keyboard so a button can't run twice.
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     if (follow) await agentReply(ctx, follow);
+  });
+
+  bot.on("message:text", async (ctx, next) => {
+    // Links → learning queue (share sheet). Fast path: no chat model call.
+    const urls = [...new Set(ctx.message.text.match(URL_RE) ?? [])].slice(0, 3);
+    if (!urls.length || !deps.capture) return next();
+    const rest = ctx.message.text.replace(URL_RE, " ").replace(/\s+/g, " ").trim();
+    await ctx.replyWithChatAction("typing").catch(() => {});
+    const tracks = await listTracks(deps.db, ["active"]);
+    for (const url of urls) {
+      try {
+        const c = await deps.capture(url, rest.length > 3 ? rest.slice(0, 500) : null);
+        const it = c.item;
+        const len = it.estMin ? ` · ${it.estMin} min` : "";
+        const where = c.duplicate
+          ? `already saved (${it.status})`
+          : it.status === "queued"
+            ? `queued in ${c.trackTitle ?? "your track"}`
+            : it.trackId
+              ? `in the backlog (${c.trackTitle}'s queue is full)`
+              : "saved to your backlog";
+        const id = shortId(it.id);
+        const buttons = c.duplicate
+          ? []
+          : [
+              [{ text: "▶ Start now", callback_data: `l:${id}:start` }, { text: "🗑 Not for me", callback_data: `l:${id}:drop` }],
+              ...(!it.trackId && tracks.length ? [tracks.slice(0, 3).map((t) => ({ text: `→ ${t.title.slice(0, 20)}`, callback_data: `l:${id}:t:${shortId(t.id)}` }))] : []),
+            ];
+        await ctx.reply(`📚 ${it.title}\n${it.type}${len} · ${where}${c.blocked ? "\n(couldn't fetch details: link blocked for safety)" : ""}`, {
+          reply_markup: buttons.length ? { inline_keyboard: buttons } : undefined,
+        });
+      } catch (err) {
+        deps.log.warn({ err: String(err) }, "capture failed");
+        await ctx.reply(`Couldn't save ${url}: ${(err as Error).message}`);
+      }
+    }
   });
 
   bot.on("message:text", async (ctx) => {

@@ -21,7 +21,10 @@ import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
 import type { Env } from "./env.ts";
-import { type GoogleConfig, googleConfigured, syncGoogleCalendar } from "./integrations/google.ts";
+import { type GoogleConfig, googleConfigured, learnLaterVideoIds, syncGoogleCalendar } from "./integrations/google.ts";
+import { captureLink } from "./capture.ts";
+import { learningItems } from "@steward/core";
+import { inArray } from "drizzle-orm";
 import type { IntegrationStore } from "./integrations/store.ts";
 
 export const QUEUES = {
@@ -31,6 +34,7 @@ export const QUEUES = {
   calendar: "calendar-sync",
   schedules: "schedules-sync",
   classify: "activity-classify",
+  youtube: "youtube-sync",
   maintenance: "maintenance",
 } as const;
 
@@ -124,6 +128,8 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     const n = await classifyUnknown({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD });
     if (n) log.info({ labelled: n }, "classified new apps/sites");
   });
+  if (googleConfigured(deps.google)) await boss.schedule(QUEUES.youtube, "*/30 * * * *");
+  await boss.work(QUEUES.youtube, async () => log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync"));
   await boss.work(QUEUES.maintenance, async () => log.info({ pruned: await pruneActivity(deps.db, new Date()) }, "maintenance"));
 
   log.info("background jobs started");
@@ -137,4 +143,24 @@ export async function onWake(deps: JobDeps, now = new Date()): Promise<string> {
   const minute = l.getHours() * 60 + l.getMinutes();
   if (minute < 4 * 60 + 30 || minute >= 12 * 60) return "outside morning window";
   return runRitual(deps, "morning", now);
+}
+
+/** New videos in the user's "Learn Later" YouTube playlist become learning items (max 20 per run). */
+export async function syncLearnLater(deps: JobDeps): Promise<number> {
+  const ids = await learnLaterVideoIds(deps.google, deps.store);
+  if (!ids?.length) return 0;
+  const urls = ids.map((id) => `https://www.youtube.com/watch?v=${id}`);
+  const known = new Set(
+    (await deps.db.select({ url: learningItems.url }).from(learningItems).where(inArray(learningItems.url, urls))).map((r) => r.url),
+  );
+  let added = 0;
+  for (const url of urls.filter((u) => !known.has(u)).slice(0, 20)) {
+    await captureLink(
+      { db: deps.db, client: deps.client, google: deps.google, store: deps.store, log: deps.log, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD },
+      url,
+      { source: "youtube" },
+    );
+    added++;
+  }
+  return added;
 }

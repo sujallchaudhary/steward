@@ -25,7 +25,7 @@ import {
 import { buildStateSnapshot, manualBlock } from "./context.ts";
 import { FALLBACK_BETA, ROUTES, estimateCostUsd } from "./models.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
-import { buildTools } from "./tools.ts";
+import { type ToolContext, buildTools } from "./tools.ts";
 
 export interface AgentDeps {
   db: DB;
@@ -35,6 +35,8 @@ export interface AgentDeps {
   historyLimit?: number;
   /** Hard cap on estimated LLM spend per local day (USD). */
   dailyBudgetUsd?: number;
+  capture?: ToolContext["capture"];
+  recommend?: ToolContext["recommend"];
 }
 
 export interface AgentReply {
@@ -111,7 +113,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
       { type: "text", text: SYSTEM_PROMPT },
       { type: "text", text: manualBlock(profile), cache_control: { type: "ephemeral" } },
     ],
-    tools: buildTools({ db, now }),
+    tools: buildTools({ db, now, capture: deps.capture, recommend: deps.recommend }),
     messages: [
       ...toHistory(history),
       { role: "user", content: userText },

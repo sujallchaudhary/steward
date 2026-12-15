@@ -16,6 +16,16 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   NOTE_KINDS,
+  LEARNING_ITEM_STATUSES,
+  LEARNING_ITEM_TYPES,
+  addLearningItem,
+  createTrack,
+  learningOverview,
+  listLearningItems,
+  listTracks,
+  updateLearningItem,
+  updateTrack,
+  untrusted,
   CATEGORY_IDS,
   CATEGORIES,
   activitySummary,
@@ -56,6 +66,10 @@ import { z } from "zod";
 export interface ToolContext {
   db: DB;
   now: () => Date;
+  /** Save a link to learn from (server-side safe fetch + metadata). */
+  capture?: (url: string, opts: { note?: string; trackId?: string }) => Promise<string>;
+  /** Research and save up to 3 suggested resources for a track (isolated web-search pipeline). */
+  recommend?: (trackId: string) => Promise<string>;
 }
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -127,11 +141,11 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
   return tools;
 }
 
-export function buildTools({ db, now }: ToolContext) {
-  return withAudit(db, domainTools({ db, now }));
+export function buildTools(ctx: ToolContext) {
+  return withAudit(ctx.db, domainTools(ctx));
 }
 
-function domainTools({ db, now }: ToolContext) {
+function domainTools({ db, now, capture, recommend }: ToolContext) {
   const tz = async () => (await getProfile(db)).timezone;
   const toDate = async (v: string | null | undefined) =>
     v === undefined ? undefined : v === null ? null : parseUserDateTime(v, await tz());
@@ -494,6 +508,150 @@ function domainTools({ db, now }: ToolContext) {
         guard(async () => {
           const n = await setCategory(db, { field: i.field, value: i.value }, i.category as (typeof CATEGORY_IDS)[number]);
           return `${i.value} now counts as ${CATEGORIES[i.category as keyof typeof CATEGORIES].label} (${n} past blocks updated).`;
+        }),
+    }),
+
+    // ---------- Learning ----------
+    betaZodTool({
+      name: "learning_status",
+      description: "The user's learning tracks (roadmap milestones with indexes), active queue, backlog, suggestions awaiting approval, and items awaiting a takeaway.",
+      inputSchema: z.object({}),
+      run: () =>
+        guard(async () => {
+          const o = await learningOverview(db, now());
+          const queue = await listLearningItems(db, { statuses: ["in_progress", "queued", "suggested"], limit: 40 });
+          const lines: string[] = [];
+          for (const t of o.tracks) {
+            lines.push(`Track ${shortId(t.id)} "${t.title}"${t.why ? ` (why: ${t.why})` : ""} · ${t.queued} queued, ${t.backlog} in backlog, ${t.doneThisWeek} done this week`);
+            t.roadmap.forEach((m, i) => lines.push(`  ${i}. [${m.done ? "x" : " "}] ${m.title}`));
+            for (const it of queue.filter((q) => q.trackId === t.id)) {
+              lines.push(`  • ${it.status} ${shortId(it.id)} ${it.type}: ${it.title}${it.estMin ? ` (${it.estMin}m)` : ""}`);
+            }
+          }
+          if (!o.tracks.length) lines.push("No active learning tracks yet.");
+          if (o.untriaged) lines.push(`Untriaged backlog (no track): ${o.untriaged} items`);
+          if (o.staleBacklog) lines.push(`Backlog items older than 30 days: ${o.staleBacklog}`);
+          if (o.awaitingTakeaway.length) lines.push(`Awaiting takeaway: ${o.awaitingTakeaway.map((i) => `${shortId(i.id)} "${i.title}"`).join(", ")}`);
+          lines.push(`Finished this week: ${o.finishedThisWeek}`);
+          return lines.join("\n");
+        }),
+    }),
+
+    betaZodTool({
+      name: "create_track",
+      description:
+        "Create a learning track with a roadmap of 3-8 milestones. Propose the roadmap to the user in chat first and create it only after they agree. Max 3 active tracks.",
+      inputSchema: z.object({
+        title: z.string().min(1).max(120),
+        why: z.string().max(400).optional(),
+        goal_id: z.string().optional(),
+        milestones: z.array(z.string().min(1).max(160)).min(1).max(12),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const t = await createTrack(db, { title: i.title, why: i.why, goalId: i.goal_id, milestones: i.milestones });
+          return `Created track ${shortId(t.id)} "${t.title}" with ${t.roadmap.length} milestones.`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "update_track",
+      description: "Edit a learning track: rename, change why/goal, pause/finish/reactivate, replace or add milestones, tick milestones done (0-based indexes from learning_status).",
+      inputSchema: z.object({
+        id: z.string(),
+        title: z.string().optional(),
+        why: z.string().nullable().optional(),
+        status: z.enum(["active", "paused", "done", "dropped"]).optional(),
+        goal_id: z.string().nullable().optional(),
+        milestones: z.array(z.string()).optional(),
+        add_milestones: z.array(z.string()).optional(),
+        complete_milestones: z.array(z.number().int().min(0)).optional(),
+        reopen_milestones: z.array(z.number().int().min(0)).optional(),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const t = await updateTrack(db, i.id, {
+            title: i.title,
+            why: i.why,
+            status: i.status,
+            goalId: i.goal_id,
+            milestones: i.milestones,
+            addMilestones: i.add_milestones,
+            completeMilestones: i.complete_milestones,
+            reopenMilestones: i.reopen_milestones,
+          });
+          return `Track ${shortId(t.id)} "${t.title}" (${t.status}): ${t.roadmap.filter((m) => m.done).length}/${t.roadmap.length} milestones done.`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "save_link",
+      description: "Save a link (article, video, course, repo, paper…) to the learning queue. Fetches its title and length. Use for any URL the user wants to learn from later.",
+      inputSchema: z.object({ url: z.string().url(), note: z.string().max(500).optional(), track_id: z.string().optional() }),
+      run: (i) =>
+        guard(async () => {
+          if (!capture) throw new Error("link saving is not available here");
+          return capture(i.url, { note: i.note, trackId: i.track_id });
+        }),
+    }),
+
+    betaZodTool({
+      name: "add_learning_item",
+      description: "Add something to learn that has no link (a book, a course name, a project idea).",
+      inputSchema: z.object({
+        title: z.string().min(1).max(300),
+        type: z.enum(LEARNING_ITEM_TYPES),
+        est_min: z.number().int().min(1).max(10_000).optional(),
+        track_id: z.string().optional(),
+        note: z.string().max(500).optional(),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const r = await addLearningItem(db, { title: i.title, type: i.type, estMin: i.est_min, trackId: i.track_id, note: i.note }, now());
+          return `Added ${r.item.type} ${shortId(r.item.id)} "${r.item.title}" → ${r.placement}${r.placement === "backlog" && i.track_id ? " (that track's queue is full)" : ""}.`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "update_learning_item",
+      description:
+        "Update a learning item: start it (in_progress), finish it (done), move it to the queue or backlog, drop it, accept/reject a suggestion (queued/rejected), change its track, or record the user's takeaway and 1-5 rating.",
+      inputSchema: z.object({
+        id: z.string(),
+        status: z.enum(LEARNING_ITEM_STATUSES).optional(),
+        track_id: z.string().nullable().optional(),
+        takeaway: z.string().max(1000).optional(),
+        takeaway_quote: z.string().optional().describe("Required with takeaway: a verbatim quote from the user's message it's based on"),
+        rating: z.number().int().min(1).max(5).optional(),
+        est_min: z.number().int().min(1).optional(),
+      }),
+      run: (i) =>
+        guard(async () => {
+          if (i.takeaway) {
+            const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
+            if (!i.takeaway_quote || !quoteIsFromUser(i.takeaway_quote, userMsgs)) {
+              throw new Error("takeaway_quote must be a verbatim quote from the user's recent messages.");
+            }
+          }
+          const it = await updateLearningItem(
+            db,
+            i.id,
+            { status: i.status, trackId: i.track_id, takeaway: i.takeaway, rating: i.rating, estMin: i.est_min },
+            now(),
+          );
+          return `${shortId(it.id)} "${it.title}" → ${it.status}${it.takeaway ? ` · takeaway saved` : ""}`;
+        }),
+    }),
+
+    betaZodTool({
+      name: "suggest_next",
+      description:
+        "Research (web search) and save up to 3 suggested resources for a learning track's next milestone. They wait for the user's approval. Use when the user asks what to learn next or the queue for a track is empty.",
+      inputSchema: z.object({ track_id: z.string() }),
+      run: (i) =>
+        guard(async () => {
+          if (!recommend) throw new Error("recommendations are not available here");
+          return untrusted("web research", await recommend(i.track_id));
         }),
     }),
 

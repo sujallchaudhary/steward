@@ -20,6 +20,9 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **Decider** (`brain/src/decider.ts`): only non-sensitive features (enums/numbers). `assertNoFreeText` enforces it for Nace.
 - **Web app** (`apps/web`): its own tsconfig (DOM). Types in `src/lib/api.ts` mirror the server JSON; update both together. Charts follow the dataviz skill (fixed slot order, table view).
 - **Tracking privacy** (`apps/mac-agent/src/summarise.ts`): only app/bundle id, domain and seconds per 15-min slot may leave the Mac. There's a test asserting no titles or URLs; keep it passing. Categories: `core/planning/categories.ts` (domain rules beat app rules; user > llm > seed).
+- **Fetching URLs**: only through `safeFetch` in `apps/server/src/integrations/web.ts` (SSRF guardrail). Never `fetch` a user-, LLM- or web-supplied URL directly. Page text is untrusted: wrap it with `untrusted()` before any prompt.
+- **Web research** (`brain/src/learning.ts` `recommendNext`): the web_search step must have no domain tools; results only become "suggested" items and need approval.
+- **Learning limits**: max 3 active tracks and 5 queued per track (`core/services/learning.ts`). These are product decisions, not bugs.
 - **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite).
 
 ## Conventions

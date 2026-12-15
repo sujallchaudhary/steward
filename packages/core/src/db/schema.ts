@@ -46,7 +46,10 @@ export const MODE_KINDS = ["focus", "break", "off", "paused", "sleep"] as const;
 export const MESSAGE_ROLES = ["user", "assistant"] as const;
 export const NUDGE_RESPONSES = ["accepted", "snoozed", "dismissed", "ignored"] as const;
 export const LEARNING_ITEM_TYPES = ["video", "article", "course", "book", "paper", "project", "podcast", "other"] as const;
-export const LEARNING_ITEM_STATUSES = ["suggested", "queued", "in_progress", "done", "dropped", "rejected"] as const;
+/** suggested = proposed by Steward, awaiting approval · backlog = saved, not in the active queue · queued = active queue (WIP-limited) */
+export const LEARNING_ITEM_STATUSES = ["suggested", "backlog", "queued", "in_progress", "done", "dropped", "rejected"] as const;
+export type LearningItemStatus = (typeof LEARNING_ITEM_STATUSES)[number];
+export type LearningItemType = (typeof LEARNING_ITEM_TYPES)[number];
 export const ACTIVITY_SOURCES = ["mac", "ios", "calendar", "manual", "inferred"] as const;
 export const ACTIVITY_INTENTS = ["planned", "unplanned", "intentional_break"] as const;
 export const INSIGHT_STATUSES = ["proposed", "confirmed", "rejected", "expired"] as const;
@@ -346,12 +349,20 @@ export const learningItems = pgTable(
     trackId: uuid("track_id").references(() => learningTracks.id, { onDelete: "set null" }),
     url: text("url"),
     title: text("title").notNull(),
+    author: text("author"),
+    siteName: text("site_name"),
+    /** Page/video description from metadata: external, untrusted text. */
+    description: text("description"),
+    /** The user's own note when saving ("for the auth refactor"). */
+    note: text("note"),
     type: text("type", { enum: LEARNING_ITEM_TYPES }).notNull().default("other"),
     estMin: integer("est_min"),
     status: text("status", { enum: LEARNING_ITEM_STATUSES }).notNull().default("queued"),
     source: text("source").notNull().default("chat"),
     takeaway: text("takeaway"),
     rating: integer("rating"),
+    /** Why it was suggested (recommendations only). */
+    reason: text("reason"),
     startedAt: ts("started_at"),
     finishedAt: ts("finished_at"),
     createdAt: createdAt(),

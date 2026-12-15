@@ -5,9 +5,12 @@
 import { calendar_v3, calendar as googleCalendar } from "@googleapis/calendar";
 import { type DB, type CalendarEventInput, replaceCalendarWindow } from "@steward/core";
 import { OAuth2Client } from "google-auth-library";
+import { youtube as googleYoutube, type youtube_v3 } from "@googleapis/youtube";
+import { isoDurationMinutes } from "./web.ts";
 import type { IntegrationStore } from "./store.ts";
 
-export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.readonly"];
+export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
+export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.readonly", YOUTUBE_SCOPE];
 
 export interface GoogleConfig {
   clientId?: string;
@@ -48,7 +51,7 @@ export async function completeGoogleAuth(c: GoogleConfig, store: IntegrationStor
   }
   await store.save("google", {
     credentials: { refresh_token: tokens.refresh_token } satisfies GoogleCredentials,
-    meta: { email, calendars: ["primary"], connectedAt: new Date().toISOString(), lastError: null },
+    meta: { email, calendars: ["primary"], scopes: tokens.scope?.split(" ") ?? [], connectedAt: new Date().toISOString(), lastError: null },
     status: "connected",
   });
   return { email };
@@ -128,4 +131,56 @@ export async function syncGoogleCalendar(c: GoogleConfig, store: IntegrationStor
     if (!revoked) throw err;
   }
   return total;
+}
+
+// ---------- YouTube ----------
+async function authedYoutube(c: GoogleConfig, store: IntegrationStore): Promise<youtube_v3.Youtube | null> {
+  const integ = await store.get<GoogleCredentials>("google");
+  const scopes = (integ?.meta.scopes as string[] | undefined) ?? [];
+  if (!integ?.credentials?.refresh_token || integ.status !== "connected" || !scopes.includes(YOUTUBE_SCOPE)) return null;
+  const oauth = client(c);
+  oauth.setCredentials({ refresh_token: integ.credentials.refresh_token });
+  return googleYoutube({ version: "v3", auth: oauth });
+}
+
+export async function youtubeConnected(c: GoogleConfig, store: IntegrationStore): Promise<boolean> {
+  return googleConfigured(c) && (await authedYoutube(c, store)) !== null;
+}
+
+export interface VideoInfo {
+  id: string;
+  title: string;
+  channel: string | null;
+  minutes: number | null;
+  description: string | null;
+}
+
+export async function youtubeVideos(c: GoogleConfig, store: IntegrationStore, ids: string[]): Promise<VideoInfo[]> {
+  const yt = await authedYoutube(c, store);
+  if (!yt || ids.length === 0) return [];
+  const res = await yt.videos.list({ part: ["snippet", "contentDetails"], id: ids.slice(0, 50) });
+  return (res.data.items ?? []).map((v) => ({
+    id: v.id!,
+    title: v.snippet?.title ?? "YouTube video",
+    channel: v.snippet?.channelTitle ?? null,
+    minutes: isoDurationMinutes(v.contentDetails?.duration),
+    description: v.snippet?.description?.slice(0, 500) ?? null,
+  }));
+}
+
+/** Video ids in the user's playlist named like "Learn Later" (case-insensitive). */
+export async function learnLaterVideoIds(c: GoogleConfig, store: IntegrationStore, name = /learn later/i): Promise<string[] | null> {
+  const yt = await authedYoutube(c, store);
+  if (!yt) return null;
+  const lists = await yt.playlists.list({ part: ["snippet"], mine: true, maxResults: 50 });
+  const playlist = lists.data.items?.find((p) => name.test(p.snippet?.title ?? ""));
+  if (!playlist?.id) return [];
+  const ids: string[] = [];
+  let pageToken: string | undefined;
+  do {
+    const page = await yt.playlistItems.list({ part: ["contentDetails"], playlistId: playlist.id, maxResults: 50, pageToken });
+    for (const it of page.data.items ?? []) if (it.contentDetails?.videoId) ids.push(it.contentDetails.videoId);
+    pageToken = page.data.nextPageToken ?? undefined;
+  } while (pageToken && ids.length < 500);
+  return ids;
 }

@@ -16,6 +16,7 @@ import { type DayPlan, checkInFor, latestPlan } from "./plans.ts";
 import { type Profile, getProfile } from "./profile.ts";
 import { type Task, completionsBetween, rankedOpenTasks } from "./tasks.ts";
 import { type ActivitySummary, activitySummary, renderActivity } from "./activity.ts";
+import { type LearningItem, learningOverview, listLearningItems, type LearningOverview } from "./learning.ts";
 
 export interface DayContext {
   now: Date;
@@ -39,6 +40,9 @@ export interface DayContext {
   eveningCheckInDone: boolean;
   /** What devices actually saw today (empty until a device reports). */
   activity: ActivitySummary;
+  /** Active learning queue (in progress first). */
+  learningQueue: LearningItem[];
+  learning: LearningOverview;
 }
 
 const NEGLECT_DAYS = 7;
@@ -73,6 +77,7 @@ export async function buildDayContext(db: DB, now: Date): Promise<DayContext> {
   const range: DayRange = { start: wake, end: sleep > wake ? sleep : 24 * 60 };
   const spans = blockedSpans([], toSpans(events, day, tz));
   const neglectCutoff = now.getTime() - NEGLECT_DAYS * 86_400_000;
+  const [learningQueue, learning] = await Promise.all([listLearningItems(db, { limit: 20 }), learningOverview(db, now)]);
   const activity = await activitySummary(db, {
     day,
     tz,
@@ -99,12 +104,15 @@ export async function buildDayContext(db: DB, now: Date): Promise<DayContext> {
     neglectedGoals: goals.filter((g) => !g.lastTouchedAt || g.lastTouchedAt.getTime() < neglectCutoff),
     eveningCheckInDone: Boolean(evening),
     activity,
+    learningQueue,
+    learning,
   };
 }
 
 // ---------- /free: deterministic options ----------
 export type FreeOption =
   | { kind: "task"; task: Task; minutes: number; reason: string }
+  | { kind: "learn"; item: LearningItem; minutes: number; reason: string }
   | { kind: "goal"; goal: Goal; minutes: number; reason: string }
   | { kind: "rest"; minutes: number; reason: string };
 
@@ -133,8 +141,19 @@ export function freeOptions(ctx: DayContext, minutes: number, energy: Energy = "
       reason: task.kind === "commitment" ? `a promise${task.person ? ` to ${task.person}` : ""}${due}` : `top of your list${due}`,
     });
   }
+  // Learning beats a generic goal nudge when something is queued: the next step is already chosen.
+  const learn = ctx.learningQueue.find((i) => i.status === "in_progress") ?? ctx.learningQueue.find((i) => !i.estMin || i.estMin <= minutes + 10);
+  if (learn && minutes >= 15) {
+    const fits = !learn.estMin || learn.estMin <= minutes;
+    options.push({
+      kind: "learn",
+      item: learn,
+      minutes: Math.min(learn.estMin ?? minutes, minutes),
+      reason: learn.status === "in_progress" ? "pick up where you left off" : fits ? "next in your learning queue" : `first ${minutes} min of it`,
+    });
+  }
   const goal = ctx.neglectedGoals[0];
-  if (goal && minutes >= 20 && energy !== "low") {
+  if (!learn && goal && minutes >= 20 && energy !== "low") {
     const days = goal.lastTouchedAt ? Math.floor((ctx.now.getTime() - goal.lastTouchedAt.getTime()) / 86_400_000) : null;
     options.push({
       kind: "goal",
@@ -176,5 +195,12 @@ export function renderDay(ctx: DayContext, opts: { short?: boolean } = {}): stri
     if (ctx.neglectedGoals.length) lines.push(`Goals untouched 7+ days: ${ctx.neglectedGoals.map((g) => g.title).join("; ")}`);
   }
   lines.push(renderActivity(ctx.activity));
+  const l = ctx.learning;
+  if (l.tracks.length) {
+    const next = ctx.learningQueue[0];
+    lines.push(
+      `Learning: ${l.tracks.map((t) => `${t.title} (${t.roadmap.filter((m) => m.done).length}/${t.roadmap.length} milestones, ${t.queued} queued)`).join("; ")}${next ? ` · next: "${next.title}"${next.estMin ? ` ${next.estMin}m` : ""}` : ""}${l.awaitingTakeaway.length ? ` · awaiting takeaway: ${l.awaitingTakeaway.map((i) => `"${i.title}"`).join(", ")}` : ""}`,
+    );
+  }
   return lines.join("\n");
 }
