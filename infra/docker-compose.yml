@@ -22,10 +22,15 @@ services:
 
   server:
     profiles: ["app"]
+    # CI/CD deploys a prebuilt image (STEWARD_IMAGE=ghcr.io/<owner>/steward:<sha>);
+    # without it, `--build` builds locally from this checkout.
+    image: ${STEWARD_IMAGE:-steward:local}
     build:
       context: ..
       dockerfile: infra/Dockerfile
+    init: true
     restart: unless-stopped
+    stop_grace_period: 20s
     env_file: ../.env
     environment:
       DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD:-steward}@postgres:5432/steward

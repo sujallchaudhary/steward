@@ -1,0 +1,243 @@
+# CI on every push and pull request; CD to the VPS from main.
+#
+#   checks ─┬─> image (build; push only on main) ──> smoke (boot the real image against Postgres)
+#           │                                         └─> scan (Trivy)
+#           └──────────────────────────────────────────────> deploy (main only, needs smoke)
+#
+# Manual redeploy / rollback: Actions → CI/CD → Run workflow → image_tag = a previous git SHA.
+name: CI/CD
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Deploy an existing image tag (git SHA) instead of building. Use for rollbacks."
+        required: false
+        type: string
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24"
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/steward
+
+jobs:
+  checks:
+    name: Typecheck · test · build
+    if: ${{ !inputs.image_tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Typecheck (server packages + web)
+        run: npm run typecheck
+      - name: Tests (in-process Postgres)
+        run: npm test
+      - name: Dashboard build
+        run: npm run web:build
+      - name: Migrations are committed and consistent
+        run: |
+          npx drizzle-kit check
+          npx drizzle-kit generate --name ci-drift-check
+          if [ -n "$(git status --porcelain packages/core/migrations)" ]; then
+            echo "::error::Schema changed without a committed migration. Run: npm run db:generate"
+            git status --porcelain packages/core/migrations
+            exit 1
+          fi
+      - name: Dependency audit (production deps, high+)
+        run: npm audit --omit=dev --audit-level=high
+
+  image:
+    name: Docker image
+    needs: checks
+    if: ${{ !inputs.image_tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      push: ${{ steps.vars.outputs.push }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: vars
+        run: |
+          echo "tag=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "push=${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        if: ${{ contains(vars.IMAGE_PLATFORMS || 'linux/amd64', 'arm64') }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: ${{ steps.vars.outputs.push == 'true' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ github.sha }}
+            type=raw,value=latest,enable=${{ steps.vars.outputs.push == 'true' }}
+      - name: Build${{ steps.vars.outputs.push == 'true' && ' and push' || '' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/Dockerfile
+          platforms: ${{ vars.IMAGE_PLATFORMS || 'linux/amd64' }}
+          push: ${{ steps.vars.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+      - name: Export image for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/Dockerfile
+          platforms: linux/amd64
+          tags: steward:ci
+          cache-from: type=gha
+          outputs: type=docker,dest=/tmp/steward-image.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: steward-image
+          path: /tmp/steward-image.tar
+          retention-days: 1
+
+  smoke:
+    name: Smoke test (boot the real image)
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: steward
+          POSTGRES_PASSWORD: steward
+          POSTGRES_DB: steward
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U steward -d steward" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: steward-image
+          path: /tmp
+      - run: docker load --input /tmp/steward-image.tar
+      - name: Start the server (migrations + jobs + HTTP; Telegram is expected to fail and must not crash it)
+        run: |
+          docker run -d --name steward --network host \
+            -e DATABASE_URL=postgres://steward:steward@localhost:5432/steward \
+            -e TELEGRAM_BOT_TOKEN=123456:ci-not-a-real-token-xxxxxxxxxxxx \
+            -e TELEGRAM_ALLOWED_CHAT_ID=1 \
+            -e APP_SECRET=ci-secret-ci-secret-ci-secret-0000 \
+            -e ANTHROPIC_API_KEY=sk-ant-ci-not-real \
+            steward:ci
+      - name: Wait for /health
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS http://localhost:8080/health; then echo; exit 0; fi
+            sleep 3
+          done
+          echo "::error::server never became healthy"; docker logs steward; exit 1
+      - name: Dashboard is served and the API is locked
+        run: |
+          curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/overview)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/ingest/activity -H 'content-type: application/json' -d '{}')" = "401"
+      - name: Server logs
+        if: always()
+        run: docker logs steward 2>&1 | tail -80
+
+  scan:
+    name: Image vulnerability scan
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: steward-image
+          path: /tmp
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          input: /tmp/steward-image.tar
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  deploy:
+    name: Deploy to VPS
+    needs: [image, smoke, scan]
+    # Runs on pushes to main after everything passed, or manually (redeploy / rollback by tag).
+    if: >-
+      ${{ always() &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.smoke.result == 'success' && needs.scan.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' && inputs.image_tag != '')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Configure SSH (pinned host key)
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.image_tag || github.sha }}
+          sparse-checkout: |
+            infra
+            scripts
+      - name: Ship compose files and scripts (the app itself is in the image; no git needed on the server)
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          tar -czf - infra scripts/backup.sh | ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=yes "$USER@$HOST" \
+            "mkdir -p /opt/steward && tar -xzf - -C /opt/steward && chmod +x /opt/steward/infra/deploy.sh /opt/steward/scripts/backup.sh"
+      - name: Deploy (backup → swap → health check → auto-rollback)
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT || '22' }}
+          IMAGE: ${{ env.IMAGE_NAME }}:${{ inputs.image_tag || needs.image.outputs.tag }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The token goes over stdin so it never appears in the server's process list.
+          printf '%s\n' "$REGISTRY_TOKEN" | ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=yes "$USER@$HOST" \
+            "cd /opt/steward && REGISTRY_USER='$REGISTRY_USER' REGISTRY_TOKEN_STDIN=1 ./infra/deploy.sh '$IMAGE'"
+      - name: Public health check
+        if: ${{ vars.PUBLIC_URL != '' }}
+        run: |
+          for i in $(seq 1 20); do curl -fsS "${{ vars.PUBLIC_URL }}/health" && exit 0; sleep 3; done
+          echo "::error::public URL is not healthy"; exit 1
