@@ -14,6 +14,7 @@ import {
 } from "../db/schema.ts";
 import { resolveGoalId, touchGoal } from "./goals.ts";
 import { resolveId } from "./ids.ts";
+import { upsertRecallCard } from "./recall.ts";
 
 export type Track = typeof learningTracks.$inferSelect;
 export type LearningItem = typeof learningItems.$inferSelect;
@@ -228,6 +229,8 @@ export async function updateLearningItem(db: DB, idOrPrefix: string, patch: Lear
       .limit(1);
     if (next) await db.update(learningItems).set({ status: "queued", updatedAt: now }).where(eq(learningItems.id, next.id));
   }
+  // A saved takeaway becomes (or updates) the item's spaced-recall card.
+  if (row && patch.takeaway?.trim() && patch.takeaway !== current.takeaway) await upsertRecallCard(db, id, { answer: patch.takeaway }, now);
   if (row && patch.status === "done" && trackId) {
     const [t] = await db.select().from(learningTracks).where(eq(learningTracks.id, trackId));
     if (t?.goalId) await touchGoal(db, t.goalId, now);

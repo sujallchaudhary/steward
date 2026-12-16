@@ -35,6 +35,13 @@ import {
   weeklyPlanFor,
   LEARNING_ITEM_STATUSES,
   LEARNING_ITEM_TYPES,
+  RECALL_RATINGS,
+  dueRecallCards,
+  getRecallCard,
+  previewRecallIntervals,
+  recallStatus,
+  reviewRecallCard,
+  suspendRecallCard,
   addLearningItem,
   createTrack,
   learningOverview,
@@ -699,6 +706,27 @@ export function createHttpApp(deps: HttpDeps) {
   api.post("/learning/tracks/:id/suggest", async (c) => {
     if (!deps.recommend) throw new HttpError(503, "recommendations unavailable");
     return c.json(await deps.recommend(c.req.param("id")));
+  });
+
+  // ---------- Spaced recall ----------
+  api.get("/recall", async (c) => {
+    const at = now();
+    const [due, status] = await Promise.all([dueRecallCards(deps.db, at, 50), recallStatus(deps.db, at)]);
+    return c.json({ due, status });
+  });
+  api.post("/recall/:id/reveal", async (c) => {
+    const card = await getRecallCard(deps.db, c.req.param("id"));
+    return c.json({ id: card.id, answer: card.answer, intervals: await previewRecallIntervals(card, now()) });
+  });
+  api.post("/recall/:id/rate", async (c) => {
+    const { rating } = await body(c, z.object({ rating: z.enum(RECALL_RATINGS) }));
+    const r = await reviewRecallCard(deps.db, c.req.param("id"), rating, now());
+    return c.json({ id: r.card.id, dueAt: r.card.dueAt, intervalDays: r.intervalDays, lapsed: r.lapsed });
+  });
+  api.post("/recall/:id/suspend", async (c) => {
+    const { suspended } = await body(c, z.object({ suspended: z.boolean().default(true) }));
+    const card = await suspendRecallCard(deps.db, c.req.param("id"), suspended, now());
+    return c.json({ id: card.id, suspendedAt: card.suspendedAt });
   });
 
   // ---------- Connectors ----------

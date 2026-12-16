@@ -13,6 +13,7 @@ import {
   retireMemory,
 } from "@steward/core";
 import { attachSchedule, buildSchedule, renderSchedule, reschedule } from "@steward/core";
+import { formatInterval, recallStatus } from "@steward/core";
 import { ToolError } from "@anthropic-ai/sdk/lib/tools/ToolError";
 import {
   type DB,
@@ -117,6 +118,7 @@ function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZodTool<S>
 export const READ_ONLY_TOOLS = new Set([
   "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
   "list_feeds", "find_related", "read_conversation",
+  "recall_status",
 ]);
 
 /**
@@ -775,6 +777,27 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             now(),
           );
           return `${shortId(it.id)} "${it.title}" → ${it.status}${it.takeaway ? ` · takeaway saved` : ""}`;
+        }),
+    }),
+
+    defineTool({
+      name: "recall_status",
+      description:
+        "Spaced-repetition review of the user's takeaways: how many recall cards are due, retention per track, and the weakest topics. To review, the user sends /quiz (or uses the Review deck on the Learning page).",
+      inputSchema: z.object({}),
+      run: () =>
+        guard(async () => {
+          const at = now();
+          const s = await recallStatus(db, at);
+          if (!s.total) return "No recall cards yet. Each saved takeaway becomes one.";
+          const pct = (r: number | null) => (r === null ? "not reviewed yet" : `${Math.round(r * 100)}% estimated recall`);
+          const lines = [
+            `${s.due} of ${s.total} cards due now${s.suspended ? ` (${s.suspended} suspended)` : ""}.${!s.due && s.nextDueAt ? ` Next due in ${formatInterval((s.nextDueAt.getTime() - at.getTime()) / 86_400_000)}.` : ""}`,
+            `Overall: ${pct(s.retention)}.`,
+            ...s.tracks.map((t) => `Track ${t.trackTitle ? `"${t.trackTitle}"` : "(no track)"}: ${t.cards} cards, ${t.due} due, ${pct(t.retention)}`),
+          ];
+          if (s.weakest.length) lines.push(`Weakest: ${s.weakest.map((w) => `"${w.itemTitle}" ${Math.round(w.retention * 100)}%${w.lapses ? ` (${w.lapses} lapses)` : ""}`).join("; ")}`);
+          return lines.join("\n");
         }),
     }),
 

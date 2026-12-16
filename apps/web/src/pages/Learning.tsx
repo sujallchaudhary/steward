@@ -5,6 +5,7 @@ import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Se
 import { type LearningItem, type LearningResponse, type Track, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { Sources } from "../components/Sources.tsx";
+import { ReviewDeck, TrackRetention } from "../components/ReviewDeck.tsx";
 
 const TYPE_ICON: Record<LearningItem["type"], string> = { video: "🎬", article: "📄", course: "🎓", book: "📘", paper: "📑", project: "🛠", podcast: "🎧", other: "📌" };
 
@@ -147,6 +148,7 @@ function TrackCard({ t, items }: { t: LearningResponse["overview"]["tracks"][num
         </Button>
         <Button size="sm" variant="ghost" onClick={() => pause.mutate()}>Pause track</Button>
         <span className="ml-auto">
+          <TrackRetention trackId={t.id} />
           {t.backlog ? `${t.backlog} in backlog · ` : ""}
           {t.lastProgressAt ? `progress ${relative(t.lastProgressAt)}` : "not started"}
         </span>
@@ -255,6 +257,8 @@ export function Learning() {
           {active.map((t) => <TrackCard key={t.id} t={t} items={data.items} />)}
         </div>
       )}
+
+      <div className="mb-5"><ReviewDeck /></div>
 
       <div className="mb-5"><Sources tracks={data.tracks} /></div>
 

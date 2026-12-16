@@ -22,7 +22,7 @@ import { WhatsAppRuntime } from "./whatsapp.ts";
 import { VoiceError, createTranscriber, transcribeVoice } from "./integrations/voice.ts";
 import type { Notifier } from "@steward/brain";
 import { getProfile } from "@steward/core";
-import { recoverApprovals } from "@steward/core";
+import { recoverApprovals, syncRecallCards } from "@steward/core";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -31,6 +31,7 @@ const database = connect(env.DATABASE_URL);
 await database.migrate();
 log.info("database migrated");
 await recoverApprovals(database.db); // anything interrupted mid-execution becomes "uncertain", never re-run
+await syncRecallCards(database.db, new Date()); // takeaways saved before spaced recall existed get their cards
 
 const db = database.db;
 const bus = new EventBus();

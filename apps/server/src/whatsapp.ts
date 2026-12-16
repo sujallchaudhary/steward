@@ -26,7 +26,7 @@ import {
 import type { Logger } from "pino";
 import QRCode from "qrcode";
 import { chunkText } from "./bot.ts";
-import { type ButtonDeps, handleButton } from "./buttons.ts";
+import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { clearPgAuthState, usePgAuthState } from "./integrations/whatsapp-auth.ts";
 import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
@@ -69,7 +69,7 @@ const HELP = `I'm Steward, your chief of staff. Just message me normally, e.g.
 • "I'm free for 45 minutes, low energy"
 • "What was that tutor idea from last month?"
 
-Shortcuts: /plan (morning brief) · /checkout · /review · /digest · /login (dashboard link)
+Shortcuts: /plan (morning brief) · /checkout · /review · /digest · /quiz (recall your takeaways) · /login (dashboard link)
 When I offer numbered options, reply with the number.`;
 
 export class WhatsAppRuntime {
@@ -325,7 +325,7 @@ export class WhatsAppRuntime {
       if (b) {
         b.used = true;
         const r = await handleButton(this.deps.buttons, b.data, new Date());
-        await this.say(r.toast);
+        if (r.toast) await this.say(r.toast);
         for (const reply of r.replies) await this.send(reply.text, reply.buttons);
         if (r.follow) await this.agent(sock, r.follow);
         return;
@@ -334,6 +334,10 @@ export class WhatsAppRuntime {
     const cmd = text.toLowerCase().split(/\s+/)[0];
     if (cmd === "/help" || cmd === "/start") return this.say(HELP);
     if (cmd === "/login") return this.say(`Dashboard (one-time link, 10 minutes):\n${await this.deps.loginLink()}`);
+    if (cmd === "/quiz") {
+      for (const reply of (await startQuiz(this.deps.buttons.db, new Date())).replies) await this.send(reply.text, reply.buttons);
+      return;
+    }
     const rituals = { "/plan": "morning", "/checkout": "evening", "/review": "weekly", "/digest": "digest" } as const;
     if (cmd && cmd in rituals && this.deps.ritual) {
       const r = await this.deps.ritual(rituals[cmd as keyof typeof rituals]);

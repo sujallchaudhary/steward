@@ -423,3 +423,42 @@ export interface Schedule {
   builtAt: string;
   from: number;
 }
+
+// ---------- Spaced recall ----------
+export type RecallRating = "again" | "hard" | "good" | "easy";
+export interface DueRecallCard {
+  id: string;
+  prompt: string;
+  itemId: string;
+  itemTitle: string;
+  trackId: string | null;
+  trackTitle: string | null;
+  dueAt: string;
+  reps: number;
+  lapses: number;
+}
+export interface TrackRetention {
+  trackId: string | null;
+  trackTitle: string | null;
+  cards: number;
+  reviewed: number;
+  due: number;
+  retention: number | null;
+}
+export interface RecallResponse {
+  due: DueRecallCard[];
+  status: {
+    total: number;
+    due: number;
+    suspended: number;
+    nextDueAt: string | null;
+    retention: number | null;
+    tracks: TrackRetention[];
+    weakest: Array<{ id: string; itemTitle: string; trackTitle: string | null; retention: number; lapses: number }>;
+  };
+}
+export interface RecallReveal {
+  id: string;
+  answer: string;
+  intervals: Record<RecallRating, number>;
+}

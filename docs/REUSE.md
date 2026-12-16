@@ -21,6 +21,7 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
 | MCP server (Phase 5) | `@modelcontextprotocol/sdk` (Streamable HTTP, stateless) |
 | Semantic memory (Phase 5) | pgvector (`pgvector/pgvector:pg16` image), `@electric-sql/pglite-pgvector` in tests |
 | WhatsApp channel | `baileys` (MIT, unofficial WhatsApp Web client; linked device on a spare number) + `qrcode` (MIT) for the linking QR |
+| Spaced recall | `ts-fsrs` 6.0.1 (MIT, open-spaced-repetition), pinned; FSRS-7 via `DefaultScheduler`, no fuzz |
 | Fonts (Phase 5 redesign) | `@fontsource-variable/fraunces`, `@fontsource-variable/inter` (SIL OFL 1.1) |
 
 ## Ported code (with attribution in file headers + THIRD_PARTY_NOTICES.md)

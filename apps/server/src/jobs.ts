@@ -19,6 +19,8 @@ import {
   observerTick,
 } from "@steward/brain";
 import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
+import { dueRecallCards, recallOffersOn, syncRecallCards } from "@steward/core";
+import { recallQuestion } from "./buttons.ts";
 import { reflectOnMemory } from "@steward/brain";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
@@ -95,7 +97,10 @@ export async function runRitual(deps: JobDeps, kind: "morning" | "evening", now 
       : undefined;
   const id = await deps.notifier.send(result.text, buttons);
   await logNudge(deps.db, { type: "ritual", key, message: result.text, sentAt: now, telegramMessageId: id });
-  if (kind === "evening") await offerMemories(deps, now);
+  if (kind === "evening") {
+    await offerMemories(deps, now);
+    await offerRecall(deps, now);
+  }
   return result.fallback ? "sent (fallback)" : "sent";
 }
 
@@ -113,6 +118,28 @@ export async function offerMemories(deps: Pick<JobDeps, "db" | "notifier">, now 
     const ref = shortId(m.id);
     const id = await deps.notifier.send(text, [[{ text: "✅ Keep", data: `i:${ref}:yes` }, { text: "✖ Not right", data: `i:${ref}:no` }]]);
     await logNudge(deps.db, { type: "memory", key, message: text, sentAt: now, telegramMessageId: id });
+    offered++;
+  }
+  return offered;
+}
+
+/**
+ * Spaced recall rides along with the evening check-out too: at most 2 due cards a day (most overdue
+ * first), each card at most once a day, question + "Show answer". No model call.
+ */
+export async function offerRecall(deps: Pick<JobDeps, "db" | "notifier">, now = new Date(), max = 2): Promise<number> {
+  const day = localDate(now, (await getProfile(deps.db)).timezone);
+  const room = max - (await recallOffersOn(deps.db, day));
+  if (room <= 0) return 0;
+  await syncRecallCards(deps.db, now);
+  let offered = 0;
+  for (const card of await dueRecallCards(deps.db, now, 20)) {
+    if (offered >= room) break;
+    const key = `recall:${card.id}:${day}`;
+    if (await nudgeSent(deps.db, key)) continue;
+    const q = recallQuestion(card);
+    const id = await deps.notifier.send(q.text, q.buttons);
+    await logNudge(deps.db, { type: "recall", key, message: q.text, sentAt: now, telegramMessageId: id });
     offered++;
   }
   return offered;
