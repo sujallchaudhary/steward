@@ -117,6 +117,21 @@ export interface Settings {
   mutedNudgeTypes: string[];
   digestDay: number;
   digestTime: string;
+  /** Rhythm overrides; absent or null = learned from data. */
+  lunchStart?: string | null;
+  lunchMinutes?: number | null;
+  workEndTime?: string | null;
+}
+
+export type RhythmSource = "override" | "calendar" | "activity" | "default";
+/** Lunch and end of work as the timetable uses them (minutes of the day), and what the data alone says. */
+export interface Rhythm {
+  lunch: { start: number; minutes: number; source: RhythmSource };
+  workEnd: { minute: number; source: Exclude<RhythmSource, "calendar"> };
+  learned: {
+    lunch: { start: number; minutes: number; days: number; source: "calendar" | "activity" } | null;
+    workEnd: { minute: number; days: number } | null;
+  };
 }
 
 export interface Overview {
@@ -228,6 +243,7 @@ export interface SettingsResponse {
   settings: Settings;
   manualMd: string;
   onboarded: boolean;
+  rhythm: Rhythm;
 }
 
 export interface ActivitySummary {
@@ -424,8 +440,16 @@ export interface Schedule {
   warnings?: string[];
   freeMinutes: number;
   plannedMinutes: number;
-  pace: { multiplier: number; samples: number };
+  pace: {
+    multiplier: number;
+    samples: number;
+    byType?: Array<{ key: string; label: string; multiplier: number; samples: number; items: number }>;
+  };
   energy: { source: "learned" | "default"; bestHours: string };
+  rhythm?: {
+    lunch: { start: number; minutes: number; source: RhythmSource } | null;
+    workEnd: { minute: number; source: Exclude<RhythmSource, "calendar"> };
+  };
   builtAt: string;
   from: number;
 }

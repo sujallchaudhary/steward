@@ -97,6 +97,24 @@ describe("auth", () => {
       morningBriefTime: "08:00",
     });
   });
+
+  it("sets and clears rhythm overrides, and shows what was learned", async () => {
+    const cookie = await login();
+    const patch = (settings: unknown) =>
+      app.request("/api/settings", { method: "PATCH", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ settings }) });
+    type R = { settings: { lunchStart?: string | null; workEndTime?: string | null }; rhythm: { lunch: { start: number; source: string }; workEnd: { minute: number; source: string }; learned: { lunch: unknown } } };
+    expect((await patch({ lunchMinutes: 5 })).status).toBe(400);
+    const set = (await (await patch({ lunchStart: "13:10", lunchMinutes: 40, workEndTime: "18:30" })).json()) as R;
+    expect(set.settings).toMatchObject({ lunchStart: "13:10", workEndTime: "18:30" });
+    expect(set.rhythm.lunch).toMatchObject({ start: 13 * 60 + 10, source: "override" });
+    expect(set.rhythm.workEnd).toEqual({ minute: 18 * 60 + 30, source: "override" });
+    expect(set.rhythm.learned.lunch).toBeNull(); // no activity data yet
+    await patch({ lunchStart: null, lunchMinutes: null, workEndTime: null });
+    const got = (await (await app.request("/api/settings", { headers: { cookie } })).json()) as R;
+    expect(got.settings.lunchStart).toBeNull();
+    expect(got.rhythm.lunch.source).toBe("default");
+    expect(got.rhythm.workEnd.source).toBe("default");
+  });
 });
 
 describe("schedule pins", () => {
