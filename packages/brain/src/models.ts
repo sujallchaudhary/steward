@@ -65,9 +65,18 @@ export interface TokenUsage {
   output_tokens: number;
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
+  /** Per-TTL split of cache writes (the API reports it when cache_control is used). */
+  cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null;
 }
 
-/** Estimated cost; cache writes are billed at 1.25x input. Unknown models are priced as Opus (conservative). */
+/** Cache-write cost in input-token units: 5-minute writes bill at 1.25x input, 1-hour writes at 2x. */
+function cacheWriteUnits(u: TokenUsage): number {
+  const total = u.cache_creation_input_tokens ?? 0;
+  const oneHour = Math.min(u.cache_creation?.ephemeral_1h_input_tokens ?? 0, total);
+  return (total - oneHour) * 1.25 + oneHour * 2;
+}
+
+/** Estimated cost; cache writes bill at 1.25x input (5 min) or 2x (1 h). Unknown models are priced as Opus (conservative). */
 export function estimateCostUsd(model: string, u: TokenUsage): number {
   // Bedrock reports "anthropic.claude-…" (or a regional "us.anthropic.…" profile): price by the base id.
   // Partner pricing can differ from these list prices; the estimate is for the spend guardrail.
@@ -75,7 +84,7 @@ export function estimateCostUsd(model: string, u: TokenUsage): number {
   const p = PRICES[base] ?? UNKNOWN_PRICE;
   const cost =
     u.input_tokens * p.input +
-    (u.cache_creation_input_tokens ?? 0) * p.input * 1.25 +
+    cacheWriteUnits(u) * p.input +
     (u.cache_read_input_tokens ?? 0) * p.cacheRead +
     u.output_tokens * p.output;
   return cost / 1_000_000;

@@ -103,3 +103,12 @@ describe("requests on Bedrock", () => {
     expect(used).toEqual(["research"]);
   });
 });
+
+describe("cache write pricing", () => {
+  it("bills 1-hour cache writes at 2x input and 5-minute writes at 1.25x", () => {
+    const base = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000 };
+    expect(estimateCostUsd("claude-opus-5-5", base)).toBeCloseTo(5); // no split reported: 1.25 x $4
+    expect(estimateCostUsd("claude-opus-5-5", { ...base, cache_creation: { ephemeral_1h_input_tokens: 1_000_000, ephemeral_5m_input_tokens: 0 } })).toBeCloseTo(8);
+    expect(estimateCostUsd("claude-opus-5-5", { ...base, cache_creation: { ephemeral_1h_input_tokens: 400_000, ephemeral_5m_input_tokens: 600_000 } })).toBeCloseTo(0.4 * 8 + 0.6 * 5);
+  });
+});
