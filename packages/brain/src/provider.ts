@@ -20,7 +20,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
-import { FALLBACK_BETA, type Route } from "./models.ts";
+import { FALLBACK_BETA, type Route, hasServerFallback } from "./models.ts";
 
 export const CLAUDE_KINDS = ["anthropic", "bedrock"] as const;
 export const AI_SDK_KINDS = ["openai", "google", "openrouter", "ollama", "openai-compatible"] as const;
@@ -37,6 +37,12 @@ export interface ProviderInfo {
    * 5-minute markers only. On for the Claude API; off on Bedrock until verified on a live account.
    */
   extendedCache?: boolean;
+  /**
+   * Server-side tool search with `defer_loading` (tool-search.ts), used only when the dashboard
+   * toggle is on. Claude API only for now: the docs list Bedrock as supported, but it is unverified
+   * on a live account (same policy as `extendedCache`).
+   */
+  toolSearch?: boolean;
 }
 
 /** A non-Claude model behind the Vercel AI SDK. */
@@ -143,7 +149,7 @@ export function aiCostUsd(ai: AiBackend, inputTokens: number, outputTokens: numb
   return (inputTokens * ai.price.inputPerM + outputTokens * ai.price.outputPerM) / 1_000_000;
 }
 
-const ANTHROPIC: ProviderInfo = { kind: "anthropic", label: "Claude API", webSearch: true, serverFallbacks: true, extendedCache: true };
+const ANTHROPIC: ProviderInfo = { kind: "anthropic", label: "Claude API", webSearch: true, serverFallbacks: true, extendedCache: true, toolSearch: true };
 
 export function createClaudeClient(cfg: ProviderConfig): ClaudeClient {
   if ((AI_SDK_KINDS as readonly string[]).includes(cfg.kind)) return aiClient(cfg as ProviderConfig & { kind: AiSdkKind });
@@ -204,8 +210,9 @@ export function modelFor(client: ClaudeClient, model: string): string {
   return `anthropic.${model}`;
 }
 
-/** Request fields only some platforms accept. */
-export function extrasFor(client: ClaudeClient): { betas?: string[]; fallbacks?: "default" } {
+/** Request fields only some platforms (and models: pass `model`, Haiku 5.5 has no fallback) accept. */
+export function extrasFor(client: ClaudeClient, model?: string): { betas?: string[]; fallbacks?: "default" } {
+  if (model && !hasServerFallback(model)) return {};
   return providerOf(client).serverFallbacks ? { betas: [FALLBACK_BETA], fallbacks: "default" } : {};
 }
 

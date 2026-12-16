@@ -168,6 +168,32 @@ export const SECTIONS = {
     { key: "awsSecretAccessKey", label: "AWS secret access key", type: "secret", env: "AWS_SECRET_ACCESS_KEY", showIf: BEDROCK, schema: str(200) },
     { key: "awsProfile", label: "AWS profile (optional)", type: "text", env: "AWS_PROFILE", showIf: BEDROCK, schema: str(100) },
   ],
+  // ---- Chat model + deferred tools (Claude providers only; the Connectors page shows a dedicated picker) ----
+  chat: [
+    {
+      key: "model",
+      label: "Chat model",
+      type: "text",
+      env: "STEWARD_CHAT_MODEL",
+      default: "claude-opus-5-5",
+      help: "Claude model for chat replies: claude-opus-5-5 (best), claude-sonnet-5-5 (balanced), claude-haiku-5-5 (economy) or any Claude model id. Switching starts a fresh prompt cache.",
+      schema: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@-]{2,199}$/, "expected a Claude model id like claude-sonnet-5-5"),
+    },
+    {
+      key: "deferTools",
+      label: "Load rarely used tools on demand (experimental)",
+      type: "select",
+      env: "STEWARD_DEFER_TOOLS",
+      default: "off",
+      options: [
+        { value: "off", label: "Off" },
+        { value: "on", label: "On (Claude API only)" },
+      ],
+      help: "Keeps about 25 everyday tools loaded and lets Claude search for the rest. Run npm run eval before and after: keep it only if the pass rate holds and cost per message drops.",
+      schema: z.enum(["off", "on"]),
+    },
+  ],
+  // ---- end chat ----
   embeddings: [
     {
       key: "provider",
@@ -365,6 +391,7 @@ export interface SectionValues {
     awsSecretAccessKey?: string;
     awsProfile?: string;
   };
+  chat: { model: string; deferTools: "off" | "on" };
   embeddings: { provider: "auto" | "bedrock" | "voyage" | "off"; voyageApiKey?: string };
   google: { clientId?: string; clientSecret?: string };
   whatsapp: { enabled: "off" | "on"; ownerNumber?: string; proactiveChannel: "auto" | "whatsapp" | "telegram" | "both" };

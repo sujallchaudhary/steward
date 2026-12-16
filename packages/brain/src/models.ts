@@ -23,6 +23,27 @@ export const ROUTES = {
   classify: { model: env("STEWARD_CLASSIFY_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 4_000, tier: "fast" },
 } satisfies Record<string, Route>;
 
+// ---- Chat model tiers (dashboard: Connectors → Claude → Chat model; config section `chat`) ----
+// Claude providers only; non-Claude providers use their main model. All three accept the chat route
+// as sent (output_config.effort, no thinking/tool_choice/prefill). Haiku 5.5 has no server-side
+// fallback, so `extrasFor` leaves `fallbacks` off for it (`hasServerFallback`).
+export type ChatTier = "best" | "balanced" | "economy";
+export const CHAT_TIERS: ReadonlyArray<{ tier: ChatTier; model: string; label: string; hint: string }> = [
+  { tier: "best", model: "claude-opus-5-5", label: "Best · Opus 5.5", hint: "Strongest judgment and tool use. $4 / $20 per million tokens." },
+  { tier: "balanced", model: "claude-sonnet-5-5", label: "Balanced · Sonnet 5.5", hint: "Close to Opus on everyday chat at half the price. $2 / $10." },
+  { tier: "economy", model: "claude-haiku-5-5", label: "Economy · Haiku 5.5", hint: "Fast and very cheap; may miss nuance or multi-step requests. $0.10 / $0.50." },
+];
+export const DEFAULT_CHAT_MODEL = "claude-opus-5-5";
+
+/** The chat route for the chosen model (dashboard value, read at use time). Empty = ROUTES.chat. */
+export function chatRoute(model?: string | null): Route {
+  return model?.trim() ? { ...ROUTES.chat, model: model.trim() } : ROUTES.chat;
+}
+
+/** Whether the model accepts server-side refusal fallbacks (Haiku 5.5 doesn't: don't send `fallbacks`). */
+export const hasServerFallback = (model: string): boolean => !/claude-haiku-5-5/.test(model);
+// ---- end chat model tiers ----
+
 /** Server-side refusal fallback: on a policy decline the API re-runs the turn on a suitable model. */
 export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
@@ -33,6 +54,11 @@ const PRICES: Record<string, { input: number; output: number; cacheRead: number 
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01 },
 };
 const UNKNOWN_PRICE = PRICES["claude-opus-5-5"]!;
+
+/** List price for a Claude model id (null when unknown). */
+export function priceFor(model: string): { input: number; output: number; cacheRead: number } | null {
+  return PRICES[model.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "")] ?? null;
+}
 
 export interface TokenUsage {
   input_tokens: number;

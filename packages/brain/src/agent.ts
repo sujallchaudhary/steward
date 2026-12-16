@@ -31,10 +31,11 @@ import {
 } from "@steward/core";
 import { type ModelMessage, generateText, stepCountIs, tool } from "ai";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
-import { ROUTES, estimateCostUsd } from "./models.ts";
-import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor } from "./provider.ts";
+import { chatRoute, estimateCostUsd } from "./models.ts";
+import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor, providerOf } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { autoRecall } from "./retrieval.ts";
+import { chatTools } from "./tool-search.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
 import { type TurnTrace, startTurnTrace } from "./trace.ts";
 
@@ -52,6 +53,10 @@ export interface AgentDeps {
   semantic?: ToolContext["semantic"];
   ops?: ToolContext["ops"];
   calendar?: ToolContext["calendar"];
+  /** Chat model on Claude providers (dashboard "Chat model", read per turn). Absent = ROUTES.chat. */
+  chatModel?: string;
+  /** Defer rarely used tools behind tool search (dashboard toggle; applied on the Claude API only). */
+  deferTools?: boolean;
 }
 
 export interface AgentReply {
@@ -142,7 +147,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   trace.userMessageId = (await appendMessage(db, "user", userText, meta.telegramMessageId, at)).id;
   const state = await buildStateSnapshot(db, profile, at, { recalled });
 
-  const route = ROUTES.chat;
+  const route = chatRoute(deps.chatModel);
   const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, onToolCall: trace.tool };
   if (client.ai) {
     trace.model = client.ai.modelIds.main;
@@ -163,14 +168,14 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     model: modelFor(client, route.model),
     max_tokens: route.maxTokens,
     output_config: { effort: route.effort },
-    ...extrasFor(client),
+    ...extrasFor(client, route.model),
     ...(cache.auto && { cache_control: cache.auto }),
     max_iterations: 10,
     system: [
       { type: "text", text: SYSTEM_PROMPT, cache_control: cache.stable },
       { type: "text", text: await memoryBlock(db, profile), cache_control: cache.stable },
     ],
-    tools: buildTools(toolCtx),
+    tools: chatTools(buildTools(toolCtx), { deferRare: Boolean(deps.deferTools) && providerOf(client).toolSearch === true }),
     messages: [
       ...toHistory(history),
       // Next turn this message is replayed as plain text; the marker isn't part of the cached bytes.

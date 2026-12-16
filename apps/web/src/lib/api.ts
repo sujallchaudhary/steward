@@ -258,7 +258,7 @@ export interface ConfigField {
   /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
   choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice";
+export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice";
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }
@@ -455,6 +455,64 @@ export interface TraceDay {
   thumbsUp: number;
   thumbsDown: number;
   errors: number;
+}
+
+/** Chat turns per day and model (GET /api/traces/stats → byModel). */
+export interface TraceModelDay {
+  day: string;
+  model: string;
+  turns: number;
+  costUsd: number;
+  costPerTurn: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export interface TraceWindow {
+  turns: number;
+  costUsd: number;
+  costPerTurn: number | null;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** cache writes / (reads + writes); null without cache use. */
+  cacheWriteShare: number | null;
+}
+
+/** GET /api/traces/stats */
+export interface TraceStats {
+  rows: TraceDay[];
+  byModel: TraceModelDay[];
+  /** Rolling last 7 days vs the 7 before. */
+  compare: { current: TraceWindow; previous: TraceWindow };
+}
+
+export interface EvalResult {
+  passed: number;
+  total: number;
+  costUsd: number;
+  at: string;
+}
+
+/** GET /api/config/chat-model */
+export interface ChatModelView {
+  provider: string;
+  applies: boolean;
+  deferAvailable: boolean;
+  model: string;
+  modelLocked: boolean;
+  deferTools: boolean;
+  deferLocked: boolean;
+  env: { model: string; deferTools: string };
+  tiers: Array<{
+    tier: "best" | "balanced" | "economy";
+    model: string;
+    label: string;
+    hint: string;
+    price: { input: number; output: number; cacheRead: number } | null;
+    eval: EvalResult | null;
+    evalDeferred: EvalResult | null;
+  }>;
+  customEval: EvalResult | null;
 }
 
 /** An active failure alert (GET /api/alerts): shown as a dashboard banner until it clears or is dismissed. */
