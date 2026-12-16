@@ -95,6 +95,8 @@ Then just talk to it:
 
 Telegram shortcuts: `/today` · `/free 45 low` · `/plan` (morning brief now) · `/checkout` · `/review` · `/focus 90m` · `/break 2h` · `/back` · `/pause` · `/tasks` · `/learn` · `/digest` · `/quiz` · `/login` · `/help`. WhatsApp supports `/plan`, `/checkout`, `/review`, `/digest`, `/quiz`, `/login` and `/help`; everything else is plain conversation on both.
 
+Not sure what to say? Send `/help` (in Telegram, WhatsApp or the dashboard chat) for an overview, or `/help plan`, `/help learn`, `/help memory`, `/help calendar`, `/help track`, `/help voice` or `/help system` for examples in one area. Help is answered instantly and costs nothing.
+
 ## Next steps
 - [Features](features.md): what Steward does on its own and why.
 - [TRACKING.md](TRACKING.md): set up the Mac agent and iPhone Shortcuts.

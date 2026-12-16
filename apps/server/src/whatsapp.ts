@@ -26,6 +26,7 @@ import {
 import type { Logger } from "pino";
 import QRCode from "qrcode";
 import { chunkText } from "./bot.ts";
+import { helpText } from "./help.ts";
 import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { clearPgAuthState, usePgAuthState } from "./integrations/whatsapp-auth.ts";
@@ -64,13 +65,7 @@ const OPTIONS_TTL = 24 * 60 * 60_000;
 const digits = (v: string | undefined) => (v ?? "").replace(/\D/g, "");
 const mask = (n: string) => (n.length > 4 ? `…${n.slice(-4)}` : "…");
 
-const HELP = `I'm Steward, your chief of staff. Just message me normally, e.g.
-• "Remind me to send the invoice Thursday"
-• "I'm free for 45 minutes, low energy"
-• "What was that tutor idea from last month?"
 
-Shortcuts: /plan (morning brief) · /checkout · /review · /digest · /quiz (recall your takeaways) · /login (dashboard link)
-When I offer numbered options, reply with the number.`;
 
 export class WhatsAppRuntime {
   private sock?: WASocket;
@@ -332,7 +327,7 @@ export class WhatsAppRuntime {
       }
     }
     const cmd = text.toLowerCase().split(/\s+/)[0];
-    if (cmd === "/help" || cmd === "/start") return this.say(HELP);
+    if (cmd === "/help" || cmd === "/start") return this.say(helpText("whatsapp", cmd === "/help" ? text.trim().split(/\s+/)[1] : undefined));
     if (cmd === "/login") return this.say(`Dashboard (one-time link, 10 minutes):\n${await this.deps.loginLink()}`);
     if (cmd === "/quiz") {
       for (const reply of (await startQuiz(this.deps.buttons.db, new Date())).replies) await this.send(reply.text, reply.buttons);

@@ -97,6 +97,7 @@ import {
   retireMemory,
   reschedule,
   unpinBlock,
+  appendMessage,
 } from "@steward/core";
 import { type LlmDeps, startLearningSession } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
@@ -124,6 +125,7 @@ import type { TelegramStatus } from "./telegram.ts";
 import type { WhatsAppStatus } from "./whatsapp.ts";
 import { createIngestApp } from "./ingest.ts";
 import { createMcpApp } from "./mcp.ts";
+import { helpText, parseHelp } from "./help.ts";
 import { assertSafeUrl } from "./integrations/web.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
@@ -650,6 +652,14 @@ export function createHttpApp(deps: HttpDeps) {
   api.post("/chat", async (c) => {
     if (!deps.chat) throw new HttpError(503, "chat is not available");
     const { text } = await body(c, z.object({ text: z.string().min(1).max(8000) }));
+    // /help is answered without the model, and kept in the conversation like any other turn.
+    const topic = parseHelp(text);
+    if (topic !== null) {
+      const reply = helpText("dashboard", topic || undefined);
+      await appendMessage(deps.db, "user", text, undefined, now());
+      await appendMessage(deps.db, "assistant", reply, undefined, now());
+      return c.json({ reply });
+    }
     return c.json({ reply: await deps.chat(text) });
   });
   api.post("/rituals/:kind/run", async (c) => {

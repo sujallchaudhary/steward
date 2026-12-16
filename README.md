@@ -31,6 +31,7 @@ It is single-user by design: one person, their own server, their own data.
 - **Capture anywhere.** Share a link to the bot and it's saved with its title, length and likely track. Videos added to a YouTube playlist named "Learn Later" sync automatically.
 - **Purposeful sessions.** Starting an item sets a concrete goal tied to the current milestone, plus two check questions; finishing it asks for a one-line takeaway.
 - **Spaced recall.** Takeaways become FSRS flashcards (`/quiz`, a review deck on the Learning page, at most two cards in the evening check-out).
+- **Not sure what to ask?** `/help` in any chat lists what Steward can do; `/help learn`, `/help calendar` and friends give examples per area.
 - **"What next?"** Recommendations from web research (Claude API only) that wait for your OK, and a weekly discovery digest from RSS/Atom and YouTube feeds you choose.
 
 ### Remember

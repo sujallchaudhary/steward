@@ -37,6 +37,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { type Captured, URL_RE } from "./capture.ts";
+import { helpText } from "./help.ts";
 import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
 import { keyboard } from "./notifier.ts";
@@ -95,23 +96,7 @@ export function chunkText(text: string, limit = TELEGRAM_LIMIT): string[] {
   return chunks;
 }
 
-const HELP = `I'm Steward, your chief of staff. Just talk to me normally, e.g.
-• "Remind me to send the invoice Thursday"
-• "I told Priya I'd review her deck by Friday"
-• "Idea: an AI tutor that teaches maths through stories"
-• "What was that tutor idea from last month?"
 
-Shortcuts:
-/today: your day at a glance
-/free 45 [low|medium|high]: options for free time
-/plan: morning brief now · /checkout: evening check-out now · /review: weekly review now
-/focus 90m · /break 2h · /back
-/pause: stop all proactive messages (/back resumes)
-/tasks: top open tasks
-/learn: your learning tracks and queue · /digest: this week's picks
-/quiz: quick recall of your takeaways (spaced repetition)
-Share any link to save it for learning.
-/login: open the dashboard`;
 
 const ENERGIES = ["low", "medium", "high"] as const;
 
@@ -185,7 +170,8 @@ export function createBot(deps: BotDeps): Bot {
     }
   });
 
-  bot.command(["start", "help"], (ctx) => ctx.reply(HELP));
+  bot.command("start", (ctx) => ctx.reply(helpText("telegram")));
+  bot.command("help", (ctx) => ctx.reply(helpText("telegram", typeof ctx.match === "string" ? ctx.match : undefined)));
 
   bot.command("tasks", async (ctx) => {
     const zone = await tz();

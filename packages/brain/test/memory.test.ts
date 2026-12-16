@@ -49,6 +49,12 @@ describe("remember tool", () => {
     expect(await run("remember", { text: "Lives in Mysuru", kind: "fact", source_quote: "we're in Mysuru", replaces_id: id })).toMatch(/replaces "Lives in Bengaluru"/);
     expect(await memoryBlock(db, await getProfile(db), NOW)).not.toContain("Lives in Bengaluru");
 
+    // An end time, not just a date: "credits expire 19 Dec 05:30".
+    await appendMessage(db, "user", "my credits expire on 19 Dec at 5:30am", undefined, before(3));
+    await run("remember", { text: "AI credits expire 19 Dec 05:30", kind: "plan", source_quote: "credits expire on 19 Dec at 5:30am", until: "2026-12-19T05:30" });
+    const credits = (await currentMemories(db, NOW)).find((m) => m.text.startsWith("AI credits"));
+    expect(credits?.expiresAt?.toISOString()).toBe("2026-12-19T00:00:00.000Z"); // 05:30 in Asia/Kolkata
+
     expect(await run("retire_memory", { id: (await currentMemories(db, NOW))[0]!.id.slice(0, 8), reason: "user" })).toMatch(/Retired/);
   });
 });

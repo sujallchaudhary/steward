@@ -210,3 +210,16 @@ describe("memory API", () => {
     expect(body.notes.every((n) => !("search" in n))).toBe(true);
   });
 });
+
+describe("help in the dashboard chat", () => {
+  it("answers /help without the agent and keeps it in the conversation", async () => {
+    const cookie = await login();
+    const res = await app.request("/api/chat", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ text: "/help calendar" }) });
+    const { reply } = (await res.json()) as { reply: string };
+    expect(reply).toMatch(/^Calendar\n/);
+    const msgs = (await (await app.request("/api/messages", { headers: { cookie } })).json()) as Array<{ role: string; content: string }>;
+    expect(msgs.slice(-2).map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(msgs.at(-1)!.content).toBe(reply);
+  });
+});
+

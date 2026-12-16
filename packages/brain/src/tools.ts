@@ -494,7 +494,11 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
         kind: z.enum(MEMORY_KINDS),
         source_quote: z.string().describe("A short verbatim quote from the user's own recent message this is based on"),
         replaces_id: z.string().optional().describe("Id of the current memory this corrects"),
-        until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("For temporary facts and plans: last local date it's true (YYYY-MM-DD)"),
+        until: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/)
+          .optional()
+          .describe("For temporary facts and plans: when it stops being true, local YYYY-MM-DD (end of that day) or YYYY-MM-DDTHH:mm for an exact time"),
       }),
       run: (i) =>
         guard(async () => {
@@ -513,7 +517,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
               quote: i.source_quote,
               sourceMessageIds: sourceIds,
               replaces: i.replaces_id,
-              expiresAt: i.until ? localToDate(i.until, "23:59", await tz()) : null,
+              expiresAt: i.until ? localToDate(i.until.slice(0, 10), i.until.slice(11, 16) || "23:59", await tz()) : null,
             },
             now(),
           );
