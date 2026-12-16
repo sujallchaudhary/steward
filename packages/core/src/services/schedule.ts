@@ -5,11 +5,11 @@
  * The LLM chooses priorities; everything here is deterministic.
  */
 import { TZDate } from "@date-fns/tz";
-import { and, eq, gte, inArray, isNotNull, like, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, like, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
-import { type Energy, type StoredSchedule, activityBlocks, dayPlans, modes, tasks } from "../db/schema.ts";
+import { type Energy, type StoredSchedule, activityBlocks, dayPlans, modes, schedulePins, tasks } from "../db/schema.ts";
 import { CATEGORIES } from "../planning/categories.ts";
-import { type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
+import { type PinnedItem, type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
 import { SLOT_MINUTES, blockedSpans, hhmmToMinute, minuteToHHmm, snapUp } from "../planning/slots.ts";
 import { toSpans } from "./calendar.ts";
 import { type DayPlan, savePlan } from "./plans.ts";
@@ -130,9 +130,13 @@ const minuteOf = (d: Date, ctx: DayContext) => {
   return local.getHours() * 60 + local.getMinutes();
 };
 
-/** Build today's timetable from the plan, what's due today and the learning queue. */
+/** Build today's timetable from the plan, what's due today, the learning queue and the user's pins. */
 export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSchedule> {
-  const [pace, energy] = await Promise.all([learnedPace(db, ctx.now), energyProfile(db, ctx.profile, ctx.now)]);
+  const [pace, energy, pinRows] = await Promise.all([
+    learnedPace(db, ctx.now),
+    energyProfile(db, ctx.profile, ctx.now),
+    db.select().from(schedulePins).where(and(eq(schedulePins.date, ctx.day), isNull(schedulePins.removedAt))),
+  ]);
   const done = new Set(ctx.completedToday.map((c) => c.title.toLowerCase()));
   const byId = new Map(ctx.ranked.map((t) => [t.id, t]));
   const items: ScheduleItem[] = [];
@@ -165,6 +169,22 @@ export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSche
   const busy = blockedSpans([], toSpans(ctx.events, ctx.day, ctx.tz));
   if (ctx.mode && (ctx.mode.kind === "focus" || ctx.mode.kind === "break") && ctx.mode.until) busy.push([ctx.minuteNow, minuteOf(ctx.mode.until, ctx)]);
 
+  const pins: PinnedItem[] = pinRows.map((p) => {
+    const t = p.taskId ? (byId.get(p.taskId) ?? ctx.dueNow.find((d) => d.id === p.taskId)) : undefined;
+    return {
+      id: p.id,
+      title: p.title,
+      start: p.startMin,
+      minutes: p.minutes,
+      keepFree: p.keepFree,
+      // A pinned lunch replaces the automatic one.
+      lunch: !p.keepFree && !p.taskId && !p.learningItemId && /\blunch\b/i.test(p.title),
+      ...(p.taskId && { taskId: p.taskId }),
+      ...(p.learningItemId && { learningItemId: p.learningItemId }),
+      ...(t?.energy && { energy: t.energy }),
+    };
+  });
+
   const wake = hhmmToMinute(ctx.profile.settings.wakeTime);
   const sleep = hhmmToMinute(ctx.profile.settings.sleepTime);
   const from = snapUp(ctx.minuteNow + 5);
@@ -176,6 +196,7 @@ export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSche
     items,
     energyAt: energy.at,
     lunch: { earliest: 12 * 60 + 30, latest: 14 * 60 + 30, minutes: 45 },
+    pins,
   });
   return { ...r, pace, energy: { source: energy.source, bestHours: energy.bestHours }, builtAt: ctx.now.toISOString(), from };
 }
@@ -211,6 +232,7 @@ export async function reshuffleIfSlipped(db: DB, ctx: DayContext): Promise<{ sli
   const slipped = s.blocks.find(
     (b) =>
       (b.kind === "priority" || b.kind === "due") &&
+      !b.pinned && // the user fixed it there; a reshuffle can't move it, so it never counts as slipped
       b.end <= ctx.minuteNow - 15 &&
       !done.has(b.title.toLowerCase()) &&
       !(b.taskId && ctx.mode?.kind === "focus" && ctx.mode.taskId === b.taskId) &&

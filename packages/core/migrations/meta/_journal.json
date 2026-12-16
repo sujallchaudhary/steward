@@ -92,6 +92,13 @@
       "when": 1797443546092,
       "tag": "0012_schedule",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797444434123,
+      "tag": "0013_pins",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Play, Shuffle, Sunrise, Sunset, Target, Zap } from "lucide-react";
+import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Pin, PinOff, Play, Shuffle, Sunrise, Sunset, Target, Zap } from "lucide-react";
 import { Chat } from "../components/Chat.tsx";
 import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
 import { PendingApprovals } from "../components/Approvals.tsx";
@@ -19,11 +19,17 @@ const KIND_STYLE: Record<string, string> = {
   learning: "border-l-violet-400 bg-violet-50/70 dark:bg-violet-950/30",
   task: "border-l-stone-300 bg-stone-50 dark:bg-stone-900",
   lunch: "border-l-stone-200 bg-transparent dark:border-l-stone-700",
+  free: "border-l-stone-400 border border-dashed border-stone-300 bg-transparent dark:border-stone-700",
 };
-const KIND_LABEL: Record<string, string> = { priority: "Priority", due: "Due today", learning: "Learning", task: "Task", lunch: "Break" };
+const KIND_LABEL: Record<string, string> = { priority: "Priority", due: "Due today", learning: "Learning", task: "Task", lunch: "Break", free: "Kept free" };
 const ENERGY_DOT: Record<string, string> = { high: "bg-accent", medium: "bg-stone-400", low: "bg-stone-300 dark:bg-stone-600" };
 
 function Agenda({ o }: { o: Overview }) {
+  const qc = useQueryClient();
+  const unpin = useMutation({
+    mutationFn: (pinId: string) => api.post(`/api/schedule/pins/${encodeURIComponent(pinId)}/unpin`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["overview"] }),
+  });
   const tz = o.profile.timezone;
   const schedule = o.day.plan?.schedule ?? null;
   const done = new Set(o.day.completedToday.map((c) => c.title.toLowerCase()));
@@ -60,15 +66,28 @@ function Agenda({ o }: { o: Overview }) {
                 <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500 dark:text-stone-400">
                   {hhmm(b.start)}–{hhmm(b.end)}
                 </span>
-                <span className={cn("min-w-0 flex-1 text-sm", b.kind === "lunch" && "text-stone-500", finished && "line-through")}>
+                <span className={cn("min-w-0 flex-1 text-sm", (b.kind === "lunch" || b.kind === "free") && "text-stone-500", finished && "line-through")}>
+                  {b.pinned && <Pin className="mr-1.5 inline size-3.5 -translate-y-px text-stone-500" aria-label="Pinned" />}
                   {b.title}
                   {b.part && <span className="ml-1.5 text-xs text-stone-500">part {b.part}</span>}
                 </span>
                 {b.kind !== "lunch" && (
-                  <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-stone-500" title={`${b.energy} energy work`}>
-                    <span className={cn("size-1.5 rounded-full", ENERGY_DOT[b.energy])} />
+                  <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-stone-500" title={b.kind === "free" ? "Protected free time" : `${b.energy} energy work`}>
+                    {b.kind !== "free" && <span className={cn("size-1.5 rounded-full", ENERGY_DOT[b.energy])} />}
                     {KIND_LABEL[b.kind]}
                   </span>
+                )}
+                {b.pinned && b.pinId && (
+                  <button
+                    type="button"
+                    onClick={() => unpin.mutate(b.pinId!)}
+                    disabled={unpin.isPending}
+                    title="Unpin: let this move when the day is reshuffled"
+                    aria-label={`Unpin ${b.title}`}
+                    className="shrink-0 rounded-md p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 disabled:opacity-50 dark:hover:bg-stone-800 dark:hover:text-stone-200"
+                  >
+                    <PinOff className="size-3.5" />
+                  </button>
                 )}
               </div>
             ),
@@ -110,6 +129,12 @@ function Agenda({ o }: { o: Overview }) {
           ))}
           {nowIndex === -1 && nowLine}
         </div>
+      )}
+      {unpin.error && <ErrorNote error={unpin.error} />}
+      {schedule?.warnings && schedule.warnings.length > 0 && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          {schedule.warnings.join(" · ")}
+        </p>
       )}
       {schedule && schedule.unscheduled.length > 0 && (
         <p className="mt-3 rounded-lg bg-stone-50 px-3 py-2 text-[12.5px] text-stone-600 dark:bg-stone-900 dark:text-stone-400">

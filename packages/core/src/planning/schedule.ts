@@ -5,16 +5,17 @@
  *  - deadlines today are respected; priorities go first and early
  *  - buffers between blocks, long work split into ≤90-minute stretches, a lunch break
  *  - whatever doesn't fit is reported, never silently dropped
+ *  - blocks the user pinned to a time are fixed; everything else flows around them
  */
 import type { Energy } from "../db/schema.ts";
 import { type DayRange, type Span, SLOT_MINUTES, minuteToHHmm, snapUp } from "./slots.ts";
-export type ScheduleKind = "priority" | "due" | "task" | "learning" | "lunch";
+export type ScheduleKind = "priority" | "due" | "task" | "learning" | "lunch" | "free";
 
 export interface ScheduleItem {
   key: string;
   title: string;
   minutes: number;
-  kind: Exclude<ScheduleKind, "lunch">;
+  kind: Exclude<ScheduleKind, "lunch" | "free">;
   /** How demanding the work is. */
   energy: Energy;
   /** Lower goes first. */
@@ -35,6 +36,24 @@ export interface ScheduleBlock {
   learningItemId?: string;
   /** "part 1/2" for split work. */
   part?: string;
+  /** Pinned by the user: fixed in place. */
+  pinned?: boolean;
+  pinId?: string;
+}
+
+/** A block the user pinned to a time ("gym at 6", "keep 4–5pm free"). Never moved. */
+export interface PinnedItem {
+  id: string;
+  title: string;
+  start: number;
+  minutes: number;
+  /** A protected empty block. */
+  keepFree?: boolean;
+  /** The user's lunch: replaces the automatic lunch break. */
+  lunch?: boolean;
+  taskId?: string;
+  learningItemId?: string;
+  energy?: Energy;
 }
 
 export interface ScheduleInput {
@@ -50,6 +69,8 @@ export interface ScheduleInput {
   /** Longest single block; longer work is split. */
   maxBlockMin?: number;
   lunch?: { earliest: number; latest: number; minutes: number } | null;
+  /** Fixed blocks; an item with the same task/learning item is placed here instead of being scheduled again. */
+  pins?: PinnedItem[];
 }
 
 export interface ScheduleResult {
@@ -58,6 +79,8 @@ export interface ScheduleResult {
   /** Free minutes available after calendar events and lunch. */
   freeMinutes: number;
   plannedMinutes: number;
+  /** E.g. a pin that overlaps a calendar event (allowed, but the user should know). */
+  warnings: string[];
 }
 
 const FIT: Record<Energy, Record<Energy, number>> = {
@@ -89,9 +112,35 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   // Calendar events keep a small margin; placed work keeps the buffer around it.
   const taken: Span[] = input.busy.map(([a, b]) => [a - 5, b + 5] as Span);
   const blocks: ScheduleBlock[] = [];
+  const warnings: string[] = [];
+  const span = (a: number, b: number) => `${minuteToHHmm(a)}–${minuteToHHmm(b)}`;
 
-  // Lunch first, as a person would protect it: the earliest free stretch in the lunch window.
-  if (input.lunch && end > input.lunch.earliest && from < input.lunch.latest) {
+  // Pins first: the user fixed these. A pinned task keeps its plan kind (priority, due…) and isn't scheduled twice.
+  const pins = [...(input.pins ?? [])].sort((a, b) => a.start - b.start);
+  const pinnedItem = (i: ScheduleItem) => pins.find((p) => !p.keepFree && ((p.taskId && p.taskId === i.taskId) || (p.learningItemId && p.learningItemId === i.learningItemId)));
+  for (const [n, p] of pins.entries()) {
+    const pEnd = p.start + p.minutes;
+    const match = input.items.find((i) => pinnedItem(i) === p);
+    blocks.push({
+      start: p.start,
+      end: pEnd,
+      title: p.title,
+      kind: p.keepFree ? "free" : p.lunch ? "lunch" : (match?.kind ?? "task"),
+      energy: p.keepFree || p.lunch ? "low" : (match?.energy ?? p.energy ?? "medium"),
+      ...(p.taskId && !p.keepFree && { taskId: p.taskId }),
+      ...(p.learningItemId && !p.keepFree && { learningItemId: p.learningItemId }),
+      pinned: true,
+      pinId: p.id,
+    });
+    taken.push([p.start - buffer, pEnd + buffer]);
+    const event = input.busy.find(([a, b]) => p.start < b && pEnd > a);
+    if (event) warnings.push(`"${p.title}" (${span(p.start, pEnd)}) overlaps a calendar event (${span(event[0], event[1])})`);
+    const other = pins.slice(0, n).find((q) => p.start < q.start + q.minutes && pEnd > q.start);
+    if (other) warnings.push(`"${p.title}" (${span(p.start, pEnd)}) overlaps the pinned "${other.title}"`);
+  }
+
+  // Lunch next, as a person would protect it: the earliest free stretch in the lunch window.
+  if (input.lunch && !pins.some((p) => p.lunch) && end > input.lunch.earliest && from < input.lunch.latest) {
     for (let s = Math.max(from, input.lunch.earliest); s + input.lunch.minutes <= input.lunch.latest; s += SLOT_MINUTES) {
       if (free(taken, s, input.lunch.minutes)) {
         blocks.push({ start: s, end: s + input.lunch.minutes, title: "Lunch", kind: "lunch", energy: "low" });
@@ -108,7 +157,7 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   // Tight deadlines (within 3 hours) first, so a priority can't take the only slot before them;
   // everything else by rank. "Due by tonight" isn't urgent and shouldn't grab prime time.
   const tight = (i: ScheduleItem) => i.dueMinute !== undefined && i.dueMinute - from <= TIGHT_DEADLINE_MIN;
-  const queue = [...input.items].sort((a, b) => Number(tight(b)) - Number(tight(a)) || (tight(a) ? a.dueMinute! - b.dueMinute! : 0) || a.rank - b.rank);
+  const queue = input.items.filter((i) => !pinnedItem(i)).sort((a, b) => Number(tight(b)) - Number(tight(a)) || (tight(a) ? a.dueMinute! - b.dueMinute! : 0) || a.rank - b.rank);
   for (const item of queue) {
     const parts = chunks(item, maxBlock);
     const placed: ScheduleBlock[] = [];
@@ -165,14 +214,14 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   }
 
   blocks.sort((a, b) => a.start - b.start);
-  return { blocks, unscheduled, freeMinutes, plannedMinutes: blocks.filter((b) => b.kind !== "lunch").reduce((n, b) => n + (b.end - b.start), 0) };
+  return { blocks, unscheduled, freeMinutes, plannedMinutes: blocks.filter((b) => b.kind !== "lunch" && b.kind !== "free").reduce((n, b) => n + (b.end - b.start), 0), warnings };
 }
 
 /** A compact timetable for chat: "09:30–11:00 Write the proposal". */
 export function renderSchedule(r: Pick<ScheduleResult, "blocks" | "unscheduled">, from = 0): string {
   const lines = r.blocks
     .filter((b) => b.end > from)
-    .map((b) => `${minuteToHHmm(b.start)}–${minuteToHHmm(b.end)} ${b.kind === "lunch" ? "Lunch" : b.title}${b.part ? ` (part ${b.part})` : ""}`);
+    .map((b) => `${minuteToHHmm(b.start)}–${minuteToHHmm(b.end)} ${b.kind === "lunch" ? (b.pinned ? b.title : "Lunch") : b.kind === "free" ? `Keep free${b.title && b.title !== "Keep free" ? `: ${b.title}` : ""}` : b.title}${b.part ? ` (part ${b.part})` : ""}${b.pinned ? " (pinned)" : ""}`);
   if (r.unscheduled.length) lines.push(`Doesn't fit today: ${r.unscheduled.map((u) => u.title).join("; ")}`);
   return lines.join("\n");
 }

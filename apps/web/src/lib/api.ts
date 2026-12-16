@@ -407,15 +407,21 @@ export interface ScheduleBlock {
   start: number;
   end: number;
   title: string;
-  kind: "priority" | "due" | "task" | "learning" | "lunch";
+  /** "free" = a pinned "keep this time free" block. */
+  kind: "priority" | "due" | "task" | "learning" | "lunch" | "free";
   energy: "low" | "medium" | "high";
   taskId?: string;
   learningItemId?: string;
   part?: string;
+  /** Pinned to this time by the user; unpin with POST /api/schedule/pins/:pinId/unpin. */
+  pinned?: boolean;
+  pinId?: string;
 }
 export interface Schedule {
   blocks: ScheduleBlock[];
   unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  /** E.g. a pin that overlaps a calendar event. */
+  warnings?: string[];
   freeMinutes: number;
   plannedMinutes: number;
   pace: { multiplier: number; samples: number };

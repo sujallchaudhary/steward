@@ -88,6 +88,7 @@ import {
   restoreMemory,
   retireMemory,
   reschedule,
+  unpinBlock,
 } from "@steward/core";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -528,6 +529,16 @@ export function createHttpApp(deps: HttpDeps) {
     if (!ctx.plan) throw new HttpError(409, "There's no plan for today yet. Run the morning brief, or tell Steward what matters today.");
     const { schedule } = await reschedule(deps.db, ctx, "reshuffled from the dashboard");
     return c.json(schedule);
+  });
+  /** Unpin a block from today's timetable (the pin icon on Today); rebuilds the rest of the day. */
+  api.post("/schedule/pins/:id/unpin", async (c) => {
+    const ctx = await buildDayContext(deps.db, now());
+    try {
+      const { schedule } = await unpinBlock(deps.db, ctx, { pinId: c.req.param("id") });
+      return c.json(schedule);
+    } catch (err) {
+      throw new HttpError(404, (err as Error).message);
+    }
   });
   api.post("/time-blocks/propose", async (c) => {
     const ctx = await buildDayContext(deps.db, now());
