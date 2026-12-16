@@ -154,6 +154,8 @@ export function learnWorkEnd(slots: ActivitySlot[]): LearnedWorkEnd | null {
 type RhythmSettings = Pick<ProfileSettings, "wakeTime" | "sleepTime" | "lunchStart" | "lunchMinutes" | "workEndTime">;
 
 /** Settings beat the calendar, the calendar beats activity, activity beats the defaults. Each field on its own. */
+const MIN_LEARNED_WORKDAY_MIN = 6 * 60;
+
 export function resolveRhythm(
   settings: RhythmSettings,
   learned: { activityLunch: LearnedLunch | null; calendarLunch: LearnedLunch | null; workEnd: LearnedWorkEnd | null },
@@ -175,17 +177,21 @@ export function resolveRhythm(
   const fallbackEnd = Math.max(wake + 60, bed - 60);
   const endOverride = settings.workEndTime ? hhmmToMinute(settings.workEndTime) : null;
   const clampEnd = (m: number) => Math.min(24 * 60, Math.max(wake + 60, m));
+  // A learned end of day earlier than 6 hours after waking almost always means partial tracking
+  // (e.g. only the morning laptop is tracked), not a 4-hour workday: ignore it rather than
+  // cutting the timetable short. An explicit setting is always respected.
+  const learnedEnd = learned.workEnd && learned.workEnd.minute >= wake + MIN_LEARNED_WORKDAY_MIN ? learned.workEnd : null;
   const workEnd: Rhythm["workEnd"] =
     endOverride !== null
       ? { minute: clampEnd(endOverride || 24 * 60), source: "override" }
-      : learned.workEnd
-        ? { minute: clampEnd(Math.min(bed, learned.workEnd.minute)), source: "activity" }
+      : learnedEnd
+        ? { minute: clampEnd(Math.min(bed, learnedEnd.minute)), source: "activity" }
         : { minute: fallbackEnd, source: "default" };
 
   return {
     lunch: { start, minutes, earliest: start, latest, source },
     workEnd,
-    learned: { lunch: lunchLearned, workEnd: learned.workEnd },
+    learned: { lunch: lunchLearned, workEnd: learnedEnd },
   };
 }
 

@@ -98,3 +98,16 @@ describe("resolving the rhythm", () => {
     expect(workEndFrom(set, settings, hm("17:30"))).toEqual({ minute: hm("18:00"), source: "override" });
   });
 });
+
+describe("implausible learned end of day", () => {
+  it("ignores a learned end of day less than 6 hours after waking (partial tracking)", async () => {
+    const { resolveRhythm } = await import("../src/planning/rhythm.ts");
+    const settings = { wakeTime: "07:00", sleepTime: "23:30" } as never;
+    const early = resolveRhythm(settings, { activityLunch: null, calendarLunch: null, workEnd: { minute: 11 * 60 + 15, days: 5 } as never });
+    expect(early.workEnd.source).toBe("default");
+    expect(early.learned.workEnd).toBeNull();
+    const real = resolveRhythm(settings, { activityLunch: null, calendarLunch: null, workEnd: { minute: 18 * 60 + 30, days: 5 } as never });
+    expect(real.workEnd).toMatchObject({ minute: 18 * 60 + 30, source: "activity" });
+  });
+});
+
