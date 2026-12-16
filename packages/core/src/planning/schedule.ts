@@ -73,18 +73,23 @@ const EARLY: Record<ScheduleItem["kind"], number> = { priority: 0.5, due: 0.15, 
 
 const free = (taken: Span[], start: number, minutes: number) => !taken.some(([a, b]) => start < b && start + minutes > a);
 
-/** Split long work into stretches of at most `max` minutes (no tiny leftover). */
+/** Split long work into near-equal stretches of at most `max` minutes on the grid that add up to the work (no tiny leftover). */
 function chunks(item: ScheduleItem, max: number): Array<ScheduleItem & { part?: string }> {
   if (item.minutes <= max) return [item];
   const n = Math.ceil(item.minutes / max);
-  const each = snapUp(Math.ceil(item.minutes / n));
-  return Array.from({ length: n }, (_, i) => ({ ...item, key: `${item.key}#${i + 1}`, minutes: each, part: `${i + 1}/${n}` }));
+  const slots = Math.ceil(item.minutes / SLOT_MINUTES);
+  return Array.from({ length: n }, (_, i) => ({
+    ...item,
+    key: `${item.key}#${i + 1}`,
+    minutes: (Math.floor(slots / n) + (i < slots % n ? 1 : 0)) * SLOT_MINUTES,
+    part: `${i + 1}/${n}`,
+  }));
 }
 
 export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   const buffer = input.bufferMin ?? 10;
   const maxBlock = input.maxBlockMin ?? 90;
-  const from = Math.max(snapUp(input.from), input.range.start);
+  const from = snapUp(Math.max(input.from, input.range.start));
   const end = input.range.end;
   // Calendar events keep a small margin; placed work keeps the buffer around it.
   const taken: Span[] = input.busy.map(([a, b]) => [a - 5, b + 5] as Span);
@@ -92,7 +97,8 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
 
   // Lunch first, as a person would protect it: the earliest free stretch in the lunch window.
   if (input.lunch && end > input.lunch.earliest && from < input.lunch.latest) {
-    for (let s = Math.max(from, input.lunch.earliest); s + input.lunch.minutes <= input.lunch.latest; s += SLOT_MINUTES) {
+    const latest = Math.min(input.lunch.latest, end);
+    for (let s = snapUp(Math.max(from, input.lunch.earliest)); s + input.lunch.minutes <= latest; s += SLOT_MINUTES) {
       if (free(taken, s, input.lunch.minutes)) {
         blocks.push({ start: s, end: s + input.lunch.minutes, title: "Lunch", kind: "lunch", energy: "low" });
         taken.push([s, s + input.lunch.minutes]);
@@ -102,7 +108,7 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   }
 
   let freeMinutes = 0;
-  for (let s = from; s < end; s += SLOT_MINUTES) if (free(taken, s, SLOT_MINUTES)) freeMinutes += SLOT_MINUTES;
+  for (let s = from; s < end; s += SLOT_MINUTES) if (free(taken, s, SLOT_MINUTES)) freeMinutes += Math.min(SLOT_MINUTES, end - s);
 
   const unscheduled: ScheduleResult["unscheduled"] = [];
   // Tight deadlines (within 3 hours) first, so a priority can't take the only slot before them;
@@ -111,17 +117,23 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   const queue = [...input.items].sort((a, b) => Number(tight(b)) - Number(tight(a)) || (tight(a) ? a.dueMinute! - b.dueMinute! : 0) || a.rank - b.rank);
   for (const item of queue) {
     const parts = chunks(item, maxBlock);
-    const placed: ScheduleBlock[] = [];
+    let placed: ScheduleBlock[] = [];
     let fits = true;
-    for (const part of parts) {
+    // Undo placement of split work that didn't fully fit: half a task in the plan helps nobody.
+    const undo = () => taken.splice(taken.length - placed.length, placed.length);
+    let earliestFirst = false;
+    for (let p = 0; p < parts.length; p++) {
+      const part = parts[p]!;
       let best: { start: number; score: number } | null = null;
-      const lastStart = end - part.minutes;
+      // Leave room after this part for the parts still to come.
+      const rest = parts.slice(p + 1).reduce((n, q) => n + q.minutes + buffer, 0);
+      const lastStart = end - part.minutes - rest;
       const earliest = placed.length ? placed.at(-1)!.end + buffer : from;
       for (let s = snapUp(earliest); s <= lastStart; s += SLOT_MINUTES) {
         if (!free(taken, s, part.minutes)) continue;
         const padded = free(taken, s - buffer, part.minutes + 2 * buffer);
         const finish = s + part.minutes;
-        if (part.dueMinute !== undefined && finish > part.dueMinute) continue;
+        if (part.dueMinute !== undefined && finish + rest > part.dueMinute) continue;
         const mid = s + Math.floor(part.minutes / 2);
         const hoursLater = (s - from) / 60;
         const score =
@@ -129,6 +141,16 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
           hoursLater * EARLY[part.kind] -
           (padded ? 0 : 1.5); // back-to-back with no breathing room is a last resort
         if (!best || score > best.score) best = { start: s, score };
+        if (earliestFirst) break;
+      }
+      if (!best && placed.length && !earliestFirst) {
+        // An early part took the room a later part needed. Retry earliest-first: for ordered parts
+        // that finds room whenever there is any.
+        undo();
+        placed = [];
+        earliestFirst = true;
+        p = -1;
+        continue;
       }
       if (!best) {
         fits = false;
@@ -150,11 +172,7 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
     if (fits) {
       blocks.push(...placed);
     } else {
-      // Undo partial placement of split work: half a task in the plan helps nobody.
-      for (const b of placed) {
-        const i = taken.findIndex(([a, z]) => a === b.start - buffer && z === b.end + buffer);
-        if (i >= 0) taken.splice(i, 1);
-      }
+      undo();
       unscheduled.push({
         key: item.key,
         title: item.title,
