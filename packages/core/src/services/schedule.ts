@@ -11,6 +11,7 @@ import { type Energy, type StoredSchedule, activityBlocks, dayPlans, modes, task
 import { CATEGORIES } from "../planning/categories.ts";
 import { type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
 import { SLOT_MINUTES, blockedSpans, hhmmToMinute, minuteToHHmm, snapUp } from "../planning/slots.ts";
+import { localDate } from "../time.ts";
 import { toSpans } from "./calendar.ts";
 import { type DayPlan, savePlan } from "./plans.ts";
 import type { Profile } from "./profile.ts";
@@ -137,7 +138,8 @@ export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSche
   const byId = new Map(ctx.ranked.map((t) => [t.id, t]));
   const items: ScheduleItem[] = [];
   const seen = new Set<string>();
-  const dueBy = (t: Task | undefined) => (t?.dueAt && t.dueAt.getTime() - ctx.now.getTime() < DAY && t.dueAt > ctx.now ? minuteOf(t.dueAt, ctx) : undefined);
+  // A deadline later today; one tomorrow morning isn't "due by 08:00" today.
+  const dueBy = (t: Task | undefined) => (t?.dueAt && t.dueAt > ctx.now && localDate(t.dueAt, ctx.tz) === ctx.day ? minuteOf(t.dueAt, ctx) : undefined);
 
   (ctx.plan?.priorities ?? []).forEach((p, i) => {
     if (done.has(p.title.toLowerCase())) return;
