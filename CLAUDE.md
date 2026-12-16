@@ -1,6 +1,6 @@
 # Steward: notes for Claude Code
 
-Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md` for product intent and `docs/REUSE.md` before writing anything that might already exist in open source.
+Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/design/original-plan.md` for product intent and `docs/REUSE.md` before writing anything that might already exist in open source.
 
 ## Commands
 - `npm test` runs vitest with PGlite (in-process Postgres); no Docker needed. Run it before claiming anything works.

@@ -2,6 +2,7 @@
   "name": "@steward/mac-agent",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Runs on your Mac: summarises ActivityWatch + Screen Time locally and sends only 15-minute app/domain totals to Steward.",
   "bin": { "steward-agent": "./src/index.ts" },

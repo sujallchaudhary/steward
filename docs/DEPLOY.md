@@ -1,7 +1,7 @@
 # Running Steward
 
 Steward runs the same way everywhere: Docker starts Postgres and the server, and you set up
-everything else (Claude, Telegram, WhatsApp, Google…) in the dashboard. Start on your own
+everything else (AI provider, Telegram, WhatsApp, Google…) in the dashboard. Start on your own
 computer; move to a server later if you want it always on. Your data moves with one backup file.
 
 | | Your computer | Any cloud server |
@@ -11,7 +11,7 @@ computer; move to a server later if you want it always on. Your data moves with 
 | Needs | Docker | a Linux VM (2 GB RAM or more), Docker, a domain pointing at it |
 | Always on | only while the computer is awake | yes |
 
-Both need internet for Claude, Telegram and WhatsApp. Neither needs GitHub, CI or a cloud account.
+Both need internet for your AI provider, Telegram and WhatsApp (unless you run a local model). Neither needs GitHub, CI or a cloud account.
 
 ## 1. On your computer
 
@@ -25,9 +25,11 @@ git clone <this repo> steward && cd steward
 The script creates `.env` with fresh secrets (first run only), builds and starts everything, waits until
 it's healthy and prints a one-time sign-in link. Then, in the dashboard:
 
-1. **Connectors → Claude:** a Claude API key, or Amazon Bedrock (region plus a Bedrock API key or access keys). Press *Test connection*.
+1. **Connectors → AI model:** a Claude API key, Amazon Bedrock, or another provider. Press *Test connection*.
 2. **Connectors → Telegram** and/or **WhatsApp:** connect the chat app(s) you want to use.
-3. Optional: Google Calendar, semantic memory, Nace, and the spending caps under Settings.
+3. Optional: voice notes, Google Calendar, semantic memory, Nace, and the spending caps under Settings.
+
+Step-by-step instructions for each: [getting-started.md](getting-started.md). Every setting: [configuration.md](configuration.md).
 
 **Everyday commands**
 ```bash
@@ -71,7 +73,7 @@ home server. Size: 2 GB RAM or more. ARM or x86.
    change the OAuth redirect URI to `https://steward.your-domain.com/connectors/google/callback`.
 
 On AWS with Amazon Bedrock, you can attach an IAM role to the instance (Bedrock invoke permissions)
-and leave the AWS keys empty in Connectors → Claude.
+and leave the AWS keys empty in Connectors → AI model.
 
 **Update:** `git pull && ./scripts/setup.sh` (it remembers cloud mode and your domain).
 

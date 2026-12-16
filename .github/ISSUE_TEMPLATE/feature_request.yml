@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an idea or an improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Steward is single-user, calm by design, and keeps rules in code with the model on top. Some things are left out on purpose (multi-user, streaks and gamification, a "teach me" mode, unbounded queues, nudges decided by the model). Proposals that fit these principles have the best chance.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: How should Steward behave? Example conversations or screens help.
+    validations:
+      required: true
+  - type: textarea
+    id: guardrails
+    attributes:
+      label: Privacy, cost and interruptions
+      description: Does it send data somewhere new, add model calls or background work, or message the user unprompted? How should the existing guardrails apply?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I'd like to implement this myself.

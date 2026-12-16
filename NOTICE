@@ -1,0 +1,12 @@
+Steward
+Copyright 2026 The Steward Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed at n8n GmbH (https://n8n.io/).
+Portions adapted from nod (https://github.com/n8n-io/nod), Copyright 2026 n8n GmbH,
+licensed under the Apache License, Version 2.0: the untrusted-content wrapper, secret
+redaction patterns and card-number check (packages/core/src/services/guardrails.ts), and
+the quiet-hours helpers (packages/core/src/planning/quiet.ts).
+
+Other third-party code and its licenses are listed in THIRD_PARTY_NOTICES.md.
