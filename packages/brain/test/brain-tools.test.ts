@@ -125,3 +125,20 @@ describe("quiz in conversation", () => {
   });
 });
 
+
+describe("habit tools", () => {
+  it("adds, lists, pauses and archives habits, and classifies them for MCP", async () => {
+    const { READ_ONLY_TOOLS, NOT_FOR_MCP } = await import("../src/tools.ts");
+    const added = await run("add_habit", { title: "Meditate", days: "weekdays", ideal_time: "07:00", min_minutes: 10, max_minutes: 20 });
+    expect(added).toMatch(/^Added habit: [0-9a-f]{8} · Meditate · weekdays · ideal 07:00 · any time while awake · 10–20 min · medium energy\. It shows up in the timetable from the next plan\.$/);
+    const id = added.match(/([0-9a-f]{8}) · Meditate/)![1]!;
+    await expect(run("add_habit", { title: "x", ideal_time: "07:00", window_start: "08:00", window_end: "09:00" })).rejects.toThrow(/outside the window/);
+    expect(await run("update_habit", { id, active: false })).toContain("· paused");
+    expect(await run("list_habits", {})).toContain("Meditate");
+    expect(await run("archive_habit", { id })).toMatch(/^Archived habit "Meditate"/);
+    expect(await run("list_habits", {})).toBe("No habits yet.");
+    expect(await run("list_habits", { include_archived: true })).toContain("· archived");
+    expect(READ_ONLY_TOOLS.has("list_habits")).toBe(true);
+    for (const n of ["add_habit", "update_habit", "archive_habit"]) expect(READ_ONLY_TOOLS.has(n) || NOT_FOR_MCP.has(n)).toBe(false);
+  });
+});

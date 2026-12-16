@@ -113,6 +113,7 @@ import {
   tracesForMessages,
 } from "@steward/core";
 import { ReminderError, cancelReminder, reminderOverview } from "@steward/core";
+import { HabitError, WEEKDAY_CODES, addHabit, archiveHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -403,7 +404,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
-    if (err instanceof MemoryError || err instanceof AmbiguousIdError) return c.json({ error: err.message }, 400);
+    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
@@ -613,6 +614,36 @@ export function createHttpApp(deps: HttpDeps) {
   });
   api.patch("/goals/:id", async (c) => c.json(await updateGoal(deps.db, c.req.param("id"), await body(c, goalBody))));
 
+  // Habits (Goals page): soft recurring blocks; a change rebuilds today's timetable if there is one.
+  const habitBody = z.object({
+    title: z.string().min(1).max(200).optional(),
+    days: z.string().optional(),
+    idealTime: z.string().nullable().optional(),
+    windowStart: z.string().nullable().optional(),
+    windowEnd: z.string().nullable().optional(),
+    minMin: z.number().int().optional(),
+    maxMin: z.number().int().optional(),
+    energy: z.enum(ENERGY_LEVELS).optional(),
+    active: z.boolean().optional(),
+  });
+  api.get("/habits", async (c) => c.json(await listHabits(deps.db, { includeArchived: Boolean(c.req.query("all")) })));
+  api.post("/habits", async (c) => {
+    const b = await body(c, habitBody.extend({ title: z.string().min(1).max(200) }));
+    const h = await addHabit(deps.db, b, now());
+    await refreshTodayAfterHabitChange(deps.db, now(), `habit added: "${h.title}"`);
+    return c.json(h, 201);
+  });
+  api.patch("/habits/:id", async (c) => {
+    const h = await updateHabit(deps.db, c.req.param("id"), await body(c, habitBody), now());
+    await refreshTodayAfterHabitChange(deps.db, now(), `habit changed: "${h.title}"`);
+    return c.json(h);
+  });
+  api.post("/habits/:id/archive", async (c) => {
+    const h = await archiveHabit(deps.db, c.req.param("id"), now());
+    await refreshTodayAfterHabitChange(deps.db, now(), `habit archived: "${h.title}"`);
+    return c.json(h);
+  });
+
   const noteBody = z.object({
     kind: z.enum(NOTE_KINDS).optional(),
     title: z.string().min(1).optional(),
@@ -699,6 +730,17 @@ export function createHttpApp(deps: HttpDeps) {
             // Spaced recall: reviews per day and the recall probability FSRS aims for.
             recallDailyCap: z.number().int().min(1).max(100),
             recallRetention: z.number().min(RETENTION_RANGE.min).max(RETENTION_RANGE.max),
+            // Per-weekday working hours (null = a day off from work; a missing day = learned) and the post-meeting buffer.
+            workHours: z
+              .partialRecord(
+                z.enum(WEEKDAY_CODES),
+                z
+                  .object({ start: hhmm, end: hhmm })
+                  .refine((h) => h.end > h.start, "working hours must end after they start")
+                  .nullable(),
+              )
+              .nullable(),
+            postMeetingBufferMin: z.number().int().min(0).max(60),
           })
           .partial()
           .optional(),

@@ -117,6 +117,39 @@ describe("auth", () => {
   });
 });
 
+describe("habits and working hours", () => {
+  it("adds, edits, pauses and archives habits; validates them", async () => {
+    const cookie = await login();
+    const req = (path: string, method: string, body?: unknown) =>
+      app.request(path, { method, headers: { cookie, "content-type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }) });
+    type H = { id: string; title: string; days: string; minMin: number; maxMin: number; active: boolean; archivedAt: string | null };
+    const created = await req("/api/habits", "POST", { title: "Run", days: "weekly:FR,MO", idealTime: "07:00", minMin: 20, maxMin: 40, energy: "high" });
+    expect(created.status).toBe(201);
+    const run = (await created.json()) as H;
+    expect(run).toMatchObject({ title: "Run", days: "weekly:MO,FR", minMin: 20, maxMin: 40, active: true });
+    expect((await req("/api/habits", "POST", { title: "Bad", minMin: 50, maxMin: 20 })).status).toBe(400);
+    expect((await req("/api/habits", "POST", { title: "Bad", days: "monthly:3" })).status).toBe(400);
+    const paused = (await (await req(`/api/habits/${run.id}`, "PATCH", { active: false })).json()) as H;
+    expect(paused.active).toBe(false);
+    const archived = (await (await req(`/api/habits/${run.id.slice(0, 8)}/archive`, "POST")).json()) as H;
+    expect(archived.archivedAt).not.toBeNull();
+    expect(((await (await req("/api/habits", "GET")).json()) as H[]).map((h) => h.title)).toEqual([]);
+    expect(((await (await req("/api/habits?all=1", "GET")).json()) as H[]).map((h) => h.title)).toEqual(["Run"]);
+  });
+
+  it("saves per-weekday working hours and the post-meeting buffer", async () => {
+    const cookie = await login();
+    const patch = (settings: unknown) =>
+      app.request("/api/settings", { method: "PATCH", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ settings }) });
+    expect((await patch({ workHours: { FR: { start: "15:00", end: "09:00" } } })).status).toBe(400);
+    expect((await patch({ workHours: { XX: null } })).status).toBe(400);
+    expect((await patch({ postMeetingBufferMin: 90 })).status).toBe(400);
+    const ok = (await (await patch({ workHours: { FR: { start: "09:00", end: "15:00" }, SA: null }, postMeetingBufferMin: 15 })).json()) as { settings: Record<string, unknown> };
+    expect(ok.settings).toMatchObject({ workHours: { FR: { start: "09:00", end: "15:00" }, SA: null }, postMeetingBufferMin: 15 });
+    await patch({ workHours: null, postMeetingBufferMin: 10 });
+  });
+});
+
 describe("schedule pins", () => {
   it("shows pinned blocks in the overview and unpins them", async () => {
     const cookie = await login();

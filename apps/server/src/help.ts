@@ -10,6 +10,7 @@ const TOPICS: Record<string, { title: string; lines: string[] }> = {
     lines: [
       '"Plan my day" or /plan: three priorities and a timetable that fits your calendar, your pace and your best hours',
       '"Put the gym at 6pm" · "keep 2–3pm free" · "move the proposal to 4": pin something to a time',
+      '"I want to run 30–45 min around 7am on weekdays": a habit, fitted in when there\'s room (no streaks)',
       '"Reshuffle my afternoon" · "I lost the morning, replan": rebuild the rest of the day',
       '"I\'m free for 45 minutes, low energy" (/free 45 low): three options that fit',
       '"Remind me to send the invoice Friday" · "I promised Priya the slides by Thursday" · "waiting on Rahul for the contract"',

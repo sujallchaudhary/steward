@@ -41,3 +41,6 @@ export { activitySlots, calendarLunches, learnedRhythm } from "./services/rhythm
 export * from "./services/reminders.ts";
 export * from "./services/traces.ts";
 export * from "./services/alerts.ts";
+export * from "./planning/habits.ts";
+export * from "./planning/workhours.ts";
+export * from "./services/habits.ts";

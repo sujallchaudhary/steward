@@ -13,6 +13,7 @@ import {
   retireMemory,
 } from "@steward/core";
 import { attachSchedule, buildSchedule, hhmmToMinute, minuteToHHmm, parseClockRange, pinBlock, renderSchedule, reschedule, unpinBlock } from "@steward/core";
+import { addHabit, archiveHabit, formatHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import {
   RECALL_RATINGS,
   dropRecallCard,
@@ -144,6 +145,7 @@ export const READ_ONLY_TOOLS = new Set([
   "list_feeds", "find_related", "read_conversation", ...CALENDAR_READ_TOOLS,
   "recall_status", "quiz_next", "quiz_check",
   "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status", "list_reminders",
+  "list_habits",
 ]);
 
 /**
@@ -1271,6 +1273,81 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             ...(task_id !== undefined && { taskId: task_id }),
           });
           return `Updated ${n.kind} ${shortId(n.id)}: ${n.title}${n.archived ? " (archived)" : ""}`;
+        }),
+    }),
+
+    // ---------- Habits (soft recurring items in the timetable; writes allowed over MCP: they only shape the user's own day) ----------
+    ...habitTools(db, now),
+  ];
+}
+
+const hhmmField = z.string().regex(/^\d{2}:\d{2}$/).describe("24-hour local time HH:mm");
+const habitFields = {
+  days: z.string().optional().describe('"daily" (default) | "weekdays" | "weekends" | "weekly:MO,WE,FR"'),
+  ideal_time: hhmmField.nullable().optional().describe("When it ideally happens, HH:mm"),
+  window_start: hhmmField.nullable().optional().describe("Earliest start, HH:mm (default: wake time)"),
+  window_end: hhmmField.nullable().optional().describe("Latest end, HH:mm (default: bedtime)"),
+  min_minutes: z.number().int().min(5).max(240).optional().describe("Shortest worthwhile session"),
+  max_minutes: z.number().int().min(5).max(240).optional().describe("Full session when there's room"),
+  energy: z.enum(ENERGY_LEVELS).optional(),
+};
+type HabitFields = { days?: string; ideal_time?: string | null; window_start?: string | null; window_end?: string | null; min_minutes?: number; max_minutes?: number; energy?: (typeof ENERGY_LEVELS)[number] };
+const habitInput = (i: HabitFields) => ({
+  ...(i.days !== undefined && { days: i.days }),
+  ...(i.ideal_time !== undefined && { idealTime: i.ideal_time }),
+  ...(i.window_start !== undefined && { windowStart: i.window_start }),
+  ...(i.window_end !== undefined && { windowEnd: i.window_end }),
+  ...(i.min_minutes !== undefined && { minMin: i.min_minutes }),
+  ...(i.max_minutes !== undefined && { maxMin: i.max_minutes }),
+  ...(i.energy !== undefined && { energy: i.energy }),
+});
+
+function habitTools(db: DB, now: () => Date) {
+  /** Rebuild today's timetable if there is one, and say so. */
+  const applied = async (reason: string) => {
+    const s = await refreshTodayAfterHabitChange(db, now(), reason);
+    return s ? "Today's timetable was rebuilt." : "It shows up in the timetable from the next plan.";
+  };
+  return [
+    defineTool({
+      name: "add_habit",
+      description:
+        "Add a habit: a soft recurring block (exercise, reading, meditation) on given days, placed near its ideal time inside its window, shortened toward the minimum or quietly skipped when the day is full. No streaks. Priorities and deadlines always come first.",
+      inputSchema: z.object({ title: z.string().min(1).max(200), ...habitFields }),
+      run: (i) =>
+        guard(async () => {
+          const h = await addHabit(db, { title: i.title, ...habitInput(i) }, now());
+          return `Added habit: ${formatHabit(h)}. ${await applied(`habit added: "${h.title}"`)}`;
+        }),
+    }),
+    defineTool({
+      name: "update_habit",
+      description: "Change a habit (title, days, times, minutes, energy) or pause/resume it (active).",
+      inputSchema: z.object({ id: z.string(), title: z.string().min(1).max(200).optional(), active: z.boolean().optional(), ...habitFields }),
+      run: (i) =>
+        guard(async () => {
+          const h = await updateHabit(db, i.id, { ...(i.title !== undefined && { title: i.title }), ...(i.active !== undefined && { active: i.active }), ...habitInput(i) }, now());
+          return `Updated habit: ${formatHabit(h)}. ${await applied(`habit changed: "${h.title}"`)}`;
+        }),
+    }),
+    defineTool({
+      name: "archive_habit",
+      description: "Archive a habit the user no longer wants (it stops being scheduled; nothing is deleted).",
+      inputSchema: z.object({ id: z.string() }),
+      run: (i) =>
+        guard(async () => {
+          const h = await archiveHabit(db, i.id, now());
+          return `Archived habit "${h.title}". ${await applied(`habit archived: "${h.title}"`)}`;
+        }),
+    }),
+    defineTool({
+      name: "list_habits",
+      description: "List the user's habits (active and paused; archived too with include_archived).",
+      inputSchema: z.object({ include_archived: z.boolean().optional() }),
+      run: (i) =>
+        guard(async () => {
+          const rows = await listHabits(db, { includeArchived: i.include_archived });
+          return rows.length ? rows.map(formatHabit).join("\n") : "No habits yet.";
         }),
     }),
   ];
