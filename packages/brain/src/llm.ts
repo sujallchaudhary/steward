@@ -68,7 +68,7 @@ export async function structured<S extends z.ZodType>(
     model: modelFor(deps.client, opts.route.model),
     max_tokens: opts.route.maxTokens,
     output_config: { effort: opts.route.effort, format: betaZodOutputFormat(opts.schema) },
-    ...extrasFor(deps.client),
+    ...extrasFor(deps.client, opts.route.model),
     system: [{ type: "text", text: opts.system, cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: opts.user }],
   });

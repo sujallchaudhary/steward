@@ -3,6 +3,7 @@ import { Bot, Brain, Calendar, Code2, CheckCircle2, CircleDashed, ExternalLink, 
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorNote, Input, PageHeader, Select, Spinner } from "../components/ui.tsx";
 import { ConfigForm } from "../components/ConfigForm.tsx";
+import { ChatModel } from "../components/ChatModel.tsx";
 import { type ConfigSection, type Connector, type Device, type WhatsAppStatus, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { useQueryParam } from "../lib/router.tsx";
@@ -280,6 +281,7 @@ function ConnectorCard({ c }: { c: Connector }) {
   const section = SECTION[c.id];
   const needsAttention = c.status === "needs_setup" || c.status === "unavailable" || c.status === "needs_reconnect";
   const [showSettings, setShowSettings] = useState(needsAttention && c.id !== "nace");
+  const [showModel, setShowModel] = useState(false);
   const disconnect = useMutation({ mutationFn: () => api.del(`/api/connectors/${c.id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["connectors"] }) });
   const sync = useMutation({ mutationFn: () => api.post<{ events: number }>("/api/connectors/google/sync"), onSuccess: () => qc.invalidateQueries() });
 
@@ -328,6 +330,11 @@ function ConnectorCard({ c }: { c: Connector }) {
         )}
         {c.id === "telegram" && <TelegramLink c={c} />}
         {c.id === "claude" && <ClaudeTest />}
+        {c.id === "claude" && (
+          <Button size="sm" variant="ghost" onClick={() => setShowModel(!showModel)} aria-expanded={showModel}>
+            <Sparkles className="size-3.5" /> {showModel ? "Hide chat model" : "Chat model"}
+          </Button>
+        )}
         {c.id === "whatsapp" && c.meta?.whatsapp && <WhatsAppLink initial={c.meta.whatsapp} />}
         {section && (
           <Button size="sm" variant="ghost" onClick={() => setShowSettings(!showSettings)} aria-expanded={showSettings}>
@@ -335,6 +342,7 @@ function ConnectorCard({ c }: { c: Connector }) {
           </Button>
         )}
       </div>
+      {c.id === "claude" && showModel && <ChatModel />}
       {sync.data && <p className="mt-2 text-xs text-stone-500">Synced {sync.data.events} events.</p>}
       {showCals && c.id === "google" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
       {(c.id === "mac" || c.id === "iphone" || c.id === "mcp") && <Devices kind={c.id === "mac" ? "mac" : c.id === "iphone" ? "ios" : "mcp"} />}

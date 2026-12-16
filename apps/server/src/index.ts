@@ -156,10 +156,13 @@ const recommend = async (trackId: string) => {
 
 const chat = async (text: string, meta: { telegramMessageId?: number; channel?: TraceChannel } = {}) => {
   const started = Date.now();
+  const chatCfg = config.get("chat"); // read per turn: dashboard changes apply to the next message
   const reply = await respond(
     {
       db,
       client,
+      chatModel: chatCfg.model,
+      deferTools: chatCfg.deferTools === "on",
       dailyBudgetUsd: limits().dailyBudgetUsd,
       capture: async (url, o) => {
         const c = await capture(url, { note: o.note, trackId: o.trackId });

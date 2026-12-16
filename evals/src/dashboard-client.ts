@@ -8,7 +8,7 @@ import { connect } from "@steward/core";
 import { RuntimeConfig } from "../../apps/server/src/config.ts";
 import { IntegrationStore } from "../../apps/server/src/integrations/store.ts";
 
-export async function dashboardClient(): Promise<{ client: ClaudeClient; provider: string }> {
+export async function dashboardClient(): Promise<{ client: ClaudeClient; provider: string; chatModel?: string }> {
   const url = process.env.DATABASE_URL;
   const secret = process.env.APP_SECRET;
   if (!url || !secret) throw new Error("--dashboard-config needs DATABASE_URL and APP_SECRET (in .env or the environment)");
@@ -31,7 +31,8 @@ export async function dashboardClient(): Promise<{ client: ClaudeClient; provide
       inputPricePerM: c.inputPricePerM,
       outputPricePerM: c.outputPricePerM,
     });
-    return { client, provider: String(c.provider) };
+    const chatModel = c.provider === "anthropic" || c.provider === "bedrock" ? String(config.get("chat").model) : undefined;
+    return { client, provider: String(c.provider), chatModel };
   } finally {
     await database.close();
   }

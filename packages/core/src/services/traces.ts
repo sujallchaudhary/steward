@@ -3,7 +3,7 @@
  * reason, error), plus the user's 👍/👎 on the reply. They feed the Usage page (cost per message,
  * cache write vs read) and `npm run eval:from-trace` (turn a bad reply into an eval scenario).
  */
-import { asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import { type TraceChannel, type TraceFeedback, type TraceTool, messages, traces } from "../db/schema.ts";
 import { resolveId } from "./ids.ts";
@@ -92,6 +92,51 @@ export async function traceStatsByDay(db: DB, since: Date, tz: string) {
     .groupBy(sql`1`)
     .orderBy(sql`1`);
   return rows.map((r) => ({ ...r, costPerTurn: r.turns ? r.costUsd / r.turns : 0 }));
+}
+
+/**
+ * Per local day and model: turns, spend, cost per turn and cache tokens, so a chat-model switch
+ * shows up on the Usage page. Turns that never reached a model (guardrail blocks) are left out.
+ */
+export async function traceStatsByModel(db: DB, since: Date, tz: string) {
+  const day = sql<string>`to_char(${traces.createdAt} at time zone ${tz}::text, 'YYYY-MM-DD')`;
+  const rows = await db
+    .select({
+      day,
+      model: sql<string>`${traces.model}`,
+      turns: sql<number>`count(*)::int`,
+      costUsd: sql<number>`coalesce(sum(${traces.costUsd}), 0)::float8`,
+      cacheReadTokens: sql<number>`coalesce(sum(${traces.cacheReadTokens}), 0)::int`,
+      cacheWriteTokens: sql<number>`coalesce(sum(${traces.cacheWriteTokens}), 0)::int`,
+    })
+    .from(traces)
+    .where(and(gte(traces.createdAt, since), isNotNull(traces.model)))
+    .groupBy(sql`1`, sql`2`)
+    .orderBy(sql`1`, sql`2`);
+  return rows.map((r) => ({ ...r, costPerTurn: r.turns ? r.costUsd / r.turns : 0 }));
+}
+
+/** Totals for one window of traced turns. Cache-write share = writes / (reads + writes). */
+async function traceWindow(db: DB, from: Date, to: Date) {
+  const [r] = await db
+    .select({
+      turns: sql<number>`count(*)::int`,
+      costUsd: sql<number>`coalesce(sum(${traces.costUsd}), 0)::float8`,
+      cacheReadTokens: sql<number>`coalesce(sum(${traces.cacheReadTokens}), 0)::int`,
+      cacheWriteTokens: sql<number>`coalesce(sum(${traces.cacheWriteTokens}), 0)::int`,
+    })
+    .from(traces)
+    .where(and(gte(traces.createdAt, from), lt(traces.createdAt, to), isNotNull(traces.model)));
+  const w = r ?? { turns: 0, costUsd: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const cached = w.cacheReadTokens + w.cacheWriteTokens;
+  return { ...w, costPerTurn: w.turns ? w.costUsd / w.turns : null, cacheWriteShare: cached ? w.cacheWriteTokens / cached : null };
+}
+
+/** The last 7 days against the 7 before them (rolling, ending at `now`): cost per message and cache-write share. */
+export async function traceWeekComparison(db: DB, now: Date) {
+  const week = 7 * 86_400_000;
+  const mid = new Date(now.getTime() - week);
+  return { current: await traceWindow(db, mid, now), previous: await traceWindow(db, new Date(mid.getTime() - week), mid) };
 }
 
 /**

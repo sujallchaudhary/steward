@@ -111,8 +111,11 @@ import {
   setTraceFeedback,
   traceStatsByDay,
   tracesForMessages,
+  traceStatsByModel,
+  traceWeekComparison,
 } from "@steward/core";
 import { ReminderError, cancelReminder, reminderOverview } from "@steward/core";
+import { chatModelView } from "./chat-model.ts";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -472,7 +475,11 @@ export function createHttpApp(deps: HttpDeps) {
     const days = Math.min(Number(c.req.query("days")) || 14, 90);
     const tz = (await getProfile(deps.db)).timezone;
     const since = localToDate(localDate(new Date(now().getTime() - (days - 1) * 86_400_000), tz), "00:00", tz);
-    return c.json({ rows: await traceStatsByDay(deps.db, since, tz) });
+    return c.json({
+      rows: await traceStatsByDay(deps.db, since, tz),
+      byModel: await traceStatsByModel(deps.db, since, tz),
+      compare: await traceWeekComparison(deps.db, now()),
+    });
   });
   api.post("/traces/:id/feedback", async (c) => {
     const b = await body(c, z.object({ feedback: z.enum(TRACE_FEEDBACK).nullable(), note: z.string().max(1000).nullish() }));
@@ -1089,6 +1096,7 @@ export function createHttpApp(deps: HttpDeps) {
     await sys().unlinkWhatsApp?.();
     return c.json({ ok: true });
   });
+  api.get("/config/chat-model", (c) => c.json(chatModelView(cfg())));
   api.post("/config/claude/test", async (c) => {
     try {
       return c.json({ ok: true, detail: await sys().testClaude() });

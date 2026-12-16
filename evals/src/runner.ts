@@ -27,6 +27,10 @@ export interface ScenarioResult {
 export interface RunOptions {
   client: ClaudeClient;
   judge?: Judge;
+  /** Chat model to evaluate (default ROUTES.chat). */
+  chatModel?: string;
+  /** Run with deferred tools (tool search; Claude API only). */
+  deferTools?: boolean;
 }
 
 export async function runScenario(s: Scenario, opts: RunOptions): Promise<ScenarioResult> {
@@ -46,6 +50,8 @@ export async function runScenario(s: Scenario, opts: RunOptions): Promise<Scenar
         {
           db,
           client: opts.client,
+          chatModel: opts.chatModel,
+          deferTools: opts.deferTools,
           now: () => new Date(clock),
           dailyBudgetUsd: 5,
           capture: async (url) => `Saved: 1a2b3c4d article "Example article" (12m) → queued (url: ${url})`,
