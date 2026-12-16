@@ -4,7 +4,7 @@
  * hold for *every* timetable, whatever the scoring decides. Generator and rules: schedule-gen.ts.
  */
 import { describe, expect, it } from "vitest";
-import { buildDaySchedule } from "../src/planning/schedule.ts";
+import { buildDaySchedule, dayFeasibility } from "../src/planning/schedule.ts";
 import { genCase, violations } from "./schedule-gen.ts";
 
 const CASES = 10_000;
@@ -58,6 +58,55 @@ describe("day scheduler properties", () => {
       const again = buildDaySchedule({ ...input, items: input.items.filter((i) => !dropped.has(i.key)) });
       expect(again.blocks, `seed ${seed}`).toEqual(r.blocks);
     }
+  });
+
+  it("meets every deadline whenever dayFeasibility says they can all be met (and every one its packing places)", () => {
+    const failures: string[] = [];
+    let feasibleDays = 0;
+    let guaranteed = 0;
+    for (let seed = 1; seed <= CASES; seed++) {
+      const input = genCase(seed);
+      const f = dayFeasibility(input);
+      const r = buildDaySchedule(input);
+      const missed = new Set(r.unscheduled.map((u) => u.key));
+      const due = input.items.filter((i) => i.dueMinute !== undefined);
+      if (f.feasible && due.length) {
+        feasibleDays++;
+        if (due.some((i) => missed.has(i.key))) failures.push(`seed ${seed}: feasible but missed ${due.filter((i) => missed.has(i.key)).map((i) => i.key)}`);
+      }
+      for (const j of f.jobs.filter((x) => x.fits)) {
+        guaranteed++;
+        if (missed.has(j.key)) failures.push(`seed ${seed}: ${j.key} fits the deadline packing but wasn't scheduled`);
+      }
+      // (Deadlines of placed blocks are checked by violations() in the main property.)
+      if (failures.length >= 10) break;
+    }
+    expect(failures).toEqual([]);
+    expect(feasibleDays).toBeGreaterThan(300); // not vacuous
+    expect(guaranteed).toBeGreaterThan(CASES / 5);
+  });
+
+  it("is stable: rebuilding from its own timetable gives an identical plan (with or without keep)", () => {
+    for (let seed = 1; seed <= 1500; seed++) {
+      const input = genCase(seed);
+      const r = buildDaySchedule(input);
+      expect(buildDaySchedule({ ...input, previous: { blocks: r.blocks } }), `seed ${seed}`).toEqual(r);
+      expect(buildDaySchedule({ ...input, previous: { blocks: r.blocks, keep: true } }).blocks, `seed ${seed} keep`).toEqual(r.blocks);
+    }
+  });
+
+  it("holds every invariant with a stale previous timetable (another day's blocks, matched by title)", () => {
+    const failures: string[] = [];
+    for (let seed = 1; seed <= 1500; seed++) {
+      const input = genCase(seed);
+      const stale = buildDaySchedule(genCase(seed + 7919)).blocks;
+      for (const keep of [false, true]) {
+        const v = violations(input, buildDaySchedule({ ...input, previous: { blocks: stale, keep, slipped: "item 0" } }));
+        if (v.length) failures.push(`seed ${seed}${keep ? " keep" : ""}: ${v.join("; ")}`);
+      }
+      if (failures.length >= 10) break;
+    }
+    expect(failures).toEqual([]);
   });
 
   it("handles an empty day and a day already over", () => {

@@ -527,6 +527,8 @@ export interface ScheduleBlock {
   /** Pinned to this time by the user; unpin with POST /api/schedule/pins/:pinId/unpin. */
   pinned?: boolean;
   pinId?: string;
+  /** Why the scheduler put it here, e.g. "peak energy · due 17:00 · 2 h slack". */
+  why?: string;
 }
 export interface Schedule {
   blocks: ScheduleBlock[];
