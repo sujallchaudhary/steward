@@ -134,3 +134,23 @@ export async function relatedToNote(db: DB, model: string, noteId: string, limit
     .limit(limit);
   return (await hydrate(db, rows)).filter((h) => h.similarity >= 0.3);
 }
+
+/**
+ * The notes nearest to a learning item's takeaway (uses its stored vector: no embedding call).
+ * Empty until the item has been indexed for this model.
+ */
+export async function relatedToItem(db: DB, model: string, itemId: string, limit = 1): Promise<MemoryHit[]> {
+  const [self] = await db
+    .select({ e: embeddings.embedding })
+    .from(embeddings)
+    .where(and(eq(embeddings.kind, "learning"), eq(embeddings.refId, itemId), eq(embeddings.model, model)));
+  if (!self) return [];
+  const distance = sql<number>`${cosineDistance(embeddings.embedding, self.e)}`;
+  const rows = await db
+    .select({ kind: embeddings.kind, refId: embeddings.refId, distance })
+    .from(embeddings)
+    .where(and(eq(embeddings.model, model), eq(embeddings.kind, "note")))
+    .orderBy(distance)
+    .limit(limit);
+  return (await hydrate(db, rows)).filter((h) => h.similarity >= 0.3);
+}

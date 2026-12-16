@@ -94,6 +94,9 @@ export interface ProfileSettings {
   lunchStart?: string | null;
   lunchMinutes?: number | null;
   workEndTime?: string | null;
+  /** Spaced recall: max cards to review per local day, and the recall probability FSRS aims for (0.80-0.97). */
+  recallDailyCap: number;
+  recallRetention: number;
 }
 
 export const DEFAULT_SETTINGS: ProfileSettings = {
@@ -109,6 +112,8 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   mutedNudgeTypes: [],
   digestDay: 6,
   digestTime: "10:00",
+  recallDailyCap: 10,
+  recallRetention: 0.9,
 };
 
 // ---------- Profile (single row, id = 1) ----------
@@ -536,7 +541,7 @@ export const learningItems = pgTable(
   (t) => [index("learning_items_status_idx").on(t.status), uniqueIndex("learning_items_url_uq").on(t.url)],
 );
 
-// ---------- Spaced recall (FSRS flashcards, one per learning item with a takeaway) ----------
+// ---------- Spaced recall (FSRS flashcards: a "main" card per learning item with a takeaway, plus lens cards) ----------
 /** The ts-fsrs card minus its dates (those live in `due_at` / `last_review_at` as real timestamps). */
 export type RecallFsrsState = Record<string, number | string | boolean | null>;
 export const recallCards = pgTable(
@@ -546,6 +551,8 @@ export const recallCards = pgTable(
     learningItemId: uuid("learning_item_id")
       .notNull()
       .references(() => learningItems.id, { onDelete: "cascade" }),
+    /** "main" (from upsertRecallCard), a generated lens (cause, contrast, example, application) or a split part. */
+    lens: text("lens").notNull().default("main"),
     prompt: text("prompt").notNull(),
     answer: text("answer").notNull(),
     fsrs: jsonb("fsrs").$type<RecallFsrsState>().notNull(),
@@ -554,10 +561,37 @@ export const recallCards = pgTable(
     /** 1 Again · 2 Hard · 3 Good · 4 Easy. */
     lastRating: integer("last_rating"),
     suspendedAt: ts("suspended_at"),
+    /** Set (with suspended_at) when the card lapsed too often: waits for Rewrite / Split / Drop. */
+    leechAt: ts("leech_at"),
+    /** Permanently retired (dropped leech, split original, lens no longer generated). */
+    droppedAt: ts("dropped_at"),
+    /** Main card only: when lens cards were last generated for the current takeaway (null = pending). */
+    lensesAt: ts("lenses_at"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("recall_cards_item_uq").on(t.learningItemId), index("recall_cards_due_idx").on(t.dueAt)],
+  (t) => [
+    index("recall_cards_item_idx").on(t.learningItemId),
+    uniqueIndex("recall_cards_item_lens_uq").on(t.learningItemId, t.lens),
+    index("recall_cards_due_idx").on(t.dueAt),
+  ],
+);
+
+/** One row per review, for true retention (share not "again") and the daily review cap. */
+export const recallReviews = pgTable(
+  "recall_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => recallCards.id, { onDelete: "cascade" }),
+    /** 1 Again · 2 Hard · 3 Good · 4 Easy. */
+    rating: integer("rating").notNull(),
+    /** FSRS recall probability just before the review (null for a card's first review). */
+    retrievability: real("retrievability"),
+    reviewedAt: ts("reviewed_at").notNull(),
+  },
+  (t) => [index("recall_reviews_at_idx").on(t.reviewedAt), index("recall_reviews_card_idx").on(t.cardId)],
 );
 
 // ---------- Discovery (feeds → weekly digest) ----------

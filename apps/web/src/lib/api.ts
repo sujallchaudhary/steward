@@ -143,6 +143,9 @@ export interface Settings {
   lunchStart?: string | null;
   lunchMinutes?: number | null;
   workEndTime?: string | null;
+  /** Spaced recall: max reviews per local day, and the recall probability FSRS aims for (0.80-0.97). */
+  recallDailyCap?: number;
+  recallRetention?: number;
 }
 
 export type RhythmSource = "override" | "calendar" | "activity" | "default";
@@ -551,6 +554,8 @@ export type RecallRating = "again" | "hard" | "good" | "easy";
 export interface DueRecallCard {
   id: string;
   prompt: string;
+  /** "main", a lens (cause, contrast, example, application) or a split part. */
+  lens: string;
   itemId: string;
   itemTitle: string;
   trackId: string | null;
@@ -558,6 +563,7 @@ export interface DueRecallCard {
   dueAt: string;
   reps: number;
   lapses: number;
+  retrievability: number | null;
 }
 export interface TrackRetention {
   trackId: string | null;
@@ -566,18 +572,60 @@ export interface TrackRetention {
   reviewed: number;
   due: number;
   retention: number | null;
+  /** Sum of recall probabilities over active cards. */
+  retained: number;
+  /** Share of reviews in the last 30 days not rated "again". */
+  trueRetention: number | null;
+  reviews30: number;
+}
+export interface LeechCard {
+  id: string;
+  prompt: string;
+  answer: string;
+  lens: string;
+  itemId: string;
+  itemTitle: string;
+  trackTitle: string | null;
+  lapses: number;
+  leechAt: string;
 }
 export interface RecallResponse {
   due: DueRecallCard[];
+  leeches: LeechCard[];
   status: {
     total: number;
     due: number;
     suspended: number;
+    leeches: number;
     nextDueAt: string | null;
     retention: number | null;
+    retained: number;
+    trueRetention: number | null;
+    reviews30: number;
+    dailyCap: number;
+    reviewedToday: number;
+    leftToday: number;
+    desiredRetention: number;
     tracks: TrackRetention[];
     weakest: Array<{ id: string; itemTitle: string; trackTitle: string | null; retention: number; lapses: number }>;
   };
+}
+export interface MissedCardContext {
+  cardId: string;
+  itemId: string;
+  itemTitle: string;
+  url: string | null;
+  takeaway: string | null;
+  related: { id: string; title: string; text: string } | null;
+}
+export interface RecallRateResult {
+  id: string;
+  itemId: string;
+  dueAt: string;
+  intervalDays: number;
+  lapsed: boolean;
+  leech: boolean;
+  missed: MissedCardContext | null;
 }
 export interface RecallReveal {
   id: string;

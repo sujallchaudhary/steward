@@ -1,5 +1,5 @@
 {
-  "id": "2b15d52a-7515-41e3-abf3-e6c96f0a7859",
+  "id": "38a8b33a-983b-4b8e-882d-36b93628ca48",
   "prevId": "4ef269d8-0135-414a-8276-c5ce7ae834d8",
   "version": "7",
   "dialect": "postgresql",
@@ -2543,7 +2543,7 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,
-          "default": "'{\"wakeTime\":\"07:30\",\"sleepTime\":\"23:30\",\"morningBriefTime\":\"08:00\",\"eveningCheckoutTime\":\"21:30\",\"quietHours\":{\"start\":\"22:30\",\"end\":\"08:00\"},\"nudgeBudget\":3,\"weekStartsOn\":1,\"weeklyReviewDay\":0,\"weeklyReviewTime\":\"18:00\",\"mutedNudgeTypes\":[],\"digestDay\":6,\"digestTime\":\"10:00\"}'::jsonb"
+          "default": "'{\"wakeTime\":\"07:30\",\"sleepTime\":\"23:30\",\"morningBriefTime\":\"08:00\",\"eveningCheckoutTime\":\"21:30\",\"quietHours\":{\"start\":\"22:30\",\"end\":\"08:00\"},\"nudgeBudget\":3,\"weekStartsOn\":1,\"weeklyReviewDay\":0,\"weeklyReviewTime\":\"18:00\",\"mutedNudgeTypes\":[],\"digestDay\":6,\"digestTime\":\"10:00\",\"recallDailyCap\":10,\"recallRetention\":0.9}'::jsonb"
         },
         "onboarded_at": {
           "name": "onboarded_at",
@@ -2583,6 +2583,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
+        },
+        "lens": {
+          "name": "lens",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'main'"
         },
         "prompt": {
           "name": "prompt",
@@ -2626,6 +2633,24 @@
           "primaryKey": false,
           "notNull": false
         },
+        "leech_at": {
+          "name": "leech_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dropped_at": {
+          "name": "dropped_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lenses_at": {
+          "name": "lenses_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2642,11 +2667,32 @@
         }
       },
       "indexes": {
-        "recall_cards_item_uq": {
-          "name": "recall_cards_item_uq",
+        "recall_cards_item_idx": {
+          "name": "recall_cards_item_idx",
           "columns": [
             {
               "expression": "learning_item_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "recall_cards_item_lens_uq": {
+          "name": "recall_cards_item_lens_uq",
+          "columns": [
+            {
+              "expression": "learning_item_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "lens",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -2680,6 +2726,95 @@
           "tableTo": "learning_items",
           "columnsFrom": [
             "learning_item_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.recall_reviews": {
+      "name": "recall_reviews",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "card_id": {
+          "name": "card_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "retrievability": {
+          "name": "retrievability",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "recall_reviews_at_idx": {
+          "name": "recall_reviews_at_idx",
+          "columns": [
+            {
+              "expression": "reviewed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "recall_reviews_card_idx": {
+          "name": "recall_reviews_card_idx",
+          "columns": [
+            {
+              "expression": "card_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "recall_reviews_card_id_recall_cards_id_fk": {
+          "name": "recall_reviews_card_id_recall_cards_id_fk",
+          "tableFrom": "recall_reviews",
+          "tableTo": "recall_cards",
+          "columnsFrom": [
+            "card_id"
           ],
           "columnsTo": [
             "id"

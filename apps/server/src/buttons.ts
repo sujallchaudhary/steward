@@ -7,7 +7,12 @@ import {
   type DueRecallCard,
   RECALL_RATINGS,
   addMinutesTo,
+  countDueRecallCards,
+  dropRecallCard,
   dueRecallCards,
+  recallLeftToday,
+  recallSettings,
+  splitRecallCard,
   formatInterval,
   getRecallCard,
   previewRecallIntervals,
@@ -43,7 +48,7 @@ import {
   updateProfile,
   weeklyPlanFor,
 } from "@steward/core";
-import { type Button, type LlmDeps, startLearningSession } from "@steward/brain";
+import { type Button, type LlmDeps, startLearningSession, suggestRecallSplit } from "@steward/brain";
 import { eq } from "drizzle-orm";
 import { reminderButton } from "./reminders.ts";
 
@@ -250,6 +255,11 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
   } else if (kind === "rm" && ref && action) {
     // Reminders: rm:<id>:done|10|60|tom
     toast = await reminderButton(deps.db, ref, action, at, await deps.tz());
+  } else if (kind === "ql" && ref && action) {
+    const r = await leechButton(deps, ref, action, at);
+    toast = r.toast;
+    replies.push(...r.replies);
+    follow = r.follow;
   } else if (kind === "f" && ref && action) {
     const minutes = Number(arg) || 30;
     const until = addMinutesTo(at, minutes);
@@ -282,12 +292,39 @@ export function recallQuestion(card: Pick<DueRecallCard, "id" | "prompt" | "item
   return { text: `🧠 Quick recall\n${card.prompt}${from}`, buttons: [[{ text: "👀 Show answer", data: `q:${ref}:show${chain ? ":n" : ""}` }]] };
 }
 
-/** /quiz on either channel: the most overdue card, then one after another until none are due. */
+/** What to say when nothing (more) can be asked: nothing due, or today's cap reached. */
+async function nothingLeft(db: DB, at: Date, finished: boolean): Promise<string> {
+  const due = await countDueRecallCards(db, at);
+  if (due > 0 && (await recallLeftToday(db, at)) === 0) {
+    const { dailyCap } = await recallSettings(db);
+    return `🧠 That's today's ${dailyCap} reviews done. The other ${due} wait for tomorrow (change the daily cap in Settings).`;
+  }
+  return finished
+    ? "🎉 That's everything due. Nicely done."
+    : "🧠 Nothing to recall right now. Cards come from your takeaways: finish something and tell me one thing you'll remember.";
+}
+
+/** /quiz on either channel: the weakest due card, then one after another until none are due (or the daily cap). */
 export async function startQuiz(db: DB, at: Date): Promise<ButtonResult> {
   await syncRecallCards(db, at);
   const [next] = await dueRecallCards(db, at, 1);
-  if (!next) return { toast: "", replies: [{ text: "🧠 Nothing to recall right now. Cards come from your takeaways: finish something and tell me one thing you'll remember." }] };
+  if (!next) return { toast: "", replies: [{ text: await nothingLeft(db, at, false) }] };
   return { toast: "", replies: [recallQuestion(next, true)] };
+}
+
+/** A leech: paused after too many lapses. Rewrite / Split / Drop. */
+export function leechOffer(card: { id: string; prompt: string; lapses: number }): { text: string; buttons: Button[][] } {
+  const ref = shortId(card.id);
+  return {
+    text: `🩹 “${clip(card.prompt, 200)}” has slipped ${card.lapses} times, so I've paused it. Cards like this usually ask for too much at once or are worded vaguely. What should we do with it?`,
+    buttons: [
+      [
+        { text: "✏️ Rewrite", data: `ql:${ref}:rw` },
+        { text: "✂️ Split", data: `ql:${ref}:sp` },
+        { text: "🗑 Drop", data: `ql:${ref}:dr` },
+      ],
+    ],
+  };
 }
 
 async function recallButton(db: DB, ref: string, action: string, chain: boolean, at: Date): Promise<Pick<ButtonResult, "toast" | "replies">> {
@@ -296,7 +333,7 @@ async function recallButton(db: DB, ref: string, action: string, chain: boolean,
   if (!card) return { toast: "That card no longer exists.", replies: [] };
   const n = chain ? ":n" : "";
   if (action === "show") {
-    const days = await previewRecallIntervals(card, at);
+    const days = await previewRecallIntervals(card, at, (await recallSettings(db)).retention);
     return {
       toast: "",
       replies: [
@@ -318,7 +355,49 @@ async function recallButton(db: DB, ref: string, action: string, chain: boolean,
   if (!rating) return { toast: "Unknown rating", replies: [] };
   const r = await reviewRecallCard(db, card.id, rating, at);
   const toast = r.lapsed || rating === "again" ? `🔁 I'll ask again in ${formatInterval(r.intervalDays)}` : `✅ Next review in ${formatInterval(r.intervalDays)}`;
-  if (!chain) return { toast, replies: [] };
-  const [next] = await dueRecallCards(db, at, 1);
-  return { toast, replies: [next ? recallQuestion(next, true) : { text: "🎉 That's everything due. Nicely done." }] };
+  const replies: ButtonResult["replies"] = [];
+  if (r.leech) replies.push(leechOffer({ id: card.id, prompt: card.prompt, lapses: Number(r.card.fsrs.lapses ?? 0) }));
+  else if (rating === "again" && card.lens !== "main") {
+    // A lens card only tests one part: after a miss, show the whole takeaway and where it came from.
+    const [item] = await db.select().from(learningItems).where(eq(learningItems.id, card.learningItemId));
+    if (item?.takeaway) replies.push({ text: `📖 From “${item.title}”: ${item.takeaway}${item.url ? `\n${item.url}` : ""}` });
+  }
+  if (!chain) return { toast, replies };
+  const [next] = await dueRecallCards(db, at, 1, { avoidItemId: card.learningItemId });
+  replies.push(next ? recallQuestion(next, true) : { text: await nothingLeft(db, at, true) });
+  return { toast, replies };
+}
+
+async function leechButton(deps: ButtonDeps, ref: string, action: string, at: Date): Promise<Pick<ButtonResult, "toast" | "replies" | "follow">> {
+  const card = await getRecallCard(deps.db, ref).catch(() => null);
+  if (!card) return { toast: "That card no longer exists.", replies: [] };
+  if (card.droppedAt) return { toast: "That card is already retired.", replies: [] };
+  const short = shortId(card.id);
+  if (action === "dr") {
+    await dropRecallCard(deps.db, card.id, at);
+    return { toast: "🗑 Dropped. I won't ask it again", replies: [] };
+  }
+  if (action === "rw") {
+    return {
+      toast: "✏️ Let's reword it",
+      replies: [],
+      follow: `My recall card ${short} keeps slipping (question: “${clip(card.prompt, 200)}”). Help me rewrite it: suggest one clearer, more focused question with a short answer from my takeaway, and save it with quiz_fix (rewrite) once I agree.`,
+    };
+  }
+  if (action === "sp") {
+    const [item] = await deps.db.select().from(learningItems).where(eq(learningItems.id, card.learningItemId));
+    const parts = item ? await suggestRecallSplit(deps.llm?.(), card, item) : null;
+    if (!parts) {
+      return {
+        toast: "Couldn't split it right now",
+        replies: [{ text: "I couldn't find two smaller cards that stay true to your takeaway. Rewrite it in your own words instead, or drop it?", buttons: [[{ text: "✏️ Rewrite", data: `ql:${short}:rw` }, { text: "🗑 Drop", data: `ql:${short}:dr` }]] }],
+      };
+    }
+    const made = await splitRecallCard(deps.db, card.id, parts, at);
+    return {
+      toast: "✂️ Split into 2 cards",
+      replies: [{ text: `✂️ Replaced it with ${made.length} smaller cards, first asked tomorrow:\n${made.map((c, i) => `${i + 1}. ${c.prompt}`).join("\n")}` }],
+    };
+  }
+  return { toast: "Unknown action", replies: [] };
 }

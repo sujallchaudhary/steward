@@ -20,3 +20,4 @@ export * from "./retrieval.ts";
 export * from "./reminders.ts";
 export * from "./tools-reminders.ts";
 export * from "./trace.ts";
+export * from "./recall-cards.ts";

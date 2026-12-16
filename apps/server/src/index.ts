@@ -359,6 +359,7 @@ const app = createHttpApp({
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
   recommend: (trackId) => recommendNext(recommendDeps(), trackId),
   llm: sessionLlm,
+  semanticModel: () => embedder?.model,
   ritual,
   bus,
   requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
