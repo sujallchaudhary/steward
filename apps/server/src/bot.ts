@@ -100,6 +100,18 @@ export function chunkText(text: string, limit = TELEGRAM_LIMIT): string[] {
 
 const ENERGIES = ["low", "medium", "high"] as const;
 
+/** Telegram shows a chat action for ~5s: re-send it every 4s until the work is done. */
+export const TYPING_INTERVAL_MS = 4_000;
+export async function whileTyping<T>(ping: () => Promise<unknown>, work: () => Promise<T>, everyMs = TYPING_INTERVAL_MS): Promise<T> {
+  void ping().catch(() => {});
+  const timer = setInterval(() => void ping().catch(() => {}), everyMs);
+  try {
+    return await work();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 export function createBot(deps: BotDeps): Bot {
   const now = deps.now ?? (() => new Date());
   const bot = new Bot(deps.token, { botInfo: deps.botInfo, client: deps.client });
@@ -137,8 +149,8 @@ export function createBot(deps: BotDeps): Bot {
 
   const tz = async () => (await getProfile(deps.db)).timezone;
   const agentReply = async (ctx: Context, text: string, prefix?: string) => {
-    await ctx.replyWithChatAction("typing").catch(() => {});
-    const reply = await deps.onText(text, { telegramMessageId: ctx.msg?.message_id ?? 0 });
+    // Keep "typing…" visible for the whole agent turn (long tool loops take well over 5s).
+    const reply = await whileTyping(() => ctx.replyWithChatAction("typing"), () => deps.onText(text, { telegramMessageId: ctx.msg?.message_id ?? 0 }));
     for (const chunk of chunkText(prefix ? `${prefix}\n\n${reply}` : reply)) await ctx.reply(chunk);
   };
 
@@ -340,14 +352,7 @@ export function createBot(deps: BotDeps): Bot {
     }
   });
 
-  bot.on("message:text", async (ctx) => {
-    const typing = setInterval(() => ctx.replyWithChatAction("typing").catch(() => {}), 4500);
-    try {
-      await agentReply(ctx, ctx.message.text);
-    } finally {
-      clearInterval(typing);
-    }
-  });
+  bot.on("message:text", (ctx) => agentReply(ctx, ctx.message.text));
 
   bot.catch(async (err) => {
     deps.log.error({ err: err.error }, "bot handler failed");

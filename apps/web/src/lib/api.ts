@@ -385,6 +385,61 @@ export interface ChatMessage {
   content: string;
   source: "chat" | "proactive";
   createdAt: string;
+  /** Agent replies only: the turn's trace and the user's rating of it. */
+  traceId?: string;
+  feedback?: Feedback | null;
+  feedbackNote?: string | null;
+}
+
+export type Feedback = "up" | "down";
+
+/** One agent turn (GET /api/traces). */
+export interface Trace {
+  id: string;
+  createdAt: string;
+  channel: "telegram" | "whatsapp" | "dashboard" | "job";
+  route: string;
+  model: string | null;
+  userMessageId: number | null;
+  assistantMessageId: number | null;
+  tools: Array<{ name: string; ok: boolean }>;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
+  durationMs: number;
+  stopReason: string | null;
+  retrieved: string[];
+  error: string | null;
+  feedback: Feedback | null;
+  feedbackNote: string | null;
+  feedbackAt: string | null;
+}
+
+/** Per local day, from traces (GET /api/traces/stats). */
+export interface TraceDay {
+  day: string;
+  turns: number;
+  costUsd: number;
+  costPerTurn: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  thumbsUp: number;
+  thumbsDown: number;
+  errors: number;
+}
+
+/** An active failure alert (GET /api/alerts): shown as a dashboard banner until it clears or is dismissed. */
+export interface Problem {
+  key: string;
+  kind: "job" | "telegram" | "whatsapp" | "google" | "budget";
+  title: string;
+  detail: string;
+  since: string;
+  notified: boolean;
 }
 
 export interface Approval {

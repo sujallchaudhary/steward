@@ -23,6 +23,8 @@ import { VoiceError, createTranscriber, transcribeVoice } from "./integrations/v
 import type { Notifier } from "@steward/brain";
 import { getProfile } from "@steward/core";
 import { recoverApprovals, syncRecallCards } from "@steward/core";
+import type { TraceChannel } from "@steward/core";
+import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -151,7 +153,7 @@ const recommend = async (trackId: string) => {
     : "No good new resources found this time.";
 };
 
-const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => {
+const chat = async (text: string, meta: { telegramMessageId?: number; channel?: TraceChannel } = {}) => {
   const started = Date.now();
   const reply = await respond(
     {
@@ -172,9 +174,10 @@ const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => 
     meta,
   );
   log.info(
-    { ms: Date.now() - started, stop: reply.stopReason, blocked: reply.blocked, costUsd: reply.costUsd, ...reply.usage },
+    { ms: Date.now() - started, stop: reply.stopReason, blocked: reply.blocked, costUsd: reply.costUsd, ...reply.usage, trace: reply.traceId },
     "agent replied",
   );
+  if (reply.blocked === "budget") void alerts.raise(budgetProblem(limits().dailyBudgetUsd)).catch((err) => log.warn({ err: String(err) }, "budget alert failed"));
   bus.emit("all");
   return reply.text;
 };
@@ -212,7 +215,7 @@ const telegram: TelegramRuntime = new TelegramRuntime(
       transcribe: transcribeNote,
       db,
       log,
-      onText: chat,
+      onText: (text, meta) => chat(text, { ...meta, channel: "telegram" }),
       ritual,
       loginLink: () => createLoginLink(db, env.PUBLIC_URL),
       capture: (url, note) => capture(url, { note, source: "telegram" }),
@@ -228,7 +231,7 @@ const whatsapp = new WhatsAppRuntime({
   secret: env.APP_SECRET,
   config,
   log,
-  onText: (text) => chat(text),
+  onText: (text) => chat(text, { channel: "whatsapp" }),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   ritual,
   transcribe: transcribeNote,
@@ -249,6 +252,40 @@ const channels: Notifier = {
   },
 };
 const notifier = recordingNotifier(channels, db, bus);
+
+// Failure alerts: once per problem per 24h, never through the channel that's failing, always on the dashboard.
+const alertChannels = (): AlertChannel[] => {
+  const tg: AlertChannel = {
+    name: "telegram",
+    send: async (text) => {
+      const id = await telegramNotifier.send(text);
+      return { delivered: id !== undefined, id };
+    },
+  };
+  const wa: AlertChannel = { name: "whatsapp", send: async (text) => ({ delivered: await whatsapp.send(text) }) };
+  return config.get("whatsapp").proactiveChannel === "whatsapp" ? [wa, tg] : [tg, wa];
+};
+const alerts = new Alerts({ db, log, bus, channels: alertChannels });
+const checkProblems = async () => {
+  try {
+    const found = await currentProblems(
+      db,
+      {
+        telegram: () => telegram.status(),
+        whatsapp: () => (config.get("whatsapp").enabled === "on" ? whatsapp.status() : undefined),
+        google: async () => {
+          const g = await store.get("google");
+          return g ? { status: g.status, lastError: (g.meta.lastError as string | null | undefined) ?? null } : null;
+        },
+        dailyBudgetUsd: () => limits().dailyBudgetUsd,
+      },
+      new Date(),
+    );
+    await alerts.sync(["telegram", "whatsapp", "google", "budget"], found);
+  } catch (err) {
+    log.warn({ err: String(err) }, "problem check failed");
+  }
+};
 jobDeps = {
   env,
   limits,
@@ -262,6 +299,7 @@ jobDeps = {
     return embedder ?? undefined;
   },
   onChange: () => bus.emit("all"),
+  alerts,
 };
 
 config.onChange(async (section) => {
@@ -273,6 +311,7 @@ config.onChange(async (section) => {
   if (section === "telegram") await telegram.apply();
 await whatsapp.apply();
   if (section === "whatsapp") await whatsapp.apply();
+  void checkProblems();
   bus.emit("all");
 });
 
@@ -309,7 +348,7 @@ const app = createHttpApp({
   store,
   google,
   log,
-  chat: (text) => chat(text),
+  chat: (text) => chat(text, { channel: "dashboard" }),
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
   recommend: (trackId) => recommendNext(recommendDeps(), trackId),
   llm: sessionLlm,
@@ -321,11 +360,15 @@ const app = createHttpApp({
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),
   config,
   system,
+  alerts,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 
 const boss = await startJobs(jobDeps);
 await telegram.apply();
+// Status-based problems (bot stopped, WhatsApp logged out, Google revoked, spend cap): every minute.
+await checkProblems();
+const problemTimer = setInterval(() => void checkProblems(), 60_000);
 
 // First run: no Telegram chat to send /login from, so print a sign-in link (also: npm run login-link).
 if (!config.get("telegram").chatId && config.get("whatsapp").enabled !== "on") {
@@ -337,6 +380,7 @@ let stopping = false;
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
+  clearInterval(problemTimer);
   log.info({ signal }, "shutting down");
   await telegram.stop();
   await whatsapp.stop();

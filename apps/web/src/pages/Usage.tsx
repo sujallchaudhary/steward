@@ -3,7 +3,7 @@ import { CheckCircle2, Table2, XCircle } from "lucide-react";
 import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, PageHeader, Spinner } from "../components/ui.tsx";
-import { type ToolCall, type UsageRow, api } from "../lib/api.ts";
+import { type ToolCall, type TraceDay, type UsageRow, api } from "../lib/api.ts";
 import { usd } from "../lib/format.ts";
 
 /** Fixed slot order (dataviz reference palette): color follows the route, never its rank. */
@@ -51,9 +51,149 @@ function SpendTooltip({ active, payload, label }: { active?: boolean; payload?: 
   );
 }
 
+/** Prompt cache series, fixed order: reads (cheap) first, writes (premium) second. */
+const CACHE = [
+  { key: "cacheReadTokens", label: "Cache read", color: "var(--series-1)" },
+  { key: "cacheWriteTokens", label: "Cache write", color: "var(--series-2)" },
+] as const;
+const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(n));
+const perMessage = (n: number) => (n > 0 && n < 0.001 ? "<$0.001" : `$${n.toFixed(3)}`);
+
+type CacheDay = { day: string; turns: number; costUsd: number; costPerTurn: number; cacheReadTokens: number; cacheWriteTokens: number; inputTokens: number };
+
+function CacheTooltip({ active, payload, label }: { active?: boolean; payload?: Array<{ payload: CacheDay }>; label?: string }) {
+  if (!active || !payload?.length) return null;
+  const p = payload[0]!.payload;
+  return (
+    <div className="rounded-lg bg-white px-3 py-2 text-xs shadow-lg ring-1 ring-stone-200 dark:bg-stone-900 dark:ring-stone-700">
+      <p className="mb-1 font-medium">
+        {label} · {p.turns} message{p.turns === 1 ? "" : "s"}
+        {p.turns ? ` · ${perMessage(p.costPerTurn)}/message` : ""}
+      </p>
+      {CACHE.map((c) => (
+        <p key={c.key} className="flex items-center gap-2 text-stone-600 dark:text-stone-300">
+          <span className="size-2.5 rounded-sm" style={{ background: c.color }} />
+          {c.label}
+          <span className="ml-auto pl-3 tabular-nums">{tokens(p[c.key])} tokens</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/** Chat turns from traces: cost per message, and how much of the prompt cache was written vs read. */
+function PerMessageCard({ rows, days }: { rows: TraceDay[]; days: string[] }) {
+  const [table, setTable] = useState(false);
+  const data: CacheDay[] = days.map((day) => {
+    const r = rows.find((x) => x.day === day);
+    return {
+      day: day.slice(5),
+      turns: r?.turns ?? 0,
+      costUsd: r?.costUsd ?? 0,
+      costPerTurn: r?.costPerTurn ?? 0,
+      cacheReadTokens: r?.cacheReadTokens ?? 0,
+      cacheWriteTokens: r?.cacheWriteTokens ?? 0,
+      inputTokens: r?.inputTokens ?? 0,
+    };
+  });
+  const turns = rows.reduce((s, r) => s + r.turns, 0);
+  const cost = rows.reduce((s, r) => s + r.costUsd, 0);
+  const read = rows.reduce((s, r) => s + r.cacheReadTokens, 0);
+  const write = rows.reduce((s, r) => s + r.cacheWriteTokens, 0);
+  const up = rows.reduce((s, r) => s + r.thumbsUp, 0);
+  const down = rows.reduce((s, r) => s + r.thumbsDown, 0);
+  const figure = (label: string, value: string, sub: string) => (
+    <div>
+      <p className="text-xs text-stone-500 dark:text-stone-400">{label}</p>
+      <p className="text-lg font-semibold tabular-nums">{value}</p>
+      <p className="text-xs text-stone-500 dark:text-stone-400">{sub}</p>
+    </div>
+  );
+  return (
+    <Card className="viz-root mb-5">
+      <CardTitle action={<Button size="sm" variant="ghost" onClick={() => setTable(!table)}><Table2 className="size-3.5" />{table ? "Chart" : "Table"}</Button>}>
+        Per message: cost and prompt cache (last 14 days)
+      </CardTitle>
+      {turns === 0 ? (
+        <Empty>No traced messages yet. Every reply Steward sends is traced from now on.</Empty>
+      ) : (
+        <>
+          <div className="mb-4 grid gap-3 text-sm sm:grid-cols-4">
+            {figure("Cost per message", perMessage(cost / turns), `${turns} messages · ${usd(cost)}`)}
+            {figure("Cache read", tokens(read), "tokens, billed at a fraction")}
+            {figure("Cache write", tokens(write), read + write ? `${Math.round((write / (read + write)) * 100)}% of cached tokens` : "no cache use")}
+            {figure("Your ratings", `${up} 👍 · ${down} 👎`, "rate replies in the chat")}
+          </div>
+          {table ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className="text-left text-xs text-stone-500">
+                    <th className="py-1.5 pr-3 font-medium">Day</th>
+                    <th className="py-1.5 pr-3 text-right font-medium">Messages</th>
+                    <th className="py-1.5 pr-3 text-right font-medium">Cost / message</th>
+                    {CACHE.map((c) => <th key={c.key} className="py-1.5 pr-3 text-right font-medium">{c.label}</th>)}
+                    <th className="py-1.5 text-right font-medium">Uncached input</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.map((d) => (
+                    <tr key={d.day} className="border-t border-stone-100 dark:border-stone-800">
+                      <td className="py-1.5 pr-3">{d.day}</td>
+                      <td className="py-1.5 pr-3 text-right">{d.turns}</td>
+                      <td className="py-1.5 pr-3 text-right">{d.turns ? perMessage(d.costPerTurn) : "–"}</td>
+                      {CACHE.map((c) => <td key={c.key} className="py-1.5 pr-3 text-right">{tokens(d[c.key])}</td>)}
+                      <td className="py-1.5 text-right">{tokens(d.inputTokens)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <>
+              <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                {CACHE.map((c) => (
+                  <span key={c.key} className="flex items-center gap-1.5">
+                    <span className="size-2.5 rounded-sm" style={{ background: c.color }} />
+                    {c.label}
+                  </span>
+                ))}
+                <span>Prompt cache tokens per day · hover a day for cost per message</span>
+              </div>
+              <div className="h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barCategoryGap="28%">
+                    <CartesianGrid vertical={false} stroke="var(--grid)" />
+                    <XAxis dataKey="day" tickLine={false} axisLine={false} tick={{ fill: "var(--text-secondary)", fontSize: 11 }} />
+                    <YAxis tickLine={false} axisLine={false} width={44} tick={{ fill: "var(--text-secondary)", fontSize: 11 }} tickFormatter={(v: number) => tokens(v)} />
+                    <Tooltip cursor={{ fill: "var(--grid)", opacity: 0.5 }} content={<CacheTooltip />} />
+                    {CACHE.map((c, i) => (
+                      <Bar
+                        key={c.key}
+                        dataKey={c.key}
+                        stackId="cache"
+                        fill={c.color}
+                        stroke="var(--surface-1)"
+                        strokeWidth={2}
+                        radius={i === CACHE.length - 1 ? [4, 4, 0, 0] : 0}
+                        isAnimationActive={false}
+                      />
+                    ))}
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
 export function Usage() {
   const usage = useQuery({ queryKey: ["usage"], queryFn: () => api.get<{ rows: UsageRow[]; budget: { daily: number; proactive: number } }>("/api/usage?days=14") });
   const audit = useQuery({ queryKey: ["audit"], queryFn: () => api.get<ToolCall[]>("/api/audit?limit=100") });
+  const turns = useQuery({ queryKey: ["traces", "stats"], queryFn: () => api.get<{ rows: TraceDay[] }>("/api/traces/stats?days=14") });
   const [table, setTable] = useState(false);
 
   if (usage.isLoading) return <Spinner />;
@@ -152,6 +292,8 @@ export function Usage() {
           </>
         )}
       </Card>
+
+      <PerMessageCard rows={turns.data?.rows ?? []} days={days} />
 
       <Card className="p-0">
         <div className="px-5 pt-5">

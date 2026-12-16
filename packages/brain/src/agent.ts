@@ -13,6 +13,7 @@
 import type { BetaMessage, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages";
 import {
   type DB,
+  type TraceChannel,
   appendMessage,
   getProfile,
   localDate,
@@ -27,6 +28,7 @@ import { ROUTES, estimateCostUsd } from "./models.ts";
 import { type AiBackend, type ClaudeClient, aiCostUsd, extrasFor, modelFor } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
+import { type TurnTrace, startTurnTrace } from "./trace.ts";
 
 export interface AgentDeps {
   db: DB;
@@ -51,6 +53,8 @@ export interface AgentReply {
   usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** Set when a guardrail stopped the request before calling the model. */
   blocked?: "too_long" | "budget";
+  /** The turn's trace (for 👍/👎 feedback). */
+  traceId?: string;
 }
 
 export const MAX_INPUT_CHARS = 8_000;
@@ -73,7 +77,24 @@ export function toHistory(rows: Array<{ role: "user" | "assistant"; content: str
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
-export async function respond(deps: AgentDeps, userText: string, meta: { telegramMessageId?: number } = {}): Promise<AgentReply> {
+export interface RespondMeta {
+  telegramMessageId?: number;
+  /** Where the turn came from (recorded on its trace). */
+  channel?: TraceChannel;
+}
+
+// ---- Tracing hook (trace.ts): one `traces` row per turn, however it ends. Keep it separate from the turn logic. ----
+export async function respond(deps: AgentDeps, userText: string, meta: RespondMeta = {}): Promise<AgentReply> {
+  const t = startTurnTrace(deps.db, (deps.now ?? (() => new Date()))(), meta.channel);
+  try {
+    return await t.done(await respondTurn(deps, userText, meta, t.trace));
+  } catch (err) {
+    await t.failed(err);
+    throw err;
+  }
+}
+
+async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta, trace: TurnTrace): Promise<AgentReply> {
   const { db, client } = deps;
   const now = deps.now ?? (() => new Date());
   const at = now();
@@ -104,11 +125,12 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   }
 
   const history = await recentMessages(db, deps.historyLimit ?? 20);
-  await appendMessage(db, "user", userText, meta.telegramMessageId, at);
+  trace.userMessageId = (await appendMessage(db, "user", userText, meta.telegramMessageId, at)).id;
 
   const route = ROUTES.chat;
-  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar };
+  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, onToolCall: trace.tool };
   if (client.ai) {
+    trace.model = client.ai.modelIds.main;
     const r = await respondWithAiSdk(client.ai, {
       system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, profile)}`,
       history: toHistory(history) as ModelMessage[],
@@ -118,7 +140,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
       maxTokens: route.maxTokens,
       record: (u) => recordUsage(db, { route: "chat", ...u }),
     });
-    await appendMessage(db, "assistant", r.text, undefined, now());
+    trace.assistantMessageId = (await appendMessage(db, "assistant", r.text, undefined, now())).id;
     return r;
   }
   const runner = client.beta.messages.toolRunner({
@@ -145,6 +167,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   let final: BetaMessage | undefined;
   for await (const message of runner) {
     final = message;
+    trace.model = message.model;
     const u = message.usage;
     usage.input += u.input_tokens;
     usage.output += u.output_tokens;
@@ -169,7 +192,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   else if (final.stop_reason === "tool_use") text = "I ran out of steps on that one. Can you break it into smaller requests?";
   else text = extractText(final) || "Done.";
 
-  await appendMessage(db, "assistant", text, undefined, now());
+  trace.assistantMessageId = (await appendMessage(db, "assistant", text, undefined, now())).id;
   return { text, stopReason: final?.stop_reason ?? null, costUsd, usage };
 }
 

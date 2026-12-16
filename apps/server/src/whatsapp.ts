@@ -25,7 +25,7 @@ import {
 } from "baileys";
 import type { Logger } from "pino";
 import QRCode from "qrcode";
-import { chunkText } from "./bot.ts";
+import { chunkText, whileTyping } from "./bot.ts";
 import { helpText } from "./help.ts";
 import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import type { RuntimeConfig } from "./config.ts";
@@ -343,8 +343,10 @@ export class WhatsAppRuntime {
   }
 
   private async agent(sock: WASocket, text: string, prefix?: string) {
-    if (this.ownerJid) await sock.sendPresenceUpdate("composing", this.ownerJid).catch(() => {});
-    const reply = await this.deps.onText(text);
+    // WhatsApp drops "typing…" after a few seconds: keep re-sending it until the reply is ready.
+    const jid = this.ownerJid;
+    const reply = await whileTyping(async () => (jid ? sock.sendPresenceUpdate("composing", jid) : undefined), () => this.deps.onText(text));
+    if (jid) await sock.sendPresenceUpdate("paused", jid).catch(() => {});
     await this.say(prefix ? `${prefix}\n\n${reply}` : reply);
   }
 

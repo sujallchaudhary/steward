@@ -6,7 +6,7 @@
  *   - the model judges usefulness; code decides delivery (quiet hours, modes, snooze, budget)
  */
 import { createHash } from "node:crypto";
-import { and, eq, gte, inArray, isNotNull, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lte, notInArray, or, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import { type MatterImpact, type ModeKind, matters, nudges } from "../db/schema.ts";
 import { type QuietHours, isQuietTime, nextDeliveryTime } from "../planning/quiet.ts";
@@ -154,12 +154,12 @@ export async function answerMatter(db: DB, idOrPrefix: string, answer: MatterAns
   return respondToMatter(db, id, answer, now);
 }
 
-/** Unsolicited messages sent since `since` (rituals excluded). */
+/** Unsolicited messages sent since `since` (rituals and failure alerts excluded). */
 export async function interruptsSince(db: DB, since: Date): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(nudges)
-    .where(and(gte(nudges.sentAt, since), ne(nudges.type, "ritual")));
+    .where(and(gte(nudges.sentAt, since), notInArray(nudges.type, ["ritual", "alert"])));
   return row?.n ?? 0;
 }
 
