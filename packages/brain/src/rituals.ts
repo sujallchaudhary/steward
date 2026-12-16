@@ -33,6 +33,7 @@ import { z } from "zod";
 import { memoryBlock } from "./context.ts";
 import { type LlmDeps, structured } from "./llm.ts";
 import { ROUTES } from "./models.ts";
+import { missedRemindersNote } from "./reminders.ts";
 
 export interface RitualResult {
   text: string;
@@ -116,7 +117,7 @@ ${lastEvening?.text ? `\nLast evening's check-out notes: ${lastEvening.text}` : 
       return { taskId: match && valid.has(shortId(match.id)) ? match.id : undefined, title: p.title, why: p.why };
     });
     const plan = await savePlan(deps.db, ctx.day, { priorities, rationale: `morning brief (${out.day_shape} day)` });
-    return { text: out.message + (await timetableFor(deps, ctx, plan)), fallback: false, priorities };
+    return { text: out.message + (await timetableFor(deps, ctx, plan)) + (await missedRemindersNote(deps, ctx.now, ctx.tz)), fallback: false, priorities };
   } catch {
     return deterministicBrief(deps, ctx);
   }
@@ -132,7 +133,7 @@ async function deterministicBrief(deps: LlmDeps, ctx: DayContext): Promise<Ritua
   if (ctx.dueNow.length) lines.push(`Due today: ${ctx.dueNow.map((t) => t.title).join("; ")}`);
   lines.push("(Simple brief today: smart replies are paused.)");
   const table = plan ? await timetableFor(deps, ctx, plan) : "";
-  return { text: lines.join("\n") + table, fallback: true, priorities };
+  return { text: lines.join("\n") + table + (await missedRemindersNote(deps, ctx.now, ctx.tz)), fallback: true, priorities };
 }
 
 // ---------- Evening check-out ----------

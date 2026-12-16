@@ -95,6 +95,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { type OpsContext, opsTools } from "./tools-ops.ts";
 import { CALENDAR_PROPOSAL_TOOLS, CALENDAR_READ_TOOLS, type CalendarAccess, calendarTools } from "./tools-calendar.ts";
+import { reminderTools } from "./tools-reminders.ts";
 
 export interface ToolContext {
   db: DB;
@@ -126,7 +127,7 @@ export const READ_ONLY_TOOLS = new Set([
   "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
   "list_feeds", "find_related", "read_conversation", ...CALENDAR_READ_TOOLS,
   "recall_status", "quiz_next", "quiz_check",
-  "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status",
+  "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status", "list_reminders",
 ]);
 
 /**
@@ -137,6 +138,7 @@ export const NOT_FOR_MCP = new Set([
   "update_manual", "save_note", "update_note", "respond_insight", "update_profile", "propose_focus_blocks", "remember", "retire_memory", ...CALENDAR_PROPOSAL_TOOLS,
   // Owner conversation only: outside actions, money, sign-in, memory, and messages to the user's phone.
   "decide_approval", "set_spending_limits", "dashboard_link", "restore_memory", "run_ritual",
+  "set_reminder", "cancel_reminder", // schedule or stop messages to the user's phone
 ]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -209,7 +211,7 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx)]);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx)]);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {

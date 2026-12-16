@@ -45,6 +45,7 @@ import {
 } from "@steward/core";
 import { type Button, type LlmDeps, startLearningSession } from "@steward/brain";
 import { eq } from "drizzle-orm";
+import { reminderButton } from "./reminders.ts";
 
 export interface ButtonDeps {
   db: DB;
@@ -246,6 +247,9 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
     const r = await recallButton(deps.db, ref, action, arg === "n", at);
     toast = r.toast;
     replies.push(...r.replies);
+  } else if (kind === "rm" && ref && action) {
+    // Reminders: rm:<id>:done|10|60|tom
+    toast = await reminderButton(deps.db, ref, action, at, await deps.tz());
   } else if (kind === "f" && ref && action) {
     const minutes = Number(arg) || 30;
     const until = addMinutesTo(at, minutes);

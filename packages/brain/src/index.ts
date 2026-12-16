@@ -15,3 +15,5 @@ export * from "./provider.ts";
 export * from "./discovery.ts";
 export * from "./reflect.ts";
 export * from "./tools-ops.ts";
+export * from "./reminders.ts";
+export * from "./tools-reminders.ts";

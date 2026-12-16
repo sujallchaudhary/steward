@@ -99,6 +99,7 @@ import {
   unpinBlock,
   appendMessage,
 } from "@steward/core";
+import { ReminderError, cancelReminder, reminderOverview } from "@steward/core";
 import { type LlmDeps, startLearningSession } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -537,6 +538,17 @@ export function createHttpApp(deps: HttpDeps) {
   api.patch("/tasks/:id", async (c) => {
     const b = await body(c, taskBody);
     return c.json(await updateTask(deps.db, c.req.param("id"), await toTaskInput(b), now()));
+  });
+
+  /** Reminders (Tasks page): upcoming, and the last week's fired / missed / cancelled ones. */
+  api.get("/reminders", async (c) => c.json(await reminderOverview(deps.db, now())));
+  api.post("/reminders/:id/cancel", async (c) => {
+    try {
+      return c.json(await cancelReminder(deps.db, c.req.param("id")));
+    } catch (err) {
+      if (err instanceof ReminderError) throw new HttpError(409, err.message);
+      throw err;
+    }
   });
 
   const goalBody = z.object({
