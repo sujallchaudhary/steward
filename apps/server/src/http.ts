@@ -189,6 +189,175 @@ export async function createLoginLink(db: DB, publicUrl: string, now = new Date(
   return `${publicUrl.replace(/\/$/, "")}/auth/callback?token=${token}`;
 }
 
+/** Status of every connector, as shown on the Connectors page (and told by Steward when asked). */
+export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system">, at: Date) {
+  const google = await deps.store.get("google");
+  const sys = deps.system?.status();
+  const tg = sys?.telegram;
+  const claude = sys?.claude;
+  const emb = sys?.embeddings;
+  const naceSet = Boolean(deps.config?.get("nace").apiKey);
+  return [
+    {
+      id: "telegram",
+      name: tg?.username ? `Telegram · @${tg.username}` : "Telegram",
+      status: !tg || tg.state === "off" ? "needs_setup" : tg.state === "error" ? "needs_reconnect" : tg.chatLinked ? "connected" : "needs_setup",
+      detail: !tg
+        ? "Configured on the server"
+        : tg.state === "off"
+          ? "Add your bot token from @BotFather to talk to Steward from your phone."
+          : tg.state === "error"
+            ? `Not running: ${tg.error ?? "unknown error"}`
+            : tg.chatLinked
+              ? "Linked to your private chat. Only that chat can talk to Steward."
+              : "Bot is running. Link your chat so Steward knows it's you.",
+      meta: tg ? { chatLinked: tg.chatLinked, chatLockedByEnv: tg.chatLockedByEnv, botState: tg.state } : undefined,
+    },
+    {
+      id: "claude",
+      name: "AI model · " + (claude?.label ?? "Claude API"),
+      status: !claude ? "connected" : claude.ready ? "connected" : "needs_setup",
+      detail: !claude
+        ? "Configured on the server"
+        : !claude.ready
+          ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
+          : claude.label.startsWith("Amazon Bedrock")
+            ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
+            : claude.label.startsWith("Claude API")
+              ? "Ready."
+              : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need Claude's web search: add a Claude API key for that step."}`,
+    },
+    {
+      id: "google",
+      name: "Google Calendar",
+      status: !googleConfigured(deps.google) ? "unavailable" : (google?.status ?? "disconnected"),
+      detail: !googleConfigured(deps.google)
+        ? "Add your Google OAuth client below to connect your calendar."
+        : google?.meta.email
+          ? `Signed in as ${String(google.meta.email)}`
+          : "Read-only access to your calendar",
+      meta: google
+        ? {
+            calendars: google.meta.calendars ?? ["primary"],
+            lastSyncAt: google.lastSyncAt,
+            lastError: google.meta.lastError ?? null,
+            timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
+            redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback`,
+          }
+        : { redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback` },
+    },
+    {
+      id: "memory",
+      name: "Semantic memory",
+      status: emb?.error ? "needs_setup" : emb?.model ? "connected" : "disconnected",
+      detail: emb?.error
+        ? emb.error
+        : emb?.model
+          ? `Finds related ideas by meaning (${emb.model.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
+          : "Off: recall uses keywords only. Choose Amazon Titan (your AWS account) or Voyage AI below.",
+    },
+    ...(sys?.whatsapp
+      ? [
+          {
+            id: "whatsapp",
+            name: sys.whatsapp.linkedNumber ? `WhatsApp · +${sys.whatsapp.linkedNumber}` : "WhatsApp",
+            status:
+              sys.whatsapp.state === "open"
+                ? "connected"
+                : sys.whatsapp.state === "off"
+                  ? "disconnected"
+                  : sys.whatsapp.state === "error"
+                    ? "needs_reconnect"
+                    : sys.whatsapp.state === "connecting"
+                      ? "needs_reconnect"
+                      : "needs_setup",
+            detail:
+              sys.whatsapp.state === "open"
+                ? `Message this number from +${sys.whatsapp.ownerNumber ?? "your number"}; Steward ignores everyone else.`
+                : sys.whatsapp.state === "off"
+                  ? "Talk to Steward on WhatsApp through a spare number linked as a device. Unofficial: the spare number could be banned."
+                  : sys.whatsapp.state === "connecting"
+                    ? "Reconnecting to WhatsApp…"
+                    : (sys.whatsapp.error ?? "Link the spare number to finish setup."),
+            meta: { whatsapp: sys.whatsapp },
+          },
+        ]
+      : []),
+    ...(deps.config
+      ? [
+          (() => {
+            const v = deps.config.get("voice");
+            const name = { off: "", openai: "OpenAI", groq: "Groq", "openai-compatible": "your own server" }[v.provider];
+            return {
+              id: "voice",
+              name: "Voice notes",
+              // OpenAI's client also reads OPENAI_API_KEY from the server environment; Groq needs a key here.
+              ...(() => {
+                const missingKey = (v.provider === "groq" && !v.apiKey) || (v.provider === "openai" && !v.apiKey && !process.env.OPENAI_API_KEY);
+                return {
+                  status: v.provider === "off" ? "disconnected" : missingKey ? "needs_setup" : "connected",
+                  detail:
+                    v.provider === "off"
+                      ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq or a local server."
+                      : missingKey
+                        ? `Add your ${name} API key to start transcribing.`
+                        : `Transcribed by ${name}${v.model ? ` (${v.model})` : ""}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
+                };
+              })(),
+            };
+          })(),
+        ]
+      : []),
+    {
+      id: "nace",
+      name: "Nace (fast decisions)",
+      status: naceSet ? "connected" : "disconnected",
+      detail: "Optional. Cheap calibrated yes/no checks before background work. Only anonymous features are sent.",
+    },
+    ...(await (async () => {
+      const devs = await listDevices(deps.db);
+      const entry = (kind: "mac" | "ios", id: string, name: string, detail: string) => {
+        const mine = devs.filter((d) => d.kind === kind);
+        const statuses = mine.map((d) => deviceStatus(d, at));
+        return {
+          id,
+          name,
+          status: mine.length === 0 ? "disconnected" : statuses.every((s) => s === "ok") ? "connected" : statuses.includes("never") ? "needs_setup" : "needs_reconnect",
+          detail: mine.length ? `${mine.length} device${mine.length > 1 ? "s" : ""}: ${mine.map((d) => d.name).join(", ")}` : detail,
+        };
+      };
+      const mcpClients = devs.filter((d) => d.kind === "mcp");
+      return [
+        {
+          id: "mcp",
+          name: "Claude Code & Claude Desktop (MCP)",
+          status: mcpClients.length ? "connected" : "disconnected",
+          detail: mcpClients.length
+            ? `${mcpClients.length} client${mcpClients.length > 1 ? "s" : ""}: ${mcpClients.map((d) => `${d.name} (${d.scope === "read" ? "read-only" : "read & write"})`).join(", ")}`
+            : "Ask Claude about your tasks, plan, learning and notes from your editor or desktop.",
+        },
+        entry("mac", "mac", "Mac activity (ActivityWatch + Screen Time)", "Apps, sites and iPhone Screen Time, summarised on your Mac. No titles or URLs leave it."),
+        entry("ios", "iphone", "iPhone Shortcuts", "Wake-up, Focus changes and distracting-app opens, in real time."),
+      ];
+    })()),
+    {
+      id: "youtube",
+      name: "YouTube Learn Later",
+      status: !googleConfigured(deps.google)
+        ? "unavailable"
+        : google?.status !== "connected"
+          ? "disconnected"
+          : ((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
+            ? "connected"
+            : "needs_reconnect",
+      detail:
+        google?.status === "connected" && !((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
+          ? "Reconnect Google to grant read-only YouTube access."
+          : 'Make a playlist named "Learn Later" on YouTube; new videos land in your learning backlog with their length.',
+    },
+  ];
+}
+
 export function createHttpApp(deps: HttpDeps) {
   const app = new Hono();
   const now = deps.now ?? (() => new Date());
@@ -763,174 +932,7 @@ export function createHttpApp(deps: HttpDeps) {
   });
 
   // ---------- Connectors ----------
-  api.get("/connectors", async (c) => {
-    const google = await deps.store.get("google");
-    const sys = deps.system?.status();
-    const tg = sys?.telegram;
-    const claude = sys?.claude;
-    const emb = sys?.embeddings;
-    const naceSet = Boolean(deps.config?.get("nace").apiKey);
-    return c.json([
-      {
-        id: "telegram",
-        name: tg?.username ? `Telegram · @${tg.username}` : "Telegram",
-        status: !tg || tg.state === "off" ? "needs_setup" : tg.state === "error" ? "needs_reconnect" : tg.chatLinked ? "connected" : "needs_setup",
-        detail: !tg
-          ? "Configured on the server"
-          : tg.state === "off"
-            ? "Add your bot token from @BotFather to talk to Steward from your phone."
-            : tg.state === "error"
-              ? `Not running: ${tg.error ?? "unknown error"}`
-              : tg.chatLinked
-                ? "Linked to your private chat. Only that chat can talk to Steward."
-                : "Bot is running. Link your chat so Steward knows it's you.",
-        meta: tg ? { chatLinked: tg.chatLinked, chatLockedByEnv: tg.chatLockedByEnv, botState: tg.state } : undefined,
-      },
-      {
-        id: "claude",
-        name: "AI model · " + (claude?.label ?? "Claude API"),
-        status: !claude ? "connected" : claude.ready ? "connected" : "needs_setup",
-        detail: !claude
-          ? "Configured on the server"
-          : !claude.ready
-            ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
-            : claude.label.startsWith("Amazon Bedrock")
-              ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
-              : claude.label.startsWith("Claude API")
-                ? "Ready."
-                : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need Claude's web search: add a Claude API key for that step."}`,
-      },
-      {
-        id: "google",
-        name: "Google Calendar",
-        status: !googleConfigured(deps.google) ? "unavailable" : (google?.status ?? "disconnected"),
-        detail: !googleConfigured(deps.google)
-          ? "Add your Google OAuth client below to connect your calendar."
-          : google?.meta.email
-            ? `Signed in as ${String(google.meta.email)}`
-            : "Read-only access to your calendar",
-        meta: google
-          ? {
-              calendars: google.meta.calendars ?? ["primary"],
-              lastSyncAt: google.lastSyncAt,
-              lastError: google.meta.lastError ?? null,
-              timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
-              redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback`,
-            }
-          : { redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback` },
-      },
-      {
-        id: "memory",
-        name: "Semantic memory",
-        status: emb?.error ? "needs_setup" : emb?.model ? "connected" : "disconnected",
-        detail: emb?.error
-          ? emb.error
-          : emb?.model
-            ? `Finds related ideas by meaning (${emb.model.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
-            : "Off: recall uses keywords only. Choose Amazon Titan (your AWS account) or Voyage AI below.",
-      },
-      ...(sys?.whatsapp
-        ? [
-            {
-              id: "whatsapp",
-              name: sys.whatsapp.linkedNumber ? `WhatsApp · +${sys.whatsapp.linkedNumber}` : "WhatsApp",
-              status:
-                sys.whatsapp.state === "open"
-                  ? "connected"
-                  : sys.whatsapp.state === "off"
-                    ? "disconnected"
-                    : sys.whatsapp.state === "error"
-                      ? "needs_reconnect"
-                      : sys.whatsapp.state === "connecting"
-                        ? "needs_reconnect"
-                        : "needs_setup",
-              detail:
-                sys.whatsapp.state === "open"
-                  ? `Message this number from +${sys.whatsapp.ownerNumber ?? "your number"}; Steward ignores everyone else.`
-                  : sys.whatsapp.state === "off"
-                    ? "Talk to Steward on WhatsApp through a spare number linked as a device. Unofficial: the spare number could be banned."
-                    : sys.whatsapp.state === "connecting"
-                      ? "Reconnecting to WhatsApp…"
-                      : (sys.whatsapp.error ?? "Link the spare number to finish setup."),
-              meta: { whatsapp: sys.whatsapp },
-            },
-          ]
-        : []),
-      ...(deps.config
-        ? [
-            (() => {
-              const v = deps.config.get("voice");
-              const name = { off: "", openai: "OpenAI", groq: "Groq", "openai-compatible": "your own server" }[v.provider];
-              return {
-                id: "voice",
-                name: "Voice notes",
-                // OpenAI's client also reads OPENAI_API_KEY from the server environment; Groq needs a key here.
-                ...(() => {
-                  const missingKey = (v.provider === "groq" && !v.apiKey) || (v.provider === "openai" && !v.apiKey && !process.env.OPENAI_API_KEY);
-                  return {
-                    status: v.provider === "off" ? "disconnected" : missingKey ? "needs_setup" : "connected",
-                    detail:
-                      v.provider === "off"
-                        ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq or a local server."
-                        : missingKey
-                          ? `Add your ${name} API key to start transcribing.`
-                          : `Transcribed by ${name}${v.model ? ` (${v.model})` : ""}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
-                  };
-                })(),
-              };
-            })(),
-          ]
-        : []),
-      {
-        id: "nace",
-        name: "Nace (fast decisions)",
-        status: naceSet ? "connected" : "disconnected",
-        detail: "Optional. Cheap calibrated yes/no checks before background work. Only anonymous features are sent.",
-      },
-      ...(await (async () => {
-        const at = now();
-        const devs = await listDevices(deps.db);
-        const entry = (kind: "mac" | "ios", id: string, name: string, detail: string) => {
-          const mine = devs.filter((d) => d.kind === kind);
-          const statuses = mine.map((d) => deviceStatus(d, at));
-          return {
-            id,
-            name,
-            status: mine.length === 0 ? "disconnected" : statuses.every((s) => s === "ok") ? "connected" : statuses.includes("never") ? "needs_setup" : "needs_reconnect",
-            detail: mine.length ? `${mine.length} device${mine.length > 1 ? "s" : ""}: ${mine.map((d) => d.name).join(", ")}` : detail,
-          };
-        };
-        const mcpClients = devs.filter((d) => d.kind === "mcp");
-        return [
-          {
-            id: "mcp",
-            name: "Claude Code & Claude Desktop (MCP)",
-            status: mcpClients.length ? "connected" : "disconnected",
-            detail: mcpClients.length
-              ? `${mcpClients.length} client${mcpClients.length > 1 ? "s" : ""}: ${mcpClients.map((d) => `${d.name} (${d.scope === "read" ? "read-only" : "read & write"})`).join(", ")}`
-              : "Ask Claude about your tasks, plan, learning and notes from your editor or desktop.",
-          },
-          entry("mac", "mac", "Mac activity (ActivityWatch + Screen Time)", "Apps, sites and iPhone Screen Time, summarised on your Mac. No titles or URLs leave it."),
-          entry("ios", "iphone", "iPhone Shortcuts", "Wake-up, Focus changes and distracting-app opens, in real time."),
-        ];
-      })()),
-      {
-        id: "youtube",
-        name: "YouTube Learn Later",
-        status: !googleConfigured(deps.google)
-          ? "unavailable"
-          : google?.status !== "connected"
-            ? "disconnected"
-            : ((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
-              ? "connected"
-              : "needs_reconnect",
-        detail:
-          google?.status === "connected" && !((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
-            ? "Reconnect Google to grant read-only YouTube access."
-            : 'Make a playlist named "Learn Later" on YouTube; new videos land in your learning backlog with their length.',
-      },
-    ]);
-  });
+  api.get("/connectors", async (c) => c.json(await connectorList(deps, now())));
   api.delete("/connectors/:provider", async (c) => {
     const provider = c.req.param("provider");
     if (provider !== "google") throw new HttpError(400, "unknown connector");
@@ -1021,6 +1023,7 @@ export function createHttpApp(deps: HttpDeps) {
             return `${r.duplicate ? "Already saved" : "Saved"}: "${r.item.title ?? url}" → ${r.item.status ?? "saved"}`;
           }
         : undefined,
+      ops: { limits: deps.config ? () => deps.config!.limits() : undefined, connections: () => connectorList(deps, now()) },
       onChange: () => deps.bus?.emit("all"),
     }),
   );

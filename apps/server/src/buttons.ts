@@ -18,6 +18,7 @@ import {
   syncRecallCards,
   completeMilestone,
   completeTask,
+  answerMatter,
   createTask,
   endMode,
   getProfile,
@@ -75,17 +76,15 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
     if (!m) return { toast: "That item no longer exists.", replies, follow: undefined };
     switch (action) {
       case "done":
-        if (m.taskId) await completeTask(deps.db, m.taskId, at);
-        await respondToMatter(deps.db, id, "done", at);
+        await answerMatter(deps.db, id, "done", at);
         toast = "✅ Marked done";
         break;
       case "later":
-        await respondToMatter(deps.db, id, { snoozeMinutes: 180 }, at);
+        await answerMatter(deps.db, id, { snoozeMinutes: 180 }, at);
         toast = "⏰ I'll bring it back in 3 hours";
         break;
       case "no":
-        await respondToMatter(deps.db, id, "not_useful", at);
-        await respondToMatter(deps.db, id, "dismiss", at);
+        await answerMatter(deps.db, id, "not_useful", at);
         toast = "Got it, fewer of these";
         break;
       case "focus":

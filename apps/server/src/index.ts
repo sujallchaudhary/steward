@@ -1,13 +1,13 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ClaudeClient, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ClaudeClient, type OpsContext, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
 import pino from "pino";
 import { createBot } from "./bot.ts";
 import { loadEnv } from "./env.ts";
-import { createHttpApp, createLoginLink } from "./http.ts";
+import { type SystemControl, connectorList, createHttpApp, createLoginLink } from "./http.ts";
 import type { GoogleConfig } from "./integrations/google.ts";
 import { IntegrationStore } from "./integrations/store.ts";
 import { type JobDeps, onWake, runDigest, runRitual, runWeeklyReview, startJobs } from "./jobs.ts";
@@ -154,6 +154,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => 
       recommend,
       requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
       semantic: semantic(),
+      ops,
     },
     text,
     meta,
@@ -263,6 +264,33 @@ await whatsapp.apply();
   bus.emit("all");
 });
 
+/** Controls behind the dashboard's settings forms. */
+const system: SystemControl = {
+  status: () => ({
+    claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchClient) || providerOf(claudeClient).webSearch },
+    embeddings: { model: embedder?.model ?? null, error: embeddingsError },
+    telegram: telegram.status(),
+    whatsapp: whatsapp.status(),
+  }),
+  linkTelegram: () => telegram.createLinkCode(),
+  linkWhatsApp: (phone) => whatsapp.startLinking(phone),
+  unlinkWhatsApp: () => whatsapp.unlink(),
+  unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
+  validateTelegramToken: validateBotToken,
+  // The smallest real request: proves the key/credentials, region or base URL, and model access.
+  testClaude: () => testConnection(client),
+};
+
+/** What the agent's ops tools may do on the server (tools-ops.ts): same paths as the dashboard and buttons. */
+const ops: OpsContext = {
+  ritual: (kind) => ritual(kind),
+  decideApproval: (id, d) => decide({ db, google, store })(id, d),
+  limits,
+  setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
+  connections: () => connectorList({ db, env, store, google, config, system }, new Date()),
+  loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+};
+
 const app = createHttpApp({
   db,
   env,
@@ -280,21 +308,7 @@ const app = createHttpApp({
   onWake: () => (jobDeps ? onWake(jobDeps) : Promise.resolve("not ready")),
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),
   config,
-  system: {
-    status: () => ({
-      claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchClient) || providerOf(claudeClient).webSearch },
-      embeddings: { model: embedder?.model ?? null, error: embeddingsError },
-      telegram: telegram.status(),
-      whatsapp: whatsapp.status(),
-    }),
-    linkTelegram: () => telegram.createLinkCode(),
-    linkWhatsApp: (phone) => whatsapp.startLinking(phone),
-    unlinkWhatsApp: () => whatsapp.unlink(),
-    unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
-    validateTelegramToken: validateBotToken,
-    // The smallest real request: proves the key/credentials, region or base URL, and model access.
-    testClaude: () => testConnection(client),
-  },
+  system,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 
