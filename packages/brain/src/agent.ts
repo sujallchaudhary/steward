@@ -2,10 +2,17 @@
  * The conversation agent: one user message in, one reply out.
  *
  * Request shape (append-only, cache-friendly):
- *   tools (stable) → system: [SYSTEM_PROMPT, Manual of Me (cache breakpoint)]
- *   → messages: [...recent plain-text turns, newest user turn, role:"system" state snapshot]
+ *   tools (stable) → system: [SYSTEM_PROMPT ◆1h, Manual of Me ◆1h]
+ *   → messages: [...replayed plain-text turns, newest user turn ◆1h, role:"system" state snapshot]
+ *   + top-level automatic breakpoint ◆1h (follows the tool loop's growing tail)
+ * ◆ = cache breakpoint (4, the maximum; one TTL so the longer-TTL-first rule always holds). On
+ * Bedrock the three explicit markers use the default 5-minute TTL and there is no automatic one
+ * (see `cachePolicy` in provider.ts).
  * Earlier turns are replayed as plain text only (no thinking blocks), so the history never carries
- * reasoning that could be invalidated by later edits.
+ * reasoning that could be invalidated by later edits. The replay window starts at a boundary that
+ * only jumps every `historyLimit` messages (`historyWindow`), so consecutive turns share a
+ * byte-identical prefix; the rolling checkpoint and automatic retrieval in the state snapshot cover
+ * what falls out of it.
  *
  * Guardrails here: input length cap, daily spend cap, iteration cap, refusal handling, usage logging.
  * (Per-tool guardrails, audit log included, live in tools.ts.)
@@ -15,24 +22,25 @@ import {
   type DB,
   appendMessage,
   getProfile,
+  historyWindow,
   localDate,
   localToDate,
-  recentMessages,
   recordUsage,
   spendSince,
 } from "@steward/core";
 import { type ModelMessage, generateText, stepCountIs, tool } from "ai";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
 import { ROUTES, estimateCostUsd } from "./models.ts";
-import { type AiBackend, type ClaudeClient, aiCostUsd, extrasFor, modelFor } from "./provider.ts";
+import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
+import { autoRecall } from "./retrieval.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
 
 export interface AgentDeps {
   db: DB;
   client: ClaudeClient;
   now?: () => Date;
-  /** How many past messages to replay. */
+  /** Replay window step: between `historyLimit + 1` and `2 × historyLimit` past messages are replayed. */
   historyLimit?: number;
   /** Hard cap on estimated LLM spend per local day (USD). */
   dailyBudgetUsd?: number;
@@ -103,8 +111,15 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
     };
   }
 
-  const history = await recentMessages(db, deps.historyLimit ?? 20);
+  const history = await historyWindow(db, deps.historyLimit ?? 20);
+  // Automatic retrieval (code only) runs before the new turn is stored, so it can't find itself;
+  // anything already in the replayed window is excluded.
+  const recalled = await autoRecall(
+    { db, now: at, tz: profile.timezone, semantic: deps.semantic, replayedFromId: history[0]?.id },
+    userText,
+  ).catch(() => "");
   await appendMessage(db, "user", userText, meta.telegramMessageId, at);
+  const state = await buildStateSnapshot(db, profile, at, { recalled });
 
   const route = ROUTES.chat;
   const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar };
@@ -113,7 +128,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
       system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, profile)}`,
       history: toHistory(history) as ModelMessage[],
       userText,
-      state: await buildStateSnapshot(db, profile, at),
+      state,
       tools: buildTools(toolCtx),
       maxTokens: route.maxTokens,
       record: (u) => recordUsage(db, { route: "chat", ...u }),
@@ -121,21 +136,24 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
     await appendMessage(db, "assistant", r.text, undefined, now());
     return r;
   }
+  const cache = cachePolicy(client);
   const runner = client.beta.messages.toolRunner({
     model: modelFor(client, route.model),
     max_tokens: route.maxTokens,
     output_config: { effort: route.effort },
     ...extrasFor(client),
+    ...(cache.auto && { cache_control: cache.auto }),
     max_iterations: 10,
     system: [
-      { type: "text", text: SYSTEM_PROMPT },
-      { type: "text", text: await memoryBlock(db, profile), cache_control: { type: "ephemeral" } },
+      { type: "text", text: SYSTEM_PROMPT, cache_control: cache.stable },
+      { type: "text", text: await memoryBlock(db, profile), cache_control: cache.stable },
     ],
     tools: buildTools(toolCtx),
     messages: [
       ...toHistory(history),
-      { role: "user", content: userText },
-      { role: "system", content: await buildStateSnapshot(db, profile, at) },
+      // Next turn this message is replayed as plain text; the marker isn't part of the cached bytes.
+      { role: "user", content: [{ type: "text", text: userText, cache_control: cache.tail }] },
+      { role: "system", content: state },
     ],
   });
 

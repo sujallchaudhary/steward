@@ -14,6 +14,7 @@
  * features (prompt caching, effort, refusal fallbacks, web search) don't apply there.
  */
 import Anthropic from "@anthropic-ai/sdk";
+import type { BetaCacheControlEphemeral } from "@anthropic-ai/sdk/resources/beta/messages";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -31,6 +32,11 @@ export interface ProviderInfo {
   label: string;
   webSearch: boolean;
   serverFallbacks: boolean;
+  /**
+   * 1-hour cache TTL and top-level automatic caching on the chat request. Off (absent) = explicit
+   * 5-minute markers only. On for the Claude API; off on Bedrock until verified on a live account.
+   */
+  extendedCache?: boolean;
 }
 
 /** A non-Claude model behind the Vercel AI SDK. */
@@ -137,7 +143,7 @@ export function aiCostUsd(ai: AiBackend, inputTokens: number, outputTokens: numb
   return (inputTokens * ai.price.inputPerM + outputTokens * ai.price.outputPerM) / 1_000_000;
 }
 
-const ANTHROPIC: ProviderInfo = { kind: "anthropic", label: "Claude API", webSearch: true, serverFallbacks: true };
+const ANTHROPIC: ProviderInfo = { kind: "anthropic", label: "Claude API", webSearch: true, serverFallbacks: true, extendedCache: true };
 
 export function createClaudeClient(cfg: ProviderConfig): ClaudeClient {
   if ((AI_SDK_KINDS as readonly string[]).includes(cfg.kind)) return aiClient(cfg as ProviderConfig & { kind: AiSdkKind });
@@ -201,6 +207,18 @@ export function modelFor(client: ClaudeClient, model: string): string {
 /** Request fields only some platforms accept. */
 export function extrasFor(client: ClaudeClient): { betas?: string[]; fallbacks?: "default" } {
   return providerOf(client).serverFallbacks ? { betas: [FALLBACK_BETA], fallbacks: "default" } : {};
+}
+
+/**
+ * Prompt-cache markers for the chat request (agent.ts). `stable` goes on the SYSTEM_PROMPT block
+ * (tools + system prompt) and on the memory block, `tail` on the newest user turn, `auto` is the
+ * top-level automatic breakpoint that follows the tool loop. All four share one TTL, so the
+ * "longer TTL first" rule holds wherever the automatic marker lands.
+ */
+export function cachePolicy(client: ClaudeClient): { stable: BetaCacheControlEphemeral; tail: BetaCacheControlEphemeral; auto?: BetaCacheControlEphemeral } {
+  if (!providerOf(client).extendedCache) return { stable: { type: "ephemeral" }, tail: { type: "ephemeral" } };
+  const hour: BetaCacheControlEphemeral = { type: "ephemeral", ttl: "1h" };
+  return { stable: hour, tail: hour, auto: hour };
 }
 
 export class FeatureUnavailableError extends Error {}

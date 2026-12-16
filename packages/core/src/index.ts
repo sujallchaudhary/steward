@@ -8,6 +8,7 @@ export * from "./services/goals.ts";
 export * from "./services/tasks.ts";
 export * from "./services/modes.ts";
 export * from "./services/messages.ts";
+export * from "./services/summaries.ts";
 export * from "./services/urgency.ts";
 export * from "./services/guardrails.ts";
 export * from "./planning/slots.ts";

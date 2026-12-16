@@ -116,8 +116,8 @@ describe("respond()", () => {
     const reply = await respond({ db, client: fakeClient, now }, "I want to run a 10k");
     expect(reply.text).toBe("Added your goal: Run a 10k.");
 
-    const msgs = captured!.messages as Array<{ role: string; content: string }>;
-    expect(msgs.at(-2)).toEqual({ role: "user", content: "I want to run a 10k" });
+    const msgs = captured!.messages as Array<{ role: string; content: unknown }>;
+    expect(msgs.at(-2)).toEqual({ role: "user", content: [{ type: "text", text: "I want to run a 10k", cache_control: { type: "ephemeral", ttl: "1h" } }] });
     expect(msgs.at(-1)?.role).toBe("system");
     expect(msgs.at(-1)?.content).toContain("Local date: 2026-12-16");
     expect(captured!.model).toBe("claude-opus-5-5");

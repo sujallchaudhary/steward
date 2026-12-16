@@ -207,6 +207,33 @@ export const messages = pgTable(
   (t) => [index("messages_created_idx").on(t.createdAt), index("messages_search_idx").using("gin", t.search)],
 );
 
+/**
+ * Summaries of the conversation, written in the background by the cheap model from user and
+ * assistant chat text only (never tool output, web/feed content or proactive sends).
+ * checkpoint = rolling summary of a stretch of messages · day = one per local day.
+ */
+export const SUMMARY_KINDS = ["checkpoint", "day"] as const;
+export type SummaryKind = (typeof SUMMARY_KINDS)[number];
+export const conversationSummaries = pgTable(
+  "conversation_summaries",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    kind: text("kind", { enum: SUMMARY_KINDS }).notNull(),
+    fromMessageId: bigint("from_message_id", { mode: "number" }).notNull(),
+    toMessageId: bigint("to_message_id", { mode: "number" }).notNull(),
+    /** Local date, for kind = day. */
+    day: date("day"),
+    content: text("content").notNull(),
+    createdAt: createdAt(),
+    search: tsvector("search").generatedAlwaysAs((): SQL => sql`to_tsvector('english', ${conversationSummaries.content})`),
+  },
+  (t) => [
+    index("conversation_summaries_kind_to_idx").on(t.kind, t.toMessageId),
+    uniqueIndex("conversation_summaries_day_uq").on(t.day),
+    index("conversation_summaries_search_idx").using("gin", t.search),
+  ],
+);
+
 // ---------- Day plans (each replan = new version) ----------
 /** A day's timetable as stored with the plan (minutes are local minutes of the day). */
 export interface StoredSchedule {

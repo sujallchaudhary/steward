@@ -68,6 +68,7 @@ import {
   saveCheckIn,
   savePlan,
   searchConversation,
+  searchSummaries,
   searchNotes,
   updateNote,
   createGoal,
@@ -1124,11 +1125,12 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           const zone = await tz();
           const from = i.from ? localToDate(i.from, "00:00", zone) : undefined;
           const to = i.to ? localToDate(i.to, "23:59", zone) : undefined;
-          const [found, convo, meaning] = await Promise.all([
+          const [found, convo, meaning, summaries] = await Promise.all([
             searchNotes(db, i.query, { kinds: i.kinds, tag: i.tag, from, to }),
             searchConversation(db, i.query, { from, to }),
             // Hybrid: also search by meaning (finds "that tutoring idea" even if you wrote "teach kids maths").
             semantic && i.query.trim() && !i.tag ? semantic.search(i.query).catch(() => []) : Promise.resolve([]),
+            i.kinds?.length || i.tag ? Promise.resolve([]) : searchSummaries(db, i.query, { from, to, limit: 3 }),
           ]);
           const lines: string[] = [];
           const seen = new Set(found.map((f) => f.note.id));
@@ -1138,6 +1140,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             );
           }
           for (const m of convo) lines.push(`• chat #${m.id} (${m.role}) [${formatLocalShort(m.createdAt, zone)}]: ${m.snippet}`);
+          for (const s of summaries) lines.push(`• ${s.kind === "day" ? `day summary ${s.day}` : "conversation checkpoint"} (messages #${s.fromMessageId}–#${s.toMessageId}): ${s.snippet}`);
           for (const h of meaning) {
             if ((h.kind === "note" && seen.has(h.refId)) || (from && h.createdAt < from) || (to && h.createdAt > to)) continue;
             lines.push(`• related by meaning (${Math.round(h.similarity * 100)}%) [${formatLocalShort(h.createdAt, zone)}] ${h.title}${h.text ? `: ${h.text.slice(0, 240)}` : ""}`);
