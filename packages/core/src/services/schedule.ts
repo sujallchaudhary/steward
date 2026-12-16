@@ -66,6 +66,15 @@ export function plannedFor(task: PlannableTask | null, pace: Pace, fallback = 45
   return { minutes: Math.min(240, Math.max(SLOT_MINUTES, snapUp(base * p.multiplier))), ...(p.bucket && { bucket: p.bucket }) };
 }
 
+/**
+ * Work left on a task for deadline risk: estimate (or a default by kind) × pace, on the grid, without the
+ * 4-hour cap a single day's block has (a 10-hour report is 10 hours of work, spread over days).
+ */
+export function workMinutes(task: PlannableTask, pace: Pace): number {
+  const base = task.estMin ?? DEFAULT_MINUTES[task.kind];
+  return Math.max(SLOT_MINUTES, snapUp(base * paceFor(task as PaceSubject, pace).multiplier));
+}
+
 /** Planned minutes for a task: its estimate (or a default by kind) × pace, on the 15-minute grid. */
 export function plannedMinutes(task: PlannableTask | null, pace: Pace, fallback = 45): number {
   return plannedFor(task, pace, fallback).minutes;
@@ -132,7 +141,7 @@ export async function energyProfile(db: DB, profile: Pick<Profile, "settings" | 
 }
 
 // ---------- The day's timetable ----------
-const energyOf = (t: Task | undefined, kind: ScheduleItem["kind"]): Energy =>
+export const energyOf = (t: Pick<Task, "energy" | "kind"> | undefined, kind: ScheduleItem["kind"]): Energy =>
   t?.energy ?? (kind === "learning" ? "medium" : t?.kind === "follow_up" ? "low" : t?.kind === "commitment" ? "medium" : "high");
 
 const minuteOf = (d: Date, ctx: DayContext) => {

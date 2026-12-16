@@ -28,6 +28,9 @@ import {
   minuteToHHmm,
   workEndFrom,
   renderSchedule,
+  getOutlook,
+  overcommitLines,
+  tentativeDayFor,
 } from "@steward/core";
 import { z } from "zod";
 import { memoryBlock } from "./context.ts";
@@ -64,12 +67,27 @@ const BriefSchema = z.object({
   message: z.string(),
 });
 
-/** Build and save the timetable for a fresh plan, and the lines to append to the message. */
+/**
+ * Build and save the timetable for a fresh plan, and the lines to append to the message. When today's work
+ * doesn't fit, the overcommitment guard says where the tentative week puts each item (code-built numbers).
+ */
 async function timetableFor(deps: LlmDeps, ctx: DayContext, plan: DayPlan): Promise<string> {
   const schedule = await buildSchedule(deps.db, { ...ctx, plan });
   await attachSchedule(deps.db, plan.id, schedule);
-  const table = renderSchedule(schedule, ctx.minuteNow);
-  return table ? `\n\nYour day:\n${table}` : "";
+  let guard = "";
+  if (schedule.unscheduled.length) {
+    try {
+      const outlook = await getOutlook(deps.db, { ...ctx, plan: { ...plan, schedule } });
+      const due = new Map([...ctx.ranked, ...ctx.dueNow].filter((t) => t.dueAt).map((t) => [t.id, localDate(t.dueAt!, ctx.tz)]));
+      const day = (u: { key: string; title: string }) => tentativeDayFor(outlook, u);
+      guard = overcommitLines(schedule, day, (u) => (due.get(u.key) ?? "9999") < (day(u) ?? ""));
+    } catch {
+      guard = ""; // the plain "Doesn't fit today" line below still says it
+    }
+  }
+  const table = renderSchedule(guard ? { blocks: schedule.blocks, unscheduled: [] } : schedule, ctx.minuteNow);
+  const body = [table, guard].filter(Boolean).join("\n");
+  return body ? `\n\nYour day:\n${body}` : "";
 }
 
 export async function morningBrief(deps: LlmDeps, now = (deps.now ?? (() => new Date()))()): Promise<RitualResult> {

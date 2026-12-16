@@ -11,6 +11,7 @@ import {
   setMode,
   updateProfile,
   updateTask,
+  upsertCalendarEvents,
 } from "@steward/core";
 import { createTestDb } from "@steward/core/testing";
 import { eq } from "drizzle-orm";
@@ -231,6 +232,21 @@ describe("rituals", () => {
     expect(seen).toMatch(/Free time left today: \d+h \d+m/);
     expect(seen).toMatch(/pace isn't learned yet/);
     expect(seen).toMatch(/Best focus hours: \d\d:\d\d–\d\d:\d\d \(assumed\)/);
+  });
+
+  it("overcommitment guard: what doesn't fit today gets a code-built line with its tentative day", async () => {
+    // Booked until 19:00; work ends 22:00 (an hour before bed): about 3 hours free today.
+    await upsertCalendarEvents(db, [{ id: "cal:day", calendarId: "cal", summary: "Workshop", start: at("2026-12-16T08:00:00"), end: at("2026-12-16T19:00:00") }]);
+    const a = await createTask(db, { title: "Write proposal", estMin: 120 });
+    const b = await createTask(db, { title: "Tax filing", estMin: 90 });
+    const { client } = fakeClient(() => ({
+      day_shape: "stacked",
+      priorities: [{ task_id: a.id.slice(0, 8), title: "Write proposal", why: "x" }, { task_id: b.id.slice(0, 8), title: "Tax filing", why: "y" }],
+      message: "Stacked day.",
+    }));
+    const r = await morningBrief({ db, client }, at("2026-12-16T08:00:00"));
+    expect(r.text).toMatch(/Doesn't fit today \(≈\d.* of work, ≈\d.* free\):\n• Tax filing \(≈90 min\) → tentatively Thu/);
+    expect(r.text).not.toMatch(/Doesn't fit today: /); // the guard replaces the plain line
   });
 
   it("falls back to a deterministic brief and check-out when the model is unavailable", async () => {

@@ -12,6 +12,7 @@ import {
   remember,
   retireMemory,
 } from "@steward/core";
+import { deadlineRisks, getOutlook, renderOutlook } from "@steward/core";
 import { attachSchedule, buildSchedule, hhmmToMinute, minuteToHHmm, parseClockRange, pinBlock, renderSchedule, reschedule, unpinBlock } from "@steward/core";
 import {
   RECALL_RATINGS,
@@ -143,7 +144,7 @@ export function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZod
 export const READ_ONLY_TOOLS = new Set([
   "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
   "list_feeds", "find_related", "read_conversation", ...CALENDAR_READ_TOOLS,
-  "recall_status", "quiz_next", "quiz_check",
+  "recall_status", "quiz_next", "quiz_check", "schedule_outlook",
   "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status", "list_reminders",
   "watch_list",
 ]);
@@ -666,6 +667,19 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
     }),
 
     defineTool({
+      name: "schedule_outlook",
+      description:
+        "The next 7 days: today's committed timetable plus a tentative plan for each later day (built in code from deadlines, estimates × pace and free calendar time), what won't fit before its deadline, and deadline risk per task (on track / at risk / won't fit). Later days are tentative and not on the calendar. Use for 'what does my week look like', 'when will I get to X', 'can I make the deadline'.",
+      inputSchema: z.object({}),
+      run: () =>
+        guard(async () => {
+          const ctx = await buildDayContext(db, now());
+          const [outlook, risks] = await Promise.all([getOutlook(db, ctx), deadlineRisks(db, ctx)]);
+          return renderOutlook(outlook, risks, ctx.tz);
+        }),
+    }),
+
+    defineTool({
       name: "free_options",
       description: "Options for a window of free time: best-fitting task, time on a neglected goal, and intentional rest.",
       inputSchema: z.object({ minutes: z.number().int().min(5).max(480), energy: z.enum(ENERGY_LEVELS).optional() }),
@@ -1074,7 +1088,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
 
     defineTool({
       name: "mute_nudge_type",
-      description: "Turn a kind of proactive nudge off or back on (due_soon, follow_up, free_gap, plan_slipping, goal_neglected, drift, learning_stalled). High-impact items still get through.",
+      description: "Turn a kind of proactive nudge off or back on (due_soon, follow_up, free_gap, plan_slipping, goal_neglected, drift, learning_stalled, deadline_risk, heartbeat). High-impact items still get through.",
       inputSchema: z.object({ type: z.enum(MATTER_TYPES), muted: z.boolean() }),
       run: (i) =>
         guard(async () => {

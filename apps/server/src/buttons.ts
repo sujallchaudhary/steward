@@ -24,7 +24,14 @@ import {
   completeMilestone,
   completeTask,
   answerMatter,
+  buildDayContext,
   createTask,
+  formatLocalShort,
+  minuteToHHmm,
+  planTaskSoon,
+  tasks,
+  updateTask,
+  weekdayShort,
   endMode,
   getProfile,
   learningItems,
@@ -260,6 +267,9 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
     toast = r.toast;
     replies.push(...r.replies);
     follow = r.follow;
+  } else if (kind === "dl" && ref && action) {
+    // Deadline risk: dl:<task>:plan|move|drop
+    toast = await deadlineButton(deps, ref, action, at);
   } else if (kind === "f" && ref && action) {
     const minutes = Number(arg) || 30;
     const until = addMinutesTo(at, minutes);
@@ -280,6 +290,43 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
   }
 
   return { toast, replies, follow };
+}
+
+// ---------- Deadline risk (deterministic, no model call) ----------
+async function deadlineButton(deps: ButtonDeps, ref: string, action: string, at: Date): Promise<string> {
+  const taskId = await resolveTaskId(deps.db, ref).catch(() => null);
+  const [task] = taskId ? await deps.db.select().from(tasks).where(eq(tasks.id, taskId)) : [];
+  if (!task) return "That task no longer exists.";
+  const [m] = await deps.db.select().from(matters).where(eq(matters.key, `deadline_risk:${task.id}`));
+  const close = async () => {
+    if (!m) return;
+    await respondToMatter(deps.db, m.id, "useful", at);
+    await respondToMatter(deps.db, m.id, "done", at);
+  };
+  if (task.status === "done" || task.status === "dropped") {
+    await close();
+    return `“${clip(task.title, 60)}” is already ${task.status === "done" ? "done" : "dropped"}.`;
+  }
+  const tz = await deps.tz();
+  if (action === "plan") {
+    const r = await planTaskSoon(deps.db, await buildDayContext(deps.db, at), task.id);
+    await close();
+    if (r.where === "later") return `📅 Planned for ${weekdayShort(r.date)} ${r.date} (tentative; see the week on Today)`;
+    if (r.where === "today") return r.block ? `📅 On today's timetable: ${minuteToHHmm(r.block.start)}–${minuteToHHmm(r.block.end)}` : "Added to today's plan, but it doesn't fit in the time left. Move the deadline?";
+    return "That task is already closed.";
+  }
+  if (action === "move") {
+    const due = addMinutesTo(task.dueAt ?? at, 24 * 60);
+    await updateTask(deps.db, task.id, { dueAt: due }, at);
+    await close();
+    return `➡ Deadline moved to ${formatLocalShort(due, tz)} (tell me if you want a different date)`;
+  }
+  if (action === "drop") {
+    await updateTask(deps.db, task.id, { status: "dropped" }, at);
+    await close();
+    return `🗑 Dropped “${clip(task.title, 60)}”`;
+  }
+  return "Unknown action";
 }
 
 // ---------- Spaced recall (deterministic, no model call) ----------

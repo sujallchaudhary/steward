@@ -330,6 +330,22 @@ export const schedulePins = pgTable(
   (t) => [index("schedule_pins_date_idx").on(t.date)],
 );
 
+/**
+ * The tentative week (services/outlook.ts): one row per later local day (today stays the committed
+ * plan). Blocks have the stored timetable's shape (incl. `why`). Never written to the calendar.
+ * `input_hash` covers everything it was built from, so reading it is cheap until something changes.
+ */
+export const scheduleOutlook = pgTable("schedule_outlook", {
+  date: date("date").primaryKey(),
+  blocks: jsonb("blocks").$type<StoredSchedule["blocks"]>().notNull().default([]),
+  /** Work that can't make its deadline by this day, or (last day) doesn't fit this week at all. */
+  unscheduled: jsonb("unscheduled").$type<Array<{ key: string; title: string; minutes: number; reason: string; taskId?: string }>>().notNull().default([]),
+  freeMinutes: integer("free_minutes").notNull().default(0),
+  plannedMinutes: integer("planned_minutes").notNull().default(0),
+  inputHash: text("input_hash").notNull(),
+  computedAt: ts("computed_at").notNull().defaultNow(),
+});
+
 // ---------- Reminders (fire at an exact minute, with a run ledger) ----------
 /** message = send the text as is · prompt = at fire time, Steward answers the stored instruction. */
 export const REMINDER_KINDS = ["message", "prompt"] as const;

@@ -4,18 +4,19 @@
  */
 import { and, eq, inArray, isNotNull, lte, notInArray, or } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
-import { type MatterImpact, tasks } from "../db/schema.ts";
+import { type MatterImpact, reminders, tasks } from "../db/schema.ts";
 import { formatLocalShort } from "../time.ts";
 import type { MatterCandidate } from "./matters.ts";
 import type { DayContext } from "./today.ts";
 import { minuteToHHmm } from "../planning/slots.ts";
 import { CATEGORIES, isCategory } from "../planning/categories.ts";
 import { recentUnplannedLeisure } from "./activity.ts";
+import { deadlineRisks, riskSummary } from "./outlook.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift", "learning_stalled"] as const;
+export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift", "learning_stalled", "deadline_risk"] as const;
 /**
  * Every matter type the user can mute or see. `heartbeat` (brain/src/heartbeat.ts) is created by the
  * reflective heartbeat, not by detectMatters, so it stays out of DETECTOR_TYPES (resolveMissing would close it).
@@ -40,8 +41,15 @@ export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCand
         or(eq(tasks.kind, "commitment"), inArray(tasks.priority, [1, 2]), lte(tasks.dueAt, new Date(now.getTime() + 6 * HOUR))),
       ),
     );
+  // A pending reminder linked to the task already covers it: no second nudge.
+  const reminded = soon.length
+    ? new Set(
+        (await db.select({ taskId: reminders.taskId }).from(reminders).where(and(eq(reminders.status, "pending"), inArray(reminders.taskId, soon.map((t) => t.id))))).map((r) => r.taskId),
+      )
+    : new Set<string | null>();
   for (const t of soon) {
     if (t.snoozedUntil && t.snoozedUntil > now) continue;
+    if (reminded.has(t.id)) continue;
     const until = t.dueAt!.getTime() - now.getTime();
     const lead = t.kind === "commitment" ? 36 * HOUR : 24 * HOUR;
     if (until > lead) continue;
@@ -163,6 +171,22 @@ export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCand
       deadline: null,
       evidence: { week: Math.floor(days / 7) },
       summary: `Learning track "${t.title}" hasn't moved in ${days} days`,
+    });
+  }
+  // 8. Deadline risk: remaining work vs free time before the deadline (earliest deadline first, in code).
+  //    Evidence is only task, status and due date, so it speaks again only when one of those changes.
+  for (const r of await deadlineRisks(db, ctx)) {
+    if (r.status === "on_track") continue;
+    const until = r.due.getTime() - now.getTime();
+    const impact: MatterImpact = r.status === "wont_fit" ? (until < 6 * HOUR ? "high" : "medium") : until < DAY ? "medium" : "low";
+    out.push({
+      key: `deadline_risk:${r.taskId}`,
+      type: "deadline_risk",
+      impact,
+      deadline: r.due,
+      taskId: r.taskId,
+      evidence: { task: r.taskId, status: r.status, due: r.due },
+      summary: riskSummary(r, tz),
     });
   }
   return out;

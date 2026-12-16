@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, cn } from "../components/ui.tsx";
 import { type Overview, type Reminder, type RemindersOverview, type Task, type TaskKind, api } from "../lib/api.ts";
 import { dayTime } from "../lib/format.ts";
+import { RiskBadge, useRisks } from "../components/Week.tsx";
 
 const TABS = [
   { id: "open", label: "Open", query: "" },
@@ -39,6 +40,7 @@ export function Tasks() {
       void qc.invalidateQueries();
     },
   });
+  const risks = useRisks();
   const update = useMutation({
     mutationFn: (v: { id: string; status: Task["status"] }) => api.patch(`/api/tasks/${v.id}`, { status: v.status }),
     onSuccess: () => qc.invalidateQueries(),
@@ -118,6 +120,7 @@ export function Tasks() {
                     )}
                   </p>
                 </div>
+                {t.status !== "done" && <RiskBadge risk={risks.get(t.id)} />}
                 {PRIORITY[t.priority] && <Badge tone={PRIORITY[t.priority]!.tone}>{PRIORITY[t.priority]!.label}</Badge>}
                 {t.kind !== "task" && <Badge tone="accent">{t.kind === "commitment" ? "promise" : "waiting"}</Badge>}
                 <Badge>{t.status}</Badge>
