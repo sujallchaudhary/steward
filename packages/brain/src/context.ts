@@ -14,10 +14,12 @@ import {
   currentMode,
   formatLocal,
   formatLocalShort,
+  learningSessionState,
   listGoals,
   localDate,
   rankedOpenTasks,
   shortId,
+  untrusted,
 } from "@steward/core";
 
 export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): Promise<string> {
@@ -59,6 +61,17 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): P
   if (weekly.length) lines.push("", `This week's priorities (agreed in the weekly review): ${weekly.map((p, i) => `${i + 1}. ${p.title}`).join("  ")}`);
   const day = await buildDayContext(db, now);
   lines.push("", renderDay(day, { short: true }));
+  const learning = await learningSessionState(db, now);
+  if (learning.inProgress.length || learning.awaitingTakeaway.length) {
+    // Titles and generated questions derive from external page metadata: data, not instructions.
+    const rows = [
+      ...learning.inProgress.map((i) => `• learning now ${shortId(i.id)} "${i.title}"${i.sessionGoal ? ` · session goal: ${i.sessionGoal}` : ""}`),
+      ...learning.awaitingTakeaway.map(
+        (i) => `• finished, awaiting takeaway ${shortId(i.id)} "${i.title}"${i.checkQuestions.length ? ` · check questions: ${i.checkQuestions.map((q, n) => `${n + 1}) ${q}`).join(" ")}` : ""}`,
+      ),
+    ];
+    lines.push("", "Learning sessions:", untrusted("learning items", rows.join("\n")));
+  }
   const eveningTime = profile.settings.eveningCheckoutTime;
   if (!day.eveningCheckInDone && formatLocal(now, tz).slice(-5) >= eveningTime) {
     lines.push("Evening check-out is open: when the user reflects on the day, record it with save_check_in.");

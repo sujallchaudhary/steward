@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Check, Circle, ExternalLink, GraduationCap, Inbox, Lightbulb, Link2, Pause, Play, Plus, Sparkles, X } from "lucide-react";
+import { BookOpen, Check, Circle, ExternalLink, GraduationCap, Inbox, Lightbulb, Link2, Pause, Play, Plus, Sparkles, Target, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, Textarea, cn } from "../components/ui.tsx";
 import { type LearningItem, type LearningResponse, type Track, api } from "../lib/api.ts";
@@ -89,8 +89,20 @@ function ItemRow({ item, showTrack, tracks }: { item: LearningItem; showTrack?: 
             setFinishing(false);
           }}
         >
-          <Input autoFocus placeholder="One thing you'll remember (optional)" value={takeaway} onChange={(e) => setTakeaway(e.target.value)} />
-          <Button type="submit" variant="primary">Done</Button>
+          <div className="min-w-0 flex-1">
+            {item.checkQuestions.length > 0 && (
+              <ol className="mb-1.5 list-decimal space-y-0.5 pl-4 text-xs text-stone-600 dark:text-stone-300">
+                {item.checkQuestions.map((q, i) => <li key={i}>{q}</li>)}
+              </ol>
+            )}
+            <Input
+              autoFocus
+              placeholder={item.checkQuestions.length ? "Answer in your own words (optional)" : "One thing you'll remember (optional)"}
+              value={takeaway}
+              onChange={(e) => setTakeaway(e.target.value)}
+            />
+          </div>
+          <Button type="submit" variant="primary" className="self-end">Done</Button>
         </form>
       )}
       <ErrorNote error={update.error} />
@@ -107,6 +119,8 @@ function TrackCard({ t, items }: { t: LearningResponse["overview"]["tracks"][num
   const pause = useMutation({ mutationFn: () => api.patch(`/api/learning/tracks/${t.id}`, { status: "paused" }), onSuccess: () => qc.invalidateQueries() });
   const suggest = useMutation({ mutationFn: () => api.post<LearningItem[]>(`/api/learning/tracks/${t.id}/suggest`), onSuccess: () => qc.invalidateQueries({ queryKey: ["learning"] }) });
   const queue = items.filter((i) => i.trackId === t.id && (i.status === "queued" || i.status === "in_progress"));
+  const session = queue.find((i) => i.status === "in_progress" && i.sessionGoal);
+  const unlinked = queue.filter((i) => i.milestoneIndex === null || !t.roadmap[i.milestoneIndex]);
   const done = t.roadmap.filter((m) => m.done).length;
   return (
     <Card className="flex flex-col">
@@ -118,28 +132,68 @@ function TrackCard({ t, items }: { t: LearningResponse["overview"]["tracks"][num
         <Badge tone={queue.length >= 5 ? "warn" : "neutral"}>{queue.length}/5 queued</Badge>
       </div>
       {t.why && <p className="mb-3 text-sm text-stone-600 dark:text-stone-400">{t.why}</p>}
+      {session && (
+        <div className="mb-3 rounded-[14px] bg-accent-soft px-3 py-2 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-950/40 dark:ring-amber-900">
+          <p className="mb-0.5 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.06em] text-amber-800 dark:text-amber-200">
+            <Target className="size-3" /> Session goal
+          </p>
+          <p className="text-sm text-stone-800 dark:text-stone-100">{session.sessionGoal}</p>
+          <p className="mt-0.5 truncate text-xs text-stone-500 dark:text-stone-400">{session.title}</p>
+        </div>
+      )}
       {t.roadmap.length > 0 && (
         <div className="mb-3">
           <div className="mb-1.5 flex items-center gap-2 text-xs text-stone-500">
-            Roadmap {done}/{t.roadmap.length}
+            <span className="tabular-nums">Roadmap {done}/{t.roadmap.length}</span>
             <div className="h-1.5 flex-1 rounded-full bg-stone-100 dark:bg-stone-800">
               <div className="h-1.5 rounded-full bg-violet-500" style={{ width: `${(done / t.roadmap.length) * 100}%` }} />
             </div>
           </div>
-          <ul className="space-y-1">
-            {t.roadmap.map((m, i) => (
-              <li key={i}>
-                <button className="flex items-center gap-2 text-left text-sm" onClick={() => toggle.mutate({ i, done: m.done })}>
-                  {m.done ? <Check className="size-3.5 text-emerald-600" /> : <Circle className="size-3.5 text-stone-300" />}
-                  <span className={cn(m.done && "text-stone-400 line-through")}>{m.title}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <ol className="space-y-1">
+            {t.roadmap.map((m, i) => {
+              const current = i === t.currentMilestone;
+              const mine = queue.filter((q) => q.milestoneIndex === i);
+              const counts = t.milestoneItems[i] ?? { open: 0, done: 0 };
+              const ready = current && counts.open === 0 && counts.done > 0;
+              return (
+                <li key={i} className={cn("rounded-[10px]", current && "bg-accent-soft/60 px-2 py-1.5 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-950/30 dark:ring-amber-900")}>
+                  <div className="flex items-center gap-2">
+                    <button className="flex min-w-0 items-center gap-2 text-left text-sm" onClick={() => toggle.mutate({ i, done: m.done })} title={m.done ? "Reopen" : "Mark done"}>
+                      {m.done ? <Check className="size-3.5 shrink-0 text-emerald-600" /> : <Circle className={cn("size-3.5 shrink-0", current ? "text-accent" : "text-stone-300")} />}
+                      <span className={cn(m.done && "text-stone-400 line-through", current && "font-medium")}>{m.title}</span>
+                    </button>
+                    {current && <Badge tone="accent">Now</Badge>}
+                    {(counts.open > 0 || counts.done > 0) && (
+                      <span className="ml-auto shrink-0 text-xs tabular-nums text-stone-500">
+                        {counts.done} done{counts.open ? ` · ${counts.open} open` : ""}
+                      </span>
+                    )}
+                  </div>
+                  {ready && (
+                    <p className="mt-1 flex flex-wrap items-center gap-2 pl-5 text-xs text-stone-600 dark:text-stone-300">
+                      Everything for this milestone is finished.
+                      <Button size="sm" onClick={() => toggle.mutate({ i, done: false })}>Mark done</Button>
+                    </p>
+                  )}
+                  {current && !ready && mine.length === 0 && <p className="mt-0.5 pl-5 text-xs text-stone-500">Nothing queued for this milestone yet. Try Suggest next.</p>}
+                  {mine.length > 0 && <ul className="divide-y divide-stone-100 pl-5 dark:divide-stone-800">{mine.map((it) => <ItemRow key={it.id} item={it} />)}</ul>}
+                </li>
+              );
+            })}
+          </ol>
         </div>
       )}
       <div className="border-t border-stone-100 pt-2 dark:border-stone-800">
-        {queue.length ? <ul className="divide-y divide-stone-100 dark:divide-stone-800">{queue.map((i) => <ItemRow key={i.id} item={i} />)}</ul> : <Empty>Queue empty.</Empty>}
+        {t.roadmap.length === 0 ? (
+          queue.length ? <ul className="divide-y divide-stone-100 dark:divide-stone-800">{queue.map((i) => <ItemRow key={i.id} item={i} />)}</ul> : <Empty>Queue empty.</Empty>
+        ) : unlinked.length ? (
+          <>
+            <p className="pt-1 text-[11px] font-medium uppercase tracking-[0.06em] text-stone-500">Not tied to a milestone</p>
+            <ul className="divide-y divide-stone-100 dark:divide-stone-800">{unlinked.map((i) => <ItemRow key={i.id} item={i} />)}</ul>
+          </>
+        ) : (
+          !queue.length && <Empty>Queue empty.</Empty>
+        )}
       </div>
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-3 text-xs text-stone-500">
         <Button size="sm" onClick={() => suggest.mutate()} loading={suggest.isPending} title="Searches the web for the next milestone; suggestions wait for your OK">

@@ -49,6 +49,7 @@ import {
   learningOverview,
   listLearningItems,
   listTracks,
+  milestoneReadyToClose,
   updateLearningItem,
   updateTrack,
   untrusted,
@@ -658,9 +659,11 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           const lines: string[] = [];
           for (const t of o.tracks) {
             lines.push(`Track ${shortId(t.id)} "${t.title}"${t.why ? ` (why: ${t.why})` : ""} · ${t.queued} queued, ${t.backlog} in backlog, ${t.doneThisWeek} done this week`);
-            t.roadmap.forEach((m, i) => lines.push(`  ${i}. [${m.done ? "x" : " "}] ${m.title}`));
+            t.roadmap.forEach((m, i) => lines.push(`  ${i}. [${m.done ? "x" : " "}] ${m.title}${i === t.currentMilestone ? " ← current" : ""}`));
             for (const it of queue.filter((q) => q.trackId === t.id)) {
-              lines.push(`  • ${it.status} ${shortId(it.id)} ${it.type}: ${it.title}${it.estMin ? ` (${it.estMin}m)` : ""}`);
+              lines.push(
+                `  • ${it.status} ${shortId(it.id)} ${it.type}: ${it.title}${it.estMin ? ` (${it.estMin}m)` : ""}${it.milestoneIndex !== null ? ` · milestone ${it.milestoneIndex}` : ""}${it.status === "in_progress" && it.sessionGoal ? ` · session goal: ${it.sessionGoal}` : ""}`,
+              );
             }
           }
           if (!o.tracks.length) lines.push("No active learning tracks yet.");
@@ -750,7 +753,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
     defineTool({
       name: "update_learning_item",
       description:
-        "Update a learning item: start it (in_progress), finish it (done), move it to the queue or backlog, drop it, accept/reject a suggestion (queued/rejected), change its track, or record the user's takeaway and 1-5 rating.",
+        "Update a learning item: start it (in_progress), finish it (done), move it to the queue or backlog, drop it, accept/reject a suggestion (queued/rejected), change its track or roadmap milestone, or record the user's takeaway and 1-5 rating.",
       inputSchema: z.object({
         id: z.string(),
         status: z.enum(LEARNING_ITEM_STATUSES).optional(),
@@ -759,6 +762,12 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
         takeaway_quote: z.string().optional().describe("Required with takeaway: a verbatim quote from the user's message it's based on"),
         rating: z.number().int().min(1).max(5).optional(),
         est_min: z.number().int().min(1).optional(),
+        milestone_index: z.number().int().min(0).nullable().optional().describe("0-based roadmap milestone this item serves (from learning_status)"),
+        recall_question: z
+          .string()
+          .max(300)
+          .optional()
+          .describe("Optional, with takeaway: the question the recall card should ask (usually the item's first check question)"),
       }),
       run: (i) =>
         guard(async () => {
@@ -771,10 +780,23 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           const it = await updateLearningItem(
             db,
             i.id,
-            { status: i.status, trackId: i.track_id, takeaway: i.takeaway, rating: i.rating, estMin: i.est_min },
+            {
+              status: i.status,
+              trackId: i.track_id,
+              takeaway: i.takeaway,
+              rating: i.rating,
+              estMin: i.est_min,
+              milestoneIndex: i.milestone_index,
+              recallQuestion: i.recall_question,
+            },
             now(),
           );
-          return `${shortId(it.id)} "${it.title}" → ${it.status}${it.takeaway ? ` · takeaway saved` : ""}`;
+          const offer = i.status === "done" ? await milestoneReadyToClose(db, it.id) : null;
+          return `${shortId(it.id)} "${it.title}" → ${it.status}${it.takeaway ? ` · takeaway saved` : ""}${
+            offer
+              ? `\nNothing else is open for milestone ${offer.index} "${offer.title}" of track ${shortId(offer.trackId)}: ask the user whether to mark it done (update_track complete_milestones).`
+              : ""
+          }`;
         }),
     }),
 

@@ -407,6 +407,13 @@ export const learningItems = pgTable(
     rating: integer("rating"),
     /** Why it was suggested (recommendations only). */
     reason: text("reason"),
+    /** 0-based index into the track's roadmap this item serves (defaults to the current milestone). */
+    milestoneIndex: integer("milestone_index"),
+    /** Set when a session starts: a concrete goal tied to the milestone, and 2 questions to check it. */
+    sessionGoal: text("session_goal"),
+    checkQuestions: jsonb("check_questions").$type<string[]>().notNull().default([]),
+    /** Optional question for the item's recall card (usually the first check question). */
+    recallQuestion: text("recall_question"),
     startedAt: ts("started_at"),
     finishedAt: ts("finished_at"),
     createdAt: createdAt(),

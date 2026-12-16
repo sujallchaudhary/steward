@@ -89,6 +89,7 @@ import {
   retireMemory,
   reschedule,
 } from "@steward/core";
+import { type LlmDeps, startLearningSession } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -154,6 +155,8 @@ export interface HttpDeps {
   capture?: (url: string, note: string | null) => Promise<{ item: unknown; duplicate: boolean }>;
   /** Research suggestions for a track (isolated web-search pipeline). */
   recommend?: (trackId: string) => Promise<unknown[]>;
+  /** Cheap model for learning session goals. Absent = deterministic plan. */
+  llm?: () => LlmDeps | undefined;
   /** Gated actions: send an approval request, and decide one. */
   requestApproval?: (approvalId: string, summary: string) => Promise<void>;
   decideApproval?: (id: string, decision: "approve" | "decline") => Promise<unknown>;
@@ -673,9 +676,15 @@ export function createHttpApp(deps: HttpDeps) {
         trackId: z.string().nullable().optional(),
         takeaway: z.string().max(1000).nullable().optional(),
         rating: z.number().int().min(1).max(5).nullable().optional(),
+        milestoneIndex: z.number().int().min(0).nullable().optional(),
       }),
     );
-    return c.json(await updateLearningItem(deps.db, c.req.param("id"), b, now()));
+    const { status, ...rest } = b;
+    if (status !== "in_progress") return c.json(await updateLearningItem(deps.db, c.req.param("id"), b, now()));
+    // Starting from the dashboard gets the same session goal + check questions as the chat button.
+    if (Object.values(rest).some((v) => v !== undefined)) await updateLearningItem(deps.db, c.req.param("id"), rest, now());
+    const { item } = await startLearningSession({ db: deps.db, llm: deps.llm?.() }, c.req.param("id"), now());
+    return c.json(item);
   });
   const trackBody = z.object({
     title: z.string().min(1).max(120),
