@@ -18,7 +18,7 @@ beforeAll(async () => {
   await updateProfile(db, { timezone: "Asia/Kolkata" });
   app = createHttpApp({
     db,
-    env: { APP_SECRET: SECRET, PUBLIC_URL: "https://s.example.com", DAILY_LLM_BUDGET_USD: 2, PROACTIVE_DAILY_BUDGET_USD: 0.5, NACE_API_KEY: undefined, TELEGRAM_ALLOWED_CHAT_ID: 1 },
+    env: { APP_SECRET: SECRET, PUBLIC_URL: "https://s.example.com" },
     store: new IntegrationStore(db, SECRET),
     google: { publicUrl: "https://s.example.com" },
     log: pino({ level: "silent" }),

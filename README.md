@@ -48,7 +48,7 @@ Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
 
 ## Where Claude runs
 
-Set `STEWARD_PROVIDER=anthropic` (the Claude API) or `STEWARD_PROVIDER=bedrock` (Amazon Bedrock, on your AWS credits, using the SDK's official Bedrock client). Everything works on both, except learning recommendations: they use web search, which Bedrock doesn't offer, so on Bedrock they use the Claude API for that one step if `ANTHROPIC_API_KEY` is also set. Server-side refusal fallbacks are Claude-API-only; Steward handles refusals itself either way. See `.env.example`.
+Choose under **Connectors → Claude**: the Claude API, or Amazon Bedrock (on your AWS credits, using the SDK's official Bedrock client; enter a region plus a Bedrock API key or access keys, or leave them empty to use the server's AWS profile or role). Everything works on both, except learning recommendations: they use web search, which Bedrock doesn't offer, so on Bedrock they use the Claude API for that one step if a Claude API key is also saved. Server-side refusal fallbacks are Claude-API-only; Steward handles refusals itself either way. Changes apply immediately, without a restart.
 
 ## Try the dashboard (no setup)
 
@@ -63,17 +63,30 @@ This uses demo data and in-memory Postgres; no Docker or Telegram needed. Open o
 Requirements: Node 24+, Docker Desktop (running).
 
 ```bash
-cp .env.example .env          # TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, APP_SECRET (openssl rand -base64 32)
+cp .env.example .env          # only APP_SECRET (openssl rand -base64 32), DATABASE_URL, PUBLIC_URL
 npm install
 npm run db:up                 # Postgres on localhost:5432
 npm run web:build             # dashboard (served by the server at :8080)
-npm run dev                   # migrates, starts bot + jobs + http :8080
+npm run dev                   # migrates, starts jobs + http :8080, prints a one-time setup link
 ```
 
-1. Message your bot. It replies with your chat id. Put it in `TELEGRAM_ALLOWED_CHAT_ID` and restart.
-2. Say hi to start onboarding.
-3. Send `/login` for a one-time dashboard link.
-4. Optional: connect Google Calendar on the Connectors page (needs `GOOGLE_CLIENT_ID`/`SECRET`, see `.env.example`).
+1. Open the setup link from the log (or run `npm run login-link`).
+2. **Connectors → Claude:** paste a Claude API key, or choose Amazon Bedrock and enter a region and credentials. Press "Test connection".
+3. **Connectors → Telegram:** paste your bot token from @BotFather, then press "Link Telegram" and tap Start in Telegram. No chat ids to copy.
+4. **Optional:** WhatsApp (below), Google Calendar (paste the OAuth client in its card), semantic memory, Nace, and the spending caps under Settings.
+5. Say hi to start onboarding.
+
+Settings are stored encrypted with `APP_SECRET` and apply without a restart. Any of them can still be set in `.env` instead: an env var wins, and the dashboard shows that field as read-only.
+
+### WhatsApp (unofficial, on a spare number)
+
+Steward can also live on WhatsApp as a **linked device** (like WhatsApp Web) on a second number. You message that number from your primary number; Steward ignores everyone else.
+
+1. **Connectors → WhatsApp → Settings:** turn it on, enter *your* primary number, and choose where briefs and nudges go.
+2. Press **Link spare number** and scan the QR code with the spare phone (WhatsApp → Settings → Linked devices → Link a device). A pairing code works too.
+3. Message the spare number from your phone. Buttons arrive as numbered options: reply `1`, `2` or `3`.
+
+This uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial client. WhatsApp's terms don't allow unofficial clients, and numbers that run bots can be banned, so **never link your main number**. The session is stored encrypted in Postgres; "Unlink number" logs Steward out.
 
 Working on the UI: set `PUBLIC_URL=http://localhost:5173`, then run `npm run web:dev` next to `npm run dev`.
 
@@ -127,3 +140,5 @@ infra/ scripts/   Docker, Caddy, backups, demo preview
 - **Thinking blocks:** the history is replayed as plain text, so Claude never receives altered earlier reasoning.
 - **External actions** (calendar writes) need your explicit approval. Approvals are claimed atomically and run once. A run interrupted by a restart is marked "uncertain", never retried blindly.
 - **MCP:** separate per-client tokens (read or full scope), rate-limited. Tools that edit memory or write to external services aren't exposed over MCP.
+- **Settings:** credentials entered in the dashboard are AES-GCM encrypted with `APP_SECRET`, are write-only (never sent back to the browser), and changes are logged by field name only. A Telegram chat is linked only with a single-use code from the signed-in dashboard.
+- **WhatsApp:** only the configured owner number gets through (WhatsApp's private LIDs are resolved back to the number). Groups, status updates and channels are dropped before they reach Steward.

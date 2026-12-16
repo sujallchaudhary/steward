@@ -25,10 +25,14 @@ apt-get install -y age            # optional: encrypted backups
 As `deploy`, create `/opt/steward/.env` from `.env.example` with production values:
 - `PUBLIC_URL=https://your-domain`
 - a strong `POSTGRES_PASSWORD`
-- `APP_SECRET` (generate with `openssl rand -base64 32`)
-- the bot token and your chat id
-- `ANTHROPIC_API_KEY`
-- optionally the Google OAuth client and `BACKUP_AGE_RECIPIENT`
+- `APP_SECRET` (generate with `openssl rand -base64 32`; back it up, since saved credentials can't be decrypted without it)
+- optionally `BACKUP_AGE_RECIPIENT`
+
+Everything else (Claude, Telegram, WhatsApp, Google, spending caps) is set up in the dashboard after the first deploy. Sign in with the link the server prints on first start (`docker compose logs server | grep "Set up Steward"`), or run:
+```bash
+docker compose -f /opt/steward/infra/docker-compose.yml exec server node --import tsx apps/server/src/cli/login-link.ts
+```
+Variables you'd rather keep in `.env` still work and lock the matching dashboard field.
 
 Point your domain's DNS at the server. The first deploy brings up Caddy, which gets the HTTPS certificate automatically.
 

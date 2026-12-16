@@ -8,10 +8,28 @@ import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedroc
 import type { Embedder } from "@steward/core";
 import { fromIni } from "@aws-sdk/credential-providers";
 
-export type EmbeddingsProvider = "bedrock" | "voyage" | "off";
+export type EmbeddingsProvider = "auto" | "bedrock" | "voyage" | "off";
 
-export function bedrockEmbedder(opts: { region: string; profile?: string }): Embedder {
-  const client = new BedrockRuntimeClient({ region: opts.region, ...(opts.profile && { credentials: fromIni({ profile: opts.profile }) }) });
+export interface AwsAuth {
+  region: string;
+  profile?: string;
+  /** Bedrock API key (bearer token); takes precedence. */
+  apiKey?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+}
+
+export function bedrockEmbedder(opts: AwsAuth): Embedder {
+  const client = new BedrockRuntimeClient({
+    region: opts.region,
+    ...(opts.apiKey
+      ? { token: async () => ({ token: opts.apiKey! }), authSchemePreference: ["httpBearerAuth"] }
+      : opts.accessKeyId && opts.secretAccessKey
+        ? { credentials: { accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey } }
+        : opts.profile
+          ? { credentials: fromIni({ profile: opts.profile }) }
+          : {}),
+  });
   const modelId = "amazon.titan-embed-text-v2:0";
   return {
     model: `bedrock:${modelId}:512`,
@@ -57,23 +75,21 @@ export function voyageEmbedder(apiKey: string): Embedder {
   };
 }
 
-export function createEmbedder(env: {
-  EMBEDDINGS_PROVIDER?: EmbeddingsProvider;
-  STEWARD_PROVIDER: "anthropic" | "bedrock";
-  AWS_REGION?: string;
-  AWS_PROFILE?: string;
-  VOYAGE_API_KEY?: string;
+/** Build the embedder from resolved settings (dashboard or env). Throws with a readable reason when misconfigured. */
+export function createEmbedder(cfg: {
+  provider: EmbeddingsProvider;
+  claudeProvider: "anthropic" | "bedrock";
+  voyageApiKey?: string;
+  aws: Omit<AwsAuth, "region"> & { region?: string };
 }): Embedder | null {
-  const kind: EmbeddingsProvider =
-    env.EMBEDDINGS_PROVIDER ?? (env.STEWARD_PROVIDER === "bedrock" ? "bedrock" : env.VOYAGE_API_KEY ? "voyage" : "off");
+  const kind = cfg.provider === "auto" ? (cfg.claudeProvider === "bedrock" ? "bedrock" : cfg.voyageApiKey ? "voyage" : "off") : cfg.provider;
   if (kind === "bedrock") {
-    const region = env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
-    if (!region) throw new Error("EMBEDDINGS_PROVIDER=bedrock needs AWS_REGION");
-    return bedrockEmbedder({ region, profile: env.AWS_PROFILE });
+    if (!cfg.aws.region) throw new Error("Titan embeddings need an AWS region (Connectors → Claude)");
+    return bedrockEmbedder({ ...cfg.aws, region: cfg.aws.region });
   }
   if (kind === "voyage") {
-    if (!env.VOYAGE_API_KEY) throw new Error("EMBEDDINGS_PROVIDER=voyage needs VOYAGE_API_KEY");
-    return voyageEmbedder(env.VOYAGE_API_KEY);
+    if (!cfg.voyageApiKey) throw new Error("Voyage embeddings need a Voyage API key");
+    return voyageEmbedder(cfg.voyageApiKey);
   }
   return null;
 }

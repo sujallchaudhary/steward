@@ -32,6 +32,8 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **MCP** (`apps/server/src/mcp.ts`): tools in `NOT_FOR_MCP` (memory edits, approvals) are never exposed; read tokens get only `READ_ONLY_TOOLS`. New tools must be classified in `tools.ts`.
 - **Semantic memory** (`core/services/semantic.ts`): embeddings are indexed in the background by content hash. Search must keep working with embeddings off (keyword fallback).
 - **Evals**: run `npm run eval` before changing prompts, tools or models, and compare with `evals/baseline.json`.
+- **Runtime config** (`apps/server/src/config.ts`): only bootstrap settings (DATABASE_URL, APP_SECRET, PUBLIC_URL, PORT) come from env. Everything else is a field in `SECTIONS`, stored encrypted and editable in the dashboard; an env var with the field's name overrides and locks it. Read values through `config.get()` / `config.limits()` at use time (never capture them at startup), and rebuild clients in the `config.onChange` listener in `index.ts`. Secrets are write-only: `view()` never returns them.
+- **Channels**: Telegram (`telegram.ts` runtime + `bot.ts`) and WhatsApp (`whatsapp.ts`, Baileys linked device). Button actions live in `buttons.ts` (`handleButton`), shared by both; WhatsApp shows buttons as numbered options. Proactive sends go through the channel router in `index.ts`, then `recordingNotifier`. Only the owner gets through on either channel; keep the owner checks and the group/status filters.
 - **Design system**: `docs/brand-guidelines.md` + `apps/web/design-tokens.json`. Tailwind's stone/amber/emerald/red/sky ramps are remapped to brand ramps in `index.css`; use them and the `--surface` / `--hairline` vars, not raw hex. Page titles use `font-display` via `PageHeader`.
 
 ## Deploy

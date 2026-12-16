@@ -50,8 +50,15 @@ export const cronAt = (hhmm: string) => {
   return `${m ?? 0} ${h ?? 8} * * *`;
 };
 
+export interface Limits {
+  dailyBudgetUsd: number;
+  proactiveBudgetUsd: number;
+}
+
 export interface JobDeps {
-  env: Env;
+  env: Pick<Env, "DATABASE_URL" | "NACE_API_KEY">;
+  /** Spending caps, read live (editable in the dashboard). */
+  limits: () => Limits;
   db: DB;
   client: ClaudeClient;
   notifier: Notifier;
@@ -78,7 +85,7 @@ export async function runRitual(deps: JobDeps, kind: "morning" | "evening", now 
   const mode = await currentMode(deps.db, now);
   if (mode && (mode.kind === "paused" || mode.kind === "off")) return `skipped (${mode.kind})`;
 
-  const llm = { db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD };
+  const llm = { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd };
   const result: RitualResult = kind === "morning" ? await morningBrief(llm, now) : await eveningCheckout(llm, now);
   const buttons =
     kind === "morning"
@@ -114,14 +121,14 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
 
   await boss.work(QUEUES.tick, async () => {
     const decider = createDecider(
-      { db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD },
+      { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
       { naceApiKey: await naceKey(deps), onError: (d, err) => log.warn({ decider: d, err: String(err) }, "decider failed") },
     );
     const report = await observerTick({
       db: deps.db,
       client: deps.client,
-      dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD,
-      proactiveBudgetUsd: deps.env.PROACTIVE_DAILY_BUDGET_USD,
+      dailyBudgetUsd: deps.limits().dailyBudgetUsd,
+      proactiveBudgetUsd: deps.limits().proactiveBudgetUsd,
       decider,
       notify: deps.notifier,
       log: (msg, data) => log.warn(data, msg),
@@ -140,7 +147,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await boss.schedule(QUEUES.classify, "*/30 * * * *");
   await boss.schedule(QUEUES.maintenance, "30 3 * * *");
   await boss.work(QUEUES.classify, async () => {
-    const n = await classifyUnknown({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD });
+    const n = await classifyUnknown({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd });
     if (n) log.info({ labelled: n }, "classified new apps/sites");
   });
   if (googleConfigured(deps.google)) await boss.schedule(QUEUES.youtube, "*/30 * * * *");
@@ -191,7 +198,7 @@ export async function syncLearnLater(deps: JobDeps): Promise<number> {
   let added = 0;
   for (const url of urls.filter((u) => !known.has(u)).slice(0, 20)) {
     await captureLink(
-      { db: deps.db, client: deps.client, google: deps.google, store: deps.store, log: deps.log, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD },
+      { db: deps.db, client: deps.client, google: deps.google, store: deps.store, log: deps.log, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
       url,
       { source: "youtube" },
     );
@@ -204,7 +211,7 @@ export async function syncLearnLater(deps: JobDeps): Promise<number> {
 export async function runWeeklyReview(deps: JobDeps, now = new Date()): Promise<string> {
   const mode = await currentMode(deps.db, now);
   if (mode?.kind === "paused") return "skipped (paused)";
-  const r = await weeklyReview({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD }, now);
+  const r = await weeklyReview({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd }, now);
   const key = `ritual:weekly:${r.weekStart}`;
   if (await nudgeSent(deps.db, key)) return "already sent";
   const id = await deps.notifier.send(
@@ -232,7 +239,7 @@ export async function runDigest(deps: JobDeps, now = new Date()): Promise<string
   const mode = await currentMode(deps.db, now);
   if (mode?.kind === "paused") return "skipped (paused)";
   await syncFeeds(deps.db, now);
-  const { items, considered } = await weeklyDigest({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD }, now);
+  const { items, considered } = await weeklyDigest({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd }, now);
   if (!items.length) return considered ? `nothing worth it out of ${considered}` : "no new items (add sources on the Learning page)";
   const lines = items.map((i, n) => `${n + 1}. ${i.title}${i.estMin ? ` (${i.estMin}m)` : ""}\n   ${i.reason ?? ""}${i.url ? `\n   ${i.url}` : ""}`);
   await deps.notifier.send(`📬 This week's picks (${items.length} of ${considered} new items):\n\n${lines.join("\n\n")}`, [

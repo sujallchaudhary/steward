@@ -55,6 +55,13 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - Source: https://github.com/nichtlegacy/screentime (pinned commit c25696a). License: MIT.
 - Users install it separately; `apps/mac-agent/src/screentime.ts` only reads its SQLite output (read-only).
 
+## Baileys (dependency, used as-is)
+- Source: https://github.com/WhiskeySockets/Baileys (npm `baileys`, pinned). License: MIT.
+- Unofficial WhatsApp Web client for the WhatsApp channel. `apps/server/src/integrations/whatsapp-auth.ts` follows the record layout of its `useMultiFileAuthState`, stored in Postgres instead of files.
+
+## nod (WhatsApp pattern, no code)
+- The linked-device design (encrypted session in Postgres, single allowed number with LID resolution, dropping groups/status, backoff reconnects, time-boxed linking) follows nod's WhatsApp "linked" mode. Written independently.
+
 ## Fraunces and Inter (fonts, used as-is)
 - Sources: https://github.com/undercasetype/Fraunces and https://github.com/rsms/inter, installed via Fontsource packages.
 - License: SIL Open Font License 1.1. The fonts are bundled unmodified into the dashboard build.

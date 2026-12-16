@@ -129,6 +129,11 @@ export function SignIn() {
           <code className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[13px] text-stone-800 ring-1 ring-[var(--hairline)] dark:bg-stone-800 dark:text-stone-200">/login</code>{" "}
           to your Steward bot on Telegram and open the one-time link it sends.
         </p>
+        <p className="mt-4 text-[12.5px] leading-relaxed text-stone-500">
+          Setting up for the first time? Open the sign-in link printed in the server log, or run{" "}
+          <code className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[12px] text-stone-700 ring-1 ring-[var(--hairline)] dark:bg-stone-800 dark:text-stone-300">npm run login-link</code>{" "}
+          on the server.
+        </p>
       </div>
     </div>
   );

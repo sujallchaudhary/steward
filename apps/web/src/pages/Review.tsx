@@ -95,7 +95,9 @@ function DaysChart({ r }: { r: ReviewResponse }) {
 function Priorities({ ws, plan, title }: { ws: string; plan: WeeklyPlan | null; title: string }) {
   const qc = useQueryClient();
   const [items, setItems] = useState<string[]>([]);
-  useEffect(() => setItems(plan?.priorities.map((p) => p.title) ?? []), [plan]);
+  useEffect(() => {
+    setItems(plan?.priorities.map((p) => p.title) ?? []);
+  }, [plan]);
   const save = useMutation({
     mutationFn: (accepted: boolean) =>
       api.put(`/api/weekly-plan/${ws}`, { priorities: items.filter((t) => t.trim()).map((t) => ({ title: t.trim(), ...(plan?.priorities.find((p) => p.title === t) ?? {}) })), accepted }),

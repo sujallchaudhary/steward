@@ -589,6 +589,16 @@ export const embeddings = pgTable(
 );
 
 // ---------- Integrations & auth ----------
+/**
+ * WhatsApp linked-device session (Baileys auth state): credentials and Signal keys, one row per
+ * key, each AES-GCM encrypted with APP_SECRET. Deleting the rows unlinks the device.
+ */
+export const whatsappAuth = pgTable("whatsapp_auth", {
+  id: text("id").primaryKey(),
+  dataEnc: text("data_enc").notNull(),
+  updatedAt: updatedAt(),
+});
+
 export const integrations = pgTable("integrations", {
   provider: text("provider").primaryKey(),
   /** Encrypted JSON blob (AES-GCM with APP_SECRET). */

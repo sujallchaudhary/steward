@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Calendar, Code2, CheckCircle2, CircleDashed, Gauge, Laptop, RefreshCw, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { Bot, Brain, Calendar, Code2, CheckCircle2, CircleDashed, ExternalLink, Gauge, Laptop, MessageCircle, RefreshCw, Settings2, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorNote, Input, PageHeader, Select, Spinner } from "../components/ui.tsx";
-import { type Connector, type Device, api } from "../lib/api.ts";
+import { ConfigForm } from "../components/ConfigForm.tsx";
+import { type ConfigSection, type Connector, type Device, type WhatsAppStatus, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { useQueryParam } from "../lib/router.tsx";
 
@@ -12,6 +13,8 @@ const ICONS: Record<string, typeof Bot> = {
   claude: Sparkles,
   google: Calendar,
   nace: Gauge,
+  memory: Brain,
+  whatsapp: MessageCircle,
   mac: Laptop,
   iphone: Smartphone,
   youtube: MonitorPlay,
@@ -154,20 +157,130 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
   );
 }
 
+/** Which settings section each connector card edits. */
+const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp" };
+
+function TelegramLink({ c }: { c: Connector }) {
+  const qc = useQueryClient();
+  const link = useMutation({ mutationFn: () => api.post<{ code: string; url: string | null; expiresInMin: number }>("/api/config/telegram/link") });
+  const unlink = useMutation({ mutationFn: () => api.del("/api/config/telegram/link"), onSuccess: () => qc.invalidateQueries() });
+  if (c.meta?.botState !== "running") return null;
+  if (c.meta.chatLinked) {
+    return c.meta.chatLockedByEnv ? null : (
+      <Button size="sm" variant="ghost" onClick={() => unlink.mutate()} loading={unlink.isPending} title="Steward stops answering that chat until you link again">
+        Unlink chat
+      </Button>
+    );
+  }
+  return (
+    <div className="w-full">
+      {link.data ? (
+        <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm ring-1 ring-inset ring-amber-200/70 dark:bg-amber-950/40 dark:ring-amber-900">
+          {link.data.url && (
+            <Button variant="primary" size="sm" onClick={() => window.open(link.data!.url!, "_blank", "noopener")}>
+              <ExternalLink className="size-3.5" /> Open Telegram and press Start
+            </Button>
+          )}
+          <p className="text-xs text-stone-600 dark:text-stone-400">
+            Or send <code className="rounded bg-white px-1 py-0.5 dark:bg-stone-900">/link {link.data.code}</code> to your bot. The code works once, for {link.data.expiresInMin} minutes. This page updates when it's linked.
+          </p>
+        </div>
+      ) : (
+        <Button variant="primary" onClick={() => link.mutate()} loading={link.isPending}>
+          <Bot className="size-4" /> Link Telegram
+        </Button>
+      )}
+      <ErrorNote error={link.error ?? unlink.error} />
+    </div>
+  );
+}
+
+function WhatsAppLink({ initial }: { initial: WhatsAppStatus }) {
+  const qc = useQueryClient();
+  const [phone, setPhone] = useState("");
+  const [usePhone, setUsePhone] = useState(false);
+  const live = useQuery({
+    queryKey: ["wa-status"],
+    queryFn: () => api.get<WhatsAppStatus>("/api/config/whatsapp/status"),
+    initialData: initial,
+    // Poll while linking so the QR code refreshes and the card flips to "connected" when you scan.
+    refetchInterval: (q) => (q.state.data?.state === "linking" || q.state.data?.state === "connecting" ? 2000 : false),
+  });
+  const st = live.data ?? initial;
+  const link = useMutation({
+    mutationFn: () => api.post<WhatsAppStatus>("/api/config/whatsapp/link", usePhone && phone.trim() ? { phone: phone.trim() } : {}),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["wa-status"] }),
+  });
+  const unlink = useMutation({ mutationFn: () => api.del("/api/config/whatsapp/link"), onSuccess: () => qc.invalidateQueries() });
+  useEffect(() => {
+    if (st.state === "open") void qc.invalidateQueries({ queryKey: ["connectors"] });
+  }, [st.state, qc]);
+
+  if (st.state === "off") return null;
+  if (st.state === "open" || st.state === "connecting") {
+    return (
+      <Button size="sm" variant="ghost" onClick={() => unlink.mutate()} loading={unlink.isPending} title="Logs Steward out of WhatsApp on the spare number">
+        Unlink number
+      </Button>
+    );
+  }
+  return (
+    <div className="w-full space-y-3">
+      {st.state === "linking" ? (
+        <div className="rounded-xl bg-stone-50 p-4 text-sm ring-1 ring-inset ring-[var(--hairline)] dark:bg-stone-900/60">
+          <p className="font-medium">On the phone with the spare number</p>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[13px] text-stone-600 dark:text-stone-400">
+            <li>Open WhatsApp → Settings → Linked devices → Link a device</li>
+            <li>{st.pairingCode ? "Choose “Link with phone number instead” and enter this code:" : "Scan this code:"}</li>
+          </ol>
+          {st.pairingCode ? (
+            <p className="mt-3 font-mono text-2xl font-semibold tracking-[0.3em]">{st.pairingCode}</p>
+          ) : st.qr ? (
+            <img src={st.qr} alt="WhatsApp linking QR code" className="mt-3 size-56 rounded-lg bg-white p-2" />
+          ) : (
+            <p className="mt-3 text-xs text-stone-500">Getting a code from WhatsApp…</p>
+          )}
+          <p className="mt-2 text-[11.5px] text-stone-500">The code refreshes by itself. This window closes after 5 minutes.</p>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" onClick={() => link.mutate()} loading={link.isPending}>
+              <MessageCircle className="size-4" /> Link spare number
+            </Button>
+            <label className="flex items-center gap-1.5 text-xs text-stone-500">
+              <input type="checkbox" checked={usePhone} onChange={(e) => setUsePhone(e.target.checked)} /> use a pairing code instead of a QR code
+            </label>
+          </div>
+          {usePhone && <Input placeholder="Spare number with country code, e.g. +44 7700 900123" value={phone} onChange={(e) => setPhone(e.target.value)} />}
+        </>
+      )}
+      <ErrorNote error={link.error ?? unlink.error} />
+    </div>
+  );
+}
+
+function ClaudeTest() {
+  const test = useMutation({ mutationFn: () => api.post<{ ok: boolean; detail: string }>("/api/config/claude/test") });
+  return (
+    <>
+      <Button size="sm" onClick={() => test.mutate()} loading={test.isPending} title="Sends one tiny request (a fraction of a cent)">
+        Test connection
+      </Button>
+      {test.data && <p className={test.data.ok ? "w-full text-xs text-emerald-700 dark:text-emerald-400" : "w-full text-xs text-red-600"}>{test.data.ok ? "✓ " : "✗ "}{test.data.detail}</p>}
+    </>
+  );
+}
+
 function ConnectorCard({ c }: { c: Connector }) {
   const qc = useQueryClient();
   const Icon = ICONS[c.id] ?? Sparkles;
-  const [naceKey, setNaceKey] = useState("");
   const [showCals, setShowCals] = useState(false);
+  const section = SECTION[c.id];
+  const needsAttention = c.status === "needs_setup" || c.status === "unavailable" || c.status === "needs_reconnect";
+  const [showSettings, setShowSettings] = useState(needsAttention && c.id !== "nace");
   const disconnect = useMutation({ mutationFn: () => api.del(`/api/connectors/${c.id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["connectors"] }) });
   const sync = useMutation({ mutationFn: () => api.post<{ events: number }>("/api/connectors/google/sync"), onSuccess: () => qc.invalidateQueries() });
-  const saveNace = useMutation({
-    mutationFn: () => api.put("/api/connectors/nace", { apiKey: naceKey.trim() }),
-    onSuccess: () => {
-      setNaceKey("");
-      void qc.invalidateQueries({ queryKey: ["connectors"] });
-    },
-  });
 
   return (
     <Card className="flex flex-col">
@@ -212,26 +325,29 @@ function ConnectorCard({ c }: { c: Connector }) {
             <Button size="sm" variant="danger" onClick={() => disconnect.mutate()}>Disconnect</Button>
           </>
         )}
-        {c.id === "nace" && c.status !== "connected" && (
-          <form
-            className="flex w-full gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveNace.mutate();
-            }}
-          >
-            <Input type="password" placeholder="nace_sk_…" value={naceKey} onChange={(e) => setNaceKey(e.target.value)} autoComplete="off" />
-            <Button variant="primary" type="submit" loading={saveNace.isPending} disabled={!naceKey.trim()}>Save</Button>
-          </form>
-        )}
-        {c.id === "nace" && c.status === "connected" && (
-          <Button size="sm" variant="danger" onClick={() => disconnect.mutate()}>Remove key</Button>
+        {c.id === "telegram" && <TelegramLink c={c} />}
+        {c.id === "claude" && <ClaudeTest />}
+        {c.id === "whatsapp" && c.meta?.whatsapp && <WhatsAppLink initial={c.meta.whatsapp} />}
+        {section && (
+          <Button size="sm" variant="ghost" onClick={() => setShowSettings(!showSettings)} aria-expanded={showSettings}>
+            <Settings2 className="size-3.5" /> {showSettings ? "Hide settings" : "Settings"}
+          </Button>
         )}
       </div>
       {sync.data && <p className="mt-2 text-xs text-stone-500">Synced {sync.data.events} events.</p>}
       {showCals && c.id === "google" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
       {(c.id === "mac" || c.id === "iphone" || c.id === "mcp") && <Devices kind={c.id === "mac" ? "mac" : c.id === "iphone" ? "ios" : "mcp"} />}
-      <ErrorNote error={disconnect.error ?? sync.error ?? saveNace.error} />
+      {section && showSettings && (
+        <>
+          <ConfigForm section={section} />
+          {c.id === "google" && c.meta?.redirectUri && (
+            <p className="mt-2 text-[11.5px] text-stone-500">
+              Authorised redirect URI for the OAuth client: <code className="break-all rounded bg-stone-100 px-1 py-0.5 dark:bg-stone-800">{c.meta.redirectUri}</code>
+            </p>
+          )}
+        </>
+      )}
+      <ErrorNote error={disconnect.error ?? sync.error} />
     </Card>
   );
 }
@@ -242,7 +358,7 @@ export function Connectors() {
   const oauthError = useQueryParam("error");
   return (
     <>
-      <PageHeader title="Connectors" subtitle="The apps and services Steward can use. Credentials are encrypted on your server; Steward only asks for read access." />
+      <PageHeader title="Connectors" subtitle="The apps and services Steward can use, and their credentials. Everything is encrypted on your server and applies without a restart." />
       {connected === "google" && <p className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">Google Calendar connected.</p>}
       {oauthError && <ErrorNote error={`Google sign-in was cancelled or failed (${oauthError}).`} />}
       {isLoading ? <Spinner /> : error ? <ErrorNote error={error} /> : (

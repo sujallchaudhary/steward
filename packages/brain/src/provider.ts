@@ -34,6 +34,13 @@ export interface ProviderConfig {
   awsRegion?: string;
   /** Bedrock: named AWS profile (else env credentials / Bedrock API key / default chain). */
   awsProfile?: string;
+  /** Claude API key (else ANTHROPIC_API_KEY / `ant auth login`). */
+  anthropicApiKey?: string;
+  /** Bedrock API key (bearer token). Takes precedence over AWS credentials. */
+  bedrockApiKey?: string;
+  /** Bedrock: explicit AWS access key pair. */
+  awsAccessKeyId?: string;
+  awsSecretAccessKey?: string;
 }
 
 const ANTHROPIC: ProviderInfo = { kind: "anthropic", label: "Claude API", webSearch: true, serverFallbacks: true };
@@ -42,14 +49,47 @@ export function createClaudeClient(cfg: ProviderConfig): ClaudeClient {
   if (cfg.kind === "bedrock") {
     const region = cfg.awsRegion ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
     if (!region) throw new Error("Amazon Bedrock needs a region: set AWS_REGION (e.g. us-east-1).");
-    const inner = new AnthropicBedrockMantle({ awsRegion: region, ...(cfg.awsProfile && { awsProfile: cfg.awsProfile }) });
+    const inner = new AnthropicBedrockMantle({
+      awsRegion: region,
+      ...(cfg.bedrockApiKey
+        ? { apiKey: cfg.bedrockApiKey }
+        : cfg.awsAccessKeyId && cfg.awsSecretAccessKey
+          ? { awsAccessKey: cfg.awsAccessKeyId, awsSecretAccessKey: cfg.awsSecretAccessKey }
+          : cfg.awsProfile
+            ? { awsProfile: cfg.awsProfile }
+            : {}),
+    });
     return {
       beta: inner.beta,
       provider: { kind: "bedrock", label: `Amazon Bedrock (${region})`, webSearch: false, serverFallbacks: false },
     };
   }
-  const inner = new Anthropic();
+  const inner = new Anthropic(cfg.anthropicApiKey ? { apiKey: cfg.anthropicApiKey } : {});
   return { beta: inner.beta, provider: ANTHROPIC };
+}
+
+/** A client that explains why Claude isn't available (bad or missing configuration) when used. */
+export function unavailableClient(reason: string): ClaudeClient {
+  return {
+    beta: {
+      get messages(): never {
+        throw new FeatureUnavailableError(`Claude isn't configured: ${reason}. Fix it under Connectors → Claude.`);
+      },
+    },
+    provider: { ...ANTHROPIC, label: "Not configured" },
+  };
+}
+
+/** A stable client object whose target can be swapped at runtime (dashboard config changes). */
+export function swappableClient(current: () => ClaudeClient): ClaudeClient {
+  return {
+    get beta() {
+      return current().beta;
+    },
+    get provider() {
+      return current().provider;
+    },
+  };
 }
 
 export const providerOf = (client: ClaudeClient): ProviderInfo => client.provider ?? ANTHROPIC;

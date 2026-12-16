@@ -94,13 +94,41 @@ import {
   syncGoogleCalendar,
 } from "./integrations/google.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
+import { ConfigError, type RuntimeConfig, SECTION_IDS, type Section } from "./config.ts";
+import type { TelegramStatus } from "./telegram.ts";
+import type { WhatsAppStatus } from "./whatsapp.ts";
 import { createIngestApp } from "./ingest.ts";
 import { createMcpApp } from "./mcp.ts";
 import { assertSafeUrl } from "./integrations/web.ts";
 
+/** Live state of the parts the dashboard can reconfigure. */
+export interface SystemStatus {
+  claude: { label: string; ready: boolean; error?: string; research: boolean };
+  embeddings: { model: string | null; error?: string };
+  telegram: TelegramStatus;
+  whatsapp?: WhatsAppStatus;
+}
+
+/** Controls behind the dashboard's settings forms (wired in index.ts). */
+export interface SystemControl {
+  status(): SystemStatus;
+  linkTelegram(): { code: string; url: string | null; expiresInMin: number };
+  unlinkTelegram(): Promise<void>;
+  /** Start a linking window (QR code, or a pairing code for this phone number). */
+  linkWhatsApp?(phone?: string): Promise<void>;
+  unlinkWhatsApp?(): Promise<void>;
+  /** Throws if Telegram rejects the token. */
+  validateTelegramToken(token: string): Promise<string>;
+  /** A tiny real request to Claude. Returns a short description. */
+  testClaude(): Promise<string>;
+}
+
 export interface HttpDeps {
   db: DB;
-  env: Pick<Env, "APP_SECRET" | "PUBLIC_URL" | "DAILY_LLM_BUDGET_USD" | "PROACTIVE_DAILY_BUDGET_USD" | "NACE_API_KEY" | "TELEGRAM_ALLOWED_CHAT_ID">;
+  env: Pick<Env, "APP_SECRET" | "PUBLIC_URL">;
+  /** Dashboard-managed settings (absent in some tests: settings endpoints then return 503). */
+  config?: RuntimeConfig;
+  system?: SystemControl;
   store: IntegrationStore;
   google: GoogleConfig;
   log: Logger;
@@ -121,21 +149,16 @@ export interface HttpDeps {
   /** Directory of the built web app (apps/web/dist). */
   webDist?: string;
   now?: () => Date;
-  anthropicConfigured?: boolean;
-  /** "Claude API" or "Amazon Bedrock (region)". */
-  providerLabel?: string;
-  /** Embedding model for semantic memory, or null when off. */
-  embeddingsLabel?: string | null;
 }
 
 const SESSION = "steward_session";
 const SESSION_TTL = 30 * 86_400_000;
 const LOGIN_TTL = 10 * 60_000;
 
-/** Create a one-time login link (sent via Telegram /login). */
-export async function createLoginLink(db: DB, publicUrl: string, now = new Date()): Promise<string> {
+/** Create a one-time login link (sent via Telegram /login, or printed by the login-link command). */
+export async function createLoginLink(db: DB, publicUrl: string, now = new Date(), ttlMs = LOGIN_TTL): Promise<string> {
   const token = randomToken();
-  await db.insert(loginTokens).values({ tokenHash: sha256(token), expiresAt: new Date(now.getTime() + LOGIN_TTL) });
+  await db.insert(loginTokens).values({ tokenHash: sha256(token), expiresAt: new Date(now.getTime() + ttlMs) });
   return `${publicUrl.replace(/\/$/, "")}/auth/callback?token=${token}`;
 }
 
@@ -144,13 +167,15 @@ export function createHttpApp(deps: HttpDeps) {
   const now = deps.now ?? (() => new Date());
   const secure = deps.env.PUBLIC_URL.startsWith("https://");
   const secret = deps.env.APP_SECRET;
+  const limits = () => deps.config?.limits() ?? { dailyBudgetUsd: 2, proactiveBudgetUsd: 0.5 };
+  const LOGIN_HINT = "Send /login to your Steward bot, or run `npm run login-link` on the server, for a sign-in link.";
 
   const authed = (c: Context) => {
     const v = getCookie(c, SESSION);
     return Boolean(v && verify(secret, v, now().getTime()) === "owner");
   };
   const requireAuth: MiddlewareHandler = async (c, next) => {
-    if (!authed(c)) return c.json({ error: "unauthorized", hint: "Send /login to your Steward bot for a sign-in link." }, 401);
+    if (!authed(c)) return c.json({ error: "unauthorized", hint: LOGIN_HINT }, 401);
     await next();
   };
   const body = async <S extends z.ZodType>(c: Context, schema: S): Promise<z.infer<S>> => {
@@ -183,7 +208,7 @@ export function createHttpApp(deps: HttpDeps) {
       .set({ usedAt: at })
       .where(and(eq(loginTokens.tokenHash, sha256(token)), isNull(loginTokens.usedAt), gt(loginTokens.expiresAt, at)))
       .returning({ h: loginTokens.tokenHash });
-    if (used.length === 0) return c.text("This sign-in link is invalid or expired. Send /login to your Steward bot for a new one.", 401);
+    if (used.length === 0) return c.text(`This sign-in link is invalid or expired. ${LOGIN_HINT}`, 401);
     setCookie(c, SESSION, sign(secret, "owner", SESSION_TTL, at.getTime()), {
       httpOnly: true,
       sameSite: "Lax",
@@ -266,7 +291,7 @@ export function createHttpApp(deps: HttpDeps) {
       free: freeOptions(ctx, 30, "medium"),
       spend: {
         today: await spendSince(deps.db, dayStart),
-        budget: deps.env.DAILY_LLM_BUDGET_USD,
+        budget: limits().dailyBudgetUsd,
       },
     });
   });
@@ -373,7 +398,7 @@ export function createHttpApp(deps: HttpDeps) {
     const since = localToDate(localDate(new Date(now().getTime() - (days - 1) * 86_400_000), tz), "00:00", tz);
     return c.json({
       rows: await usageByDay(deps.db, since, tz),
-      budget: { daily: deps.env.DAILY_LLM_BUDGET_USD, proactive: deps.env.PROACTIVE_DAILY_BUDGET_USD },
+      budget: { daily: limits().dailyBudgetUsd, proactive: limits().proactiveBudgetUsd },
     });
   });
   api.get("/audit", async (c) => c.json(await recentToolCalls(deps.db, Math.min(Number(c.req.query("limit")) || 100, 500))));
@@ -611,30 +636,45 @@ export function createHttpApp(deps: HttpDeps) {
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => {
     const google = await deps.store.get("google");
-    const nace = await deps.store.get<{ apiKey: string }>("nace");
+    const sys = deps.system?.status();
+    const tg = sys?.telegram;
+    const claude = sys?.claude;
+    const emb = sys?.embeddings;
+    const naceSet = Boolean(deps.config?.get("nace").apiKey);
     return c.json([
       {
         id: "telegram",
-        name: "Telegram",
-        status: deps.env.TELEGRAM_ALLOWED_CHAT_ID ? "connected" : "needs_setup",
-        detail: deps.env.TELEGRAM_ALLOWED_CHAT_ID ? "Linked to your private chat" : "Message your bot, then set TELEGRAM_ALLOWED_CHAT_ID",
+        name: tg?.username ? `Telegram · @${tg.username}` : "Telegram",
+        status: !tg || tg.state === "off" ? "needs_setup" : tg.state === "error" ? "needs_reconnect" : tg.chatLinked ? "connected" : "needs_setup",
+        detail: !tg
+          ? "Configured on the server"
+          : tg.state === "off"
+            ? "Add your bot token from @BotFather to talk to Steward from your phone."
+            : tg.state === "error"
+              ? `Not running: ${tg.error ?? "unknown error"}`
+              : tg.chatLinked
+                ? "Linked to your private chat. Only that chat can talk to Steward."
+                : "Bot is running. Link your chat so Steward knows it's you.",
+        meta: tg ? { chatLinked: tg.chatLinked, chatLockedByEnv: tg.chatLockedByEnv, botState: tg.state } : undefined,
       },
       {
         id: "claude",
-        name: "Claude · " + (deps.providerLabel ?? "Claude API"),
-        status: deps.anthropicConfigured ? "connected" : "needs_setup",
-        detail: !deps.anthropicConfigured
-          ? "Set ANTHROPIC_API_KEY, or STEWARD_PROVIDER=bedrock with AWS credentials"
-          : deps.providerLabel?.startsWith("Amazon Bedrock")
-            ? "Runs on your AWS account. Learning recommendations need web search, which Bedrock lacks: add ANTHROPIC_API_KEY for that step."
-            : "API key configured on the server",
+        name: "Claude · " + (claude?.label ?? "Claude API"),
+        status: !claude ? "connected" : claude.ready ? "connected" : "needs_setup",
+        detail: !claude
+          ? "Configured on the server"
+          : !claude.ready
+            ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
+            : claude.label.startsWith("Amazon Bedrock")
+              ? `Runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
+              : "Ready.",
       },
       {
         id: "google",
         name: "Google Calendar",
         status: !googleConfigured(deps.google) ? "unavailable" : (google?.status ?? "disconnected"),
         detail: !googleConfigured(deps.google)
-          ? "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on the server"
+          ? "Add your Google OAuth client below to connect your calendar."
           : google?.meta.email
             ? `Signed in as ${String(google.meta.email)}`
             : "Read-only access to your calendar",
@@ -644,21 +684,51 @@ export function createHttpApp(deps: HttpDeps) {
               lastSyncAt: google.lastSyncAt,
               lastError: google.meta.lastError ?? null,
               timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
+              redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback`,
             }
-          : undefined,
+          : { redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback` },
       },
       {
         id: "memory",
         name: "Semantic memory",
-        status: deps.embeddingsLabel ? "connected" : "disconnected",
-        detail: deps.embeddingsLabel
-          ? `Finds related ideas by meaning (${deps.embeddingsLabel.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
-          : "Off: recall uses keywords only. Set EMBEDDINGS_PROVIDER=bedrock (uses your AWS account) or VOYAGE_API_KEY.",
+        status: emb?.error ? "needs_setup" : emb?.model ? "connected" : "disconnected",
+        detail: emb?.error
+          ? emb.error
+          : emb?.model
+            ? `Finds related ideas by meaning (${emb.model.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
+            : "Off: recall uses keywords only. Choose Amazon Titan (your AWS account) or Voyage AI below.",
       },
+      ...(sys?.whatsapp
+        ? [
+            {
+              id: "whatsapp",
+              name: sys.whatsapp.linkedNumber ? `WhatsApp · +${sys.whatsapp.linkedNumber}` : "WhatsApp",
+              status:
+                sys.whatsapp.state === "open"
+                  ? "connected"
+                  : sys.whatsapp.state === "off"
+                    ? "disconnected"
+                    : sys.whatsapp.state === "error"
+                      ? "needs_reconnect"
+                      : sys.whatsapp.state === "connecting"
+                        ? "needs_reconnect"
+                        : "needs_setup",
+              detail:
+                sys.whatsapp.state === "open"
+                  ? `Message this number from +${sys.whatsapp.ownerNumber ?? "your number"}; Steward ignores everyone else.`
+                  : sys.whatsapp.state === "off"
+                    ? "Talk to Steward on WhatsApp through a spare number linked as a device. Unofficial: the spare number could be banned."
+                    : sys.whatsapp.state === "connecting"
+                      ? "Reconnecting to WhatsApp…"
+                      : (sys.whatsapp.error ?? "Link the spare number to finish setup."),
+              meta: { whatsapp: sys.whatsapp },
+            },
+          ]
+        : []),
       {
         id: "nace",
         name: "Nace (fast decisions)",
-        status: nace?.credentials?.apiKey || deps.env.NACE_API_KEY ? "connected" : "disconnected",
+        status: naceSet ? "connected" : "disconnected",
         detail: "Optional. Cheap calibrated yes/no checks before background work. Only anonymous features are sent.",
       },
       ...(await (async () => {
@@ -705,16 +775,72 @@ export function createHttpApp(deps: HttpDeps) {
       },
     ]);
   });
-  api.put("/connectors/nace", async (c) => {
-    const { apiKey } = await body(c, z.object({ apiKey: z.string().regex(/^nace_sk_[A-Za-z0-9_-]{8,}$/, "expected a key starting with nace_sk_") }));
-    await deps.store.save("nace", { credentials: { apiKey }, status: "connected" });
-    return c.json({ ok: true });
-  });
   api.delete("/connectors/:provider", async (c) => {
     const provider = c.req.param("provider");
-    if (provider !== "google" && provider !== "nace") throw new HttpError(400, "unknown connector");
+    if (provider !== "google") throw new HttpError(400, "unknown connector");
     await deps.store.remove(provider);
     return c.json({ ok: true });
+  });
+
+  // ---------- Settings managed from the dashboard (config.ts) ----------
+  const cfg = () => {
+    if (!deps.config) throw new HttpError(503, "settings are managed on the server here");
+    return deps.config;
+  };
+  const sys = () => {
+    if (!deps.system) throw new HttpError(503, "not available here");
+    return deps.system;
+  };
+  api.get("/config", (c) => c.json({ sections: cfg().view() }));
+  api.put("/config/:section", async (c) => {
+    const section = c.req.param("section") as Section;
+    if (!SECTION_IDS.includes(section)) throw new HttpError(404, "unknown settings section");
+    const { values } = await body(c, z.object({ values: z.record(z.string(), z.union([z.string().max(5000), z.number(), z.null()])) }));
+    const token = values.botToken;
+    if (section === "telegram" && typeof token === "string" && token.trim() && deps.system) {
+      try {
+        await deps.system.validateTelegramToken(token.trim());
+      } catch {
+        throw new HttpError(400, "Telegram rejected that bot token. Copy it again from @BotFather.");
+      }
+    }
+    try {
+      await cfg().update(section, values);
+    } catch (err) {
+      if (err instanceof ConfigError) throw new HttpError(400, err.message);
+      throw err;
+    }
+    // Keys only: values (secrets) never reach the logs.
+    deps.log.info({ section, keys: Object.keys(values) }, "settings changed from the dashboard");
+    return c.json({ ok: true, sections: cfg().view() });
+  });
+  api.post("/config/telegram/link", (c) => c.json(sys().linkTelegram()));
+  api.delete("/config/telegram/link", async (c) => {
+    await sys().unlinkTelegram();
+    return c.json({ ok: true });
+  });
+  api.get("/config/whatsapp/status", (c) => c.json(sys().status().whatsapp ?? { state: "off" }));
+  api.post("/config/whatsapp/link", async (c) => {
+    const { phone } = await body(c, z.object({ phone: z.string().max(30).optional() }));
+    const s = sys();
+    if (!s.linkWhatsApp) throw new HttpError(503, "WhatsApp isn't available here");
+    try {
+      await s.linkWhatsApp(phone);
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : String(err));
+    }
+    return c.json(s.status().whatsapp);
+  });
+  api.delete("/config/whatsapp/link", async (c) => {
+    await sys().unlinkWhatsApp?.();
+    return c.json({ ok: true });
+  });
+  api.post("/config/claude/test", async (c) => {
+    try {
+      return c.json({ ok: true, detail: await sys().testClaude() });
+    } catch (err) {
+      return c.json({ ok: false, detail: err instanceof Error ? err.message.slice(0, 300) : String(err) });
+    }
   });
   api.get("/connectors/google/calendars", async (c) => c.json(await listGoogleCalendars(deps.google, deps.store)));
   api.put("/connectors/google/calendars", async (c) => {

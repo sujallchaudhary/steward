@@ -20,7 +20,10 @@ export function Chat({ className }: { className?: string }) {
       setPendingText(null);
     },
   });
-  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), [history.length, pendingText, send.isPending]);
+  // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
+  useEffect(() => {
+    end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [history.length, pendingText, send.isPending]);
 
   const submit = () => {
     const t = text.trim();

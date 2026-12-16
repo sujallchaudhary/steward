@@ -37,10 +37,15 @@ import {
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { type Captured, URL_RE } from "./capture.ts";
+import { handleButton } from "./buttons.ts";
+import { keyboard } from "./notifier.ts";
 
 export interface BotDeps {
   token: string;
+  /** Read on every update (may be a getter, so linking takes effect immediately). */
   allowedChatId?: number;
+  /** Link this chat using a one-time code from the dashboard. Returns false for a bad/expired code. */
+  linkChat?: (code: string, chatId: number) => Promise<boolean>;
   db: DB;
   /** Free-text handler (the LLM agent). Returns the reply text. */
   onText: (text: string, meta: { telegramMessageId: number }) => Promise<string>;
@@ -109,11 +114,23 @@ export function createBot(deps: BotDeps): Bot {
   // Single-user lock: only the configured chat gets through (messages AND button presses).
   bot.use(async (ctx, next) => {
     const chatId = ctx.chat?.id;
+    // Linking: "/start link-CODE" (the dashboard's t.me deep link) or "/link CODE". The code proves
+    // dashboard access, so it may (re)link even when another chat is linked. Private chats only.
+    const link = /^\/(?:start\s+link-|link\s+)([A-Za-z0-9]{6,32})$/.exec(ctx.message?.text?.trim() ?? "");
+    if (link && deps.linkChat && ctx.chat?.type === "private" && ctx.from?.id === chatId && chatId !== undefined) {
+      const ok = await deps.linkChat(link[1]!, chatId);
+      deps.log.info({ chatId, ok }, "telegram link attempt");
+      await ctx.reply(
+        ok
+          ? "Linked ✅ I'll talk to you here from now on. Say hi, or send /help."
+          : "That link code is invalid or has expired. Make a new one in the dashboard: Connectors → Telegram → Link.",
+      );
+      if (ok) deps.onChange?.();
+      return;
+    }
     if (deps.allowedChatId === undefined) {
       if (ctx.message && chatId !== undefined) {
-        await ctx.reply(
-          `Steward isn't linked to a chat yet.\nYour chat id is ${chatId}.\nSet TELEGRAM_ALLOWED_CHAT_ID=${chatId} in .env and restart.`,
-        );
+        await ctx.reply("Steward isn't linked to a chat yet. Open the dashboard → Connectors → Telegram and press “Link Telegram”.");
       }
       return;
     }
@@ -252,165 +269,12 @@ export function createBot(deps: BotDeps): Bot {
 
   // ---------- Buttons ----------
   bot.on("callback_query:data", async (ctx) => {
-    const [kind, ref, action, arg] = ctx.callbackQuery.data.split(":");
-    const at = now();
-    let toast = "Done";
-    let follow: string | undefined;
-
-    if (kind === "m" && ref && action) {
-      const id = await resolveId(deps.db, matters, matters.id, ref);
-      const [m] = await deps.db.select().from(matters).where(eq(matters.id, id));
-      if (!m) return ctx.answerCallbackQuery({ text: "That item no longer exists." });
-      switch (action) {
-        case "done":
-          if (m.taskId) await completeTask(deps.db, m.taskId, at);
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "✅ Marked done";
-          break;
-        case "later":
-          await respondToMatter(deps.db, id, { snoozeMinutes: 180 }, at);
-          toast = "⏰ I'll bring it back in 3 hours";
-          break;
-        case "no":
-          await respondToMatter(deps.db, id, "not_useful", at);
-          await respondToMatter(deps.db, id, "dismiss", at);
-          toast = "Got it, fewer of these";
-          break;
-        case "focus":
-          await setMode(deps.db, "focus", { until: addMinutesTo(at, 60), note: m.summary.slice(0, 80), taskId: m.taskId }, at);
-          await respondToMatter(deps.db, id, "useful", at);
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "🎯 Focus for 60 minutes";
-          break;
-        case "wasbreak":
-          // Declared after the fact: the last 75 minutes become an intentional break (never counted as drift).
-          await setMode(deps.db, "break", { until: addMinutesTo(at, 30), note: "declared after the fact" }, addMinutesTo(at, -75));
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "☕ Logged as a break. Enjoy it.";
-          break;
-        case "focus45":
-          await setMode(deps.db, "focus", { until: addMinutesTo(at, 45), note: "back on track" }, at);
-          await respondToMatter(deps.db, id, "useful", at);
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "🎯 45 minutes of focus. You've got this.";
-          break;
-        case "break":
-          await setMode(deps.db, "break", { until: addMinutesTo(at, 30) }, at);
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "☕ Enjoy the break";
-          break;
-        case "ok":
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "👍";
-          break;
-        case "replan":
-          await respondToMatter(deps.db, id, "useful", at);
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "Making a rescue plan…";
-          follow = "My day slipped. Make me a realistic rescue plan for the rest of today and save it.";
-          break;
-        case "plan": {
-          const goalRef = m.key.split(":")[1];
-          if (goalRef) {
-            const goalId = await resolveGoalId(deps.db, goalRef);
-            const tomorrow = localDate(addMinutesTo(at, 24 * 60), await tz());
-            await createTask(deps.db, { title: `30 minutes on: ${m.summary.match(/"(.+)"/)?.[1] ?? "goal"}`, goalId, estMin: 30, scheduledFor: tomorrow, status: "scheduled" }, at);
-          }
-          await respondToMatter(deps.db, id, "useful", at);
-          await respondToMatter(deps.db, id, "done", at);
-          toast = "📅 Added 30 minutes for tomorrow";
-          break;
-        }
-      }
-    } else if (kind === "l" && ref && action) {
-      const itemId = await resolveItemId(deps.db, ref);
-      const [item] = await deps.db.select().from(learningItems).where(eq(learningItems.id, itemId));
-      if (!item) return ctx.answerCallbackQuery({ text: "That item no longer exists." });
-      if (action === "start") {
-        await updateLearningItem(deps.db, itemId, { status: "in_progress" }, at);
-        await setMode(deps.db, "focus", { until: addMinutesTo(at, Math.min(item.estMin ?? 30, 120)), note: `learning: ${item.title.slice(0, 60)}`, learningItemId: itemId }, at);
-        toast = "▶ Enjoy. Focus mode is on.";
-        await ctx.reply(`${item.title}${item.url ? `\n${item.url}` : ""}`, {
-          reply_markup: { inline_keyboard: [[{ text: "✅ Finished", callback_data: `l:${ref}:done` }, { text: "⏸ Later", callback_data: `l:${ref}:pause` }]] },
-        });
-      } else if (action === "done") {
-        await updateLearningItem(deps.db, itemId, { status: "done" }, at);
-        await endMode(deps.db, at);
-        toast = "✅ Nice!";
-        await ctx.reply(`Done: ${item.title}. What's one thing you'll remember from it? (just reply)`);
-      } else if (action === "pause") {
-        await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
-        await endMode(deps.db, at);
-        toast = "⏸ Back in the queue";
-      } else if (action === "drop") {
-        await updateLearningItem(deps.db, itemId, { status: "dropped" }, at);
-        toast = "🗑 Dropped";
-      } else if (action === "ok") {
-        await updateLearningItem(deps.db, itemId, { status: item.trackId ? "queued" : "backlog" }, at).catch(async () => {
-          await updateLearningItem(deps.db, itemId, { status: "backlog" }, at);
-        });
-        toast = "👍 Added";
-      } else if (action === "t" && arg) {
-        await updateLearningItem(deps.db, itemId, { trackId: arg }, at);
-        await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
-        toast = "📚 Filed";
-      }
-    } else if (kind === "a" && ref && action) {
-      if (!deps.decideApproval) return ctx.answerCallbackQuery({ text: "Approvals aren't available here." });
-      try {
-        const r = await deps.decideApproval(ref, action === "yes" ? "approve" : "decline");
-        toast = r.status === "executed" ? "✅ Done" : r.status === "declined" ? "❌ Declined" : `⚠️ ${r.status}`;
-        if (r.status === "executed" || r.status === "failed") follow = undefined;
-        if (r.result) await ctx.reply(r.status === "failed" ? `Couldn't do it: ${r.result}` : r.result);
-      } catch (err) {
-        toast = (err as Error).message.slice(0, 180);
-      }
-    } else if (kind === "w" && ref && action) {
-      const plan = await weeklyPlanFor(deps.db, ref);
-      if (action === "accept" && plan) {
-        await saveWeeklyPlan(deps.db, ref, { priorities: plan.priorities, accepted: true, reviewId: plan.reviewId });
-        toast = "✅ Locked in for next week";
-      } else {
-        toast = "Tell me what to change";
-        await ctx.reply("What should next week's priorities be? Edit freely, e.g. \"swap #2 for the tax filing\".");
-      }
-    } else if (kind === "i" && ref && action) {
-      const match = (await listInsights(deps.db, ["proposed"])).find((x) => x.id.startsWith(ref));
-      if (match) await respondInsight(deps.db, match.id, action === "yes" ? "confirm" : "reject", at);
-      toast = action === "yes" ? "👍 Noted. I'll keep that in mind" : "👎 Dropped";
-    } else if (kind === "u" && ref && action) {
-      const p = await getProfile(deps.db);
-      const set = new Set(p.settings.mutedNudgeTypes);
-      if (action === "mute") set.add(ref);
-      await updateProfile(deps.db, { settings: { mutedNudgeTypes: [...set] } });
-      toast = action === "mute" ? "🔕 Muted (urgent items still get through)" : "Keeping them";
-    } else if (kind === "r" && ref === "morning") {
-      toast = action === "ok" ? "👍 Plan locked in" : "Tell me what to change";
-      if (action === "edit") follow = undefined;
-      if (action === "edit") await ctx.reply("What should change? e.g. \"swap the proposal for errands\" or \"I only have the afternoon\".");
-    } else if (kind === "f" && ref && action) {
-      const minutes = Number(arg) || 30;
-      const until = addMinutesTo(at, minutes);
-      if (ref === "t") {
-        const taskId = await resolveTaskId(deps.db, action);
-        const t = (await rankedOpenTasks(deps.db, at, await tz(), 50)).find((x) => x.id === taskId);
-        await setMode(deps.db, "focus", { until, note: t?.title.slice(0, 80), taskId, goalId: t?.goalId ?? null }, at);
-        toast = `🎯 Focus ${minutes}m${t ? `: ${t.title.slice(0, 40)}` : ""}`;
-      } else if (ref === "g") {
-        const goalId = await resolveGoalId(deps.db, action);
-        await touchGoal(deps.db, goalId, at);
-        await setMode(deps.db, "focus", { until, note: "goal time", goalId }, at);
-        toast = `🎯 ${minutes} minutes on your goal`;
-      } else {
-        await setMode(deps.db, "break", { until }, at);
-        toast = `☕ Rest ${minutes}m, guilt-free`;
-      }
-    }
-
-    await ctx.answerCallbackQuery({ text: toast });
+    const r = await handleButton({ db: deps.db, tz, decideApproval: deps.decideApproval }, ctx.callbackQuery.data, now());
+    await ctx.answerCallbackQuery({ text: r.toast.slice(0, 190) });
     // One press per message: remove the keyboard so a button can't run twice.
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-    if (follow) await agentReply(ctx, follow);
+    for (const reply of r.replies) await ctx.reply(reply.text, reply.buttons ? { reply_markup: keyboard(reply.buttons) } : {});
+    if (r.follow) await agentReply(ctx, r.follow);
   });
 
   bot.on("message:text", async (ctx, next) => {

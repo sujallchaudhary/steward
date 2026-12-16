@@ -4,6 +4,7 @@ import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { decryptJson, encryptJson, sign, verify } from "../src/crypto.ts";
 import { createHttpApp, createLoginLink } from "../src/http.ts";
+import { RuntimeConfig } from "../src/config.ts";
 import { IntegrationStore } from "../src/integrations/store.ts";
 
 let db: DB;
@@ -19,14 +20,8 @@ beforeAll(async () => {
   store = new IntegrationStore(db, SECRET);
   app = createHttpApp({
     db,
-    env: {
-      APP_SECRET: SECRET,
-      PUBLIC_URL: "https://steward.example.com",
-      DAILY_LLM_BUDGET_USD: 2,
-      PROACTIVE_DAILY_BUDGET_USD: 0.5,
-      NACE_API_KEY: undefined,
-      TELEGRAM_ALLOWED_CHAT_ID: 42,
-    },
+    env: { APP_SECRET: SECRET, PUBLIC_URL: "https://steward.example.com" },
+    config: await RuntimeConfig.load(store, {}),
     store,
     google: { clientId: "cid.apps.googleusercontent.com", clientSecret: "gsecret", publicUrl: "https://steward.example.com" },
     log: pino({ level: "silent" }),
@@ -107,24 +102,25 @@ describe("auth", () => {
 describe("connectors", () => {
   it("stores the Nace key encrypted and reports status", async () => {
     const cookie = await login();
-    const bad = await app.request("/api/connectors/nace", {
+    const bad = await app.request("/api/config/nace", {
       method: "PUT",
       headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ apiKey: "sk-something-else" }),
+      body: JSON.stringify({ values: { apiKey: "sk-something-else" } }),
     });
     expect(bad.status).toBe(400);
-    await app.request("/api/connectors/nace", {
+    const ok = await app.request("/api/config/nace", {
       method: "PUT",
       headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ apiKey: "nace_sk_test1234567890" }),
+      body: JSON.stringify({ values: { apiKey: "nace_sk_test1234567890" } }),
     });
+    expect(ok.status).toBe(200);
+    expect(JSON.stringify(await ok.json())).not.toContain("nace_sk_test"); // secrets never go back to the browser
     const [row] = await db.select().from(integrations);
     expect(row?.credentialsEnc).not.toContain("nace_sk_test"); // encrypted at rest
     expect((await store.get<{ apiKey: string }>("nace"))?.credentials?.apiKey).toBe("nace_sk_test1234567890");
 
     const list = (await (await app.request("/api/connectors", { headers: { cookie } })).json()) as Array<{ id: string; status: string }>;
     expect(list.find((c) => c.id === "nace")?.status).toBe("connected");
-    expect(list.find((c) => c.id === "telegram")?.status).toBe("connected");
     expect(list.find((c) => c.id === "google")?.status).toBe("disconnected");
   });
 

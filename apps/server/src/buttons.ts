@@ -1,0 +1,205 @@
+/**
+ * What a button press does, independent of the chat app. Telegram shows `toast` as a
+ * notification; WhatsApp (numbered replies) sends it as a message. `follow` is sent to the agent.
+ */
+import {
+  type DB,
+  addMinutesTo,
+  completeTask,
+  createTask,
+  endMode,
+  getProfile,
+  learningItems,
+  listInsights,
+  localDate,
+  matters,
+  rankedOpenTasks,
+  resolveGoalId,
+  resolveId,
+  resolveItemId,
+  resolveTaskId,
+  respondInsight,
+  respondToMatter,
+  saveWeeklyPlan,
+  setMode,
+  touchGoal,
+  updateLearningItem,
+  updateProfile,
+  weeklyPlanFor,
+} from "@steward/core";
+import type { Button } from "@steward/brain";
+import { eq } from "drizzle-orm";
+
+export interface ButtonDeps {
+  db: DB;
+  tz: () => Promise<string>;
+  decideApproval?: (id: string, decision: "approve" | "decline") => Promise<{ status: string; result: string | null }>;
+}
+
+export interface ButtonResult {
+  toast: string;
+  replies: Array<{ text: string; buttons?: Button[][] }>;
+  /** A message to hand to the agent afterwards (e.g. "make me a rescue plan"). */
+  follow?: string;
+}
+
+export async function handleButton(deps: ButtonDeps, data: string, at: Date): Promise<ButtonResult> {
+  const [kind, ref, action, arg] = data.split(":");
+  const replies: ButtonResult["replies"] = [];
+  let toast = "Done";
+  let follow: string | undefined;
+
+
+  if (kind === "m" && ref && action) {
+    const id = await resolveId(deps.db, matters, matters.id, ref);
+    const [m] = await deps.db.select().from(matters).where(eq(matters.id, id));
+    if (!m) return { toast: "That item no longer exists.", replies, follow: undefined };
+    switch (action) {
+      case "done":
+        if (m.taskId) await completeTask(deps.db, m.taskId, at);
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "✅ Marked done";
+        break;
+      case "later":
+        await respondToMatter(deps.db, id, { snoozeMinutes: 180 }, at);
+        toast = "⏰ I'll bring it back in 3 hours";
+        break;
+      case "no":
+        await respondToMatter(deps.db, id, "not_useful", at);
+        await respondToMatter(deps.db, id, "dismiss", at);
+        toast = "Got it, fewer of these";
+        break;
+      case "focus":
+        await setMode(deps.db, "focus", { until: addMinutesTo(at, 60), note: m.summary.slice(0, 80), taskId: m.taskId }, at);
+        await respondToMatter(deps.db, id, "useful", at);
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "🎯 Focus for 60 minutes";
+        break;
+      case "wasbreak":
+        // Declared after the fact: the last 75 minutes become an intentional break (never counted as drift).
+        await setMode(deps.db, "break", { until: addMinutesTo(at, 30), note: "declared after the fact" }, addMinutesTo(at, -75));
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "☕ Logged as a break. Enjoy it.";
+        break;
+      case "focus45":
+        await setMode(deps.db, "focus", { until: addMinutesTo(at, 45), note: "back on track" }, at);
+        await respondToMatter(deps.db, id, "useful", at);
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "🎯 45 minutes of focus. You've got this.";
+        break;
+      case "break":
+        await setMode(deps.db, "break", { until: addMinutesTo(at, 30) }, at);
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "☕ Enjoy the break";
+        break;
+      case "ok":
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "👍";
+        break;
+      case "replan":
+        await respondToMatter(deps.db, id, "useful", at);
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "Making a rescue plan…";
+        follow = "My day slipped. Make me a realistic rescue plan for the rest of today and save it.";
+        break;
+      case "plan": {
+        const goalRef = m.key.split(":")[1];
+        if (goalRef) {
+          const goalId = await resolveGoalId(deps.db, goalRef);
+          const tomorrow = localDate(addMinutesTo(at, 24 * 60), await deps.tz());
+          await createTask(deps.db, { title: `30 minutes on: ${m.summary.match(/"(.+)"/)?.[1] ?? "goal"}`, goalId, estMin: 30, scheduledFor: tomorrow, status: "scheduled" }, at);
+        }
+        await respondToMatter(deps.db, id, "useful", at);
+        await respondToMatter(deps.db, id, "done", at);
+        toast = "📅 Added 30 minutes for tomorrow";
+        break;
+      }
+    }
+  } else if (kind === "l" && ref && action) {
+    const itemId = await resolveItemId(deps.db, ref);
+    const [item] = await deps.db.select().from(learningItems).where(eq(learningItems.id, itemId));
+    if (!item) return { toast: "That item no longer exists.", replies, follow: undefined };
+    if (action === "start") {
+      await updateLearningItem(deps.db, itemId, { status: "in_progress" }, at);
+      await setMode(deps.db, "focus", { until: addMinutesTo(at, Math.min(item.estMin ?? 30, 120)), note: `learning: ${item.title.slice(0, 60)}`, learningItemId: itemId }, at);
+      toast = "▶ Enjoy. Focus mode is on.";
+      replies.push({
+        text: `${item.title}${item.url ? `\n${item.url}` : ""}`,
+        buttons: [[{ text: "✅ Finished", data: `l:${ref}:done` }, { text: "⏸ Later", data: `l:${ref}:pause` }]],
+      });
+    } else if (action === "done") {
+      await updateLearningItem(deps.db, itemId, { status: "done" }, at);
+      await endMode(deps.db, at);
+      toast = "✅ Nice!";
+      replies.push({ text: `Done: ${item.title}. What's one thing you'll remember from it? (just reply)` });
+    } else if (action === "pause") {
+      await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
+      await endMode(deps.db, at);
+      toast = "⏸ Back in the queue";
+    } else if (action === "drop") {
+      await updateLearningItem(deps.db, itemId, { status: "dropped" }, at);
+      toast = "🗑 Dropped";
+    } else if (action === "ok") {
+      await updateLearningItem(deps.db, itemId, { status: item.trackId ? "queued" : "backlog" }, at).catch(async () => {
+        await updateLearningItem(deps.db, itemId, { status: "backlog" }, at);
+      });
+      toast = "👍 Added";
+    } else if (action === "t" && arg) {
+      await updateLearningItem(deps.db, itemId, { trackId: arg }, at);
+      await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
+      toast = "📚 Filed";
+    }
+  } else if (kind === "a" && ref && action) {
+    if (!deps.decideApproval) return { toast: "Approvals aren't available here.", replies, follow: undefined };
+    try {
+      const r = await deps.decideApproval(ref, action === "yes" ? "approve" : "decline");
+      toast = r.status === "executed" ? "✅ Done" : r.status === "declined" ? "❌ Declined" : `⚠️ ${r.status}`;
+      if (r.status === "executed" || r.status === "failed") follow = undefined;
+      if (r.result) replies.push({ text: r.status === "failed" ? `Couldn't do it: ${r.result}` : r.result });
+    } catch (err) {
+      toast = (err as Error).message.slice(0, 180);
+    }
+  } else if (kind === "w" && ref && action) {
+    const plan = await weeklyPlanFor(deps.db, ref);
+    if (action === "accept" && plan) {
+      await saveWeeklyPlan(deps.db, ref, { priorities: plan.priorities, accepted: true, reviewId: plan.reviewId });
+      toast = "✅ Locked in for next week";
+    } else {
+      toast = "Tell me what to change";
+      replies.push({ text: "What should next week's priorities be? Edit freely, e.g. \"swap #2 for the tax filing\"." });
+    }
+  } else if (kind === "i" && ref && action) {
+    const match = (await listInsights(deps.db, ["proposed"])).find((x) => x.id.startsWith(ref));
+    if (match) await respondInsight(deps.db, match.id, action === "yes" ? "confirm" : "reject", at);
+    toast = action === "yes" ? "👍 Noted. I'll keep that in mind" : "👎 Dropped";
+  } else if (kind === "u" && ref && action) {
+    const p = await getProfile(deps.db);
+    const set = new Set(p.settings.mutedNudgeTypes);
+    if (action === "mute") set.add(ref);
+    await updateProfile(deps.db, { settings: { mutedNudgeTypes: [...set] } });
+    toast = action === "mute" ? "🔕 Muted (urgent items still get through)" : "Keeping them";
+  } else if (kind === "r" && ref === "morning") {
+    toast = action === "ok" ? "👍 Plan locked in" : "Tell me what to change";
+    if (action === "edit") follow = undefined;
+    if (action === "edit") replies.push({ text: "What should change? e.g. \"swap the proposal for errands\" or \"I only have the afternoon\"." });
+  } else if (kind === "f" && ref && action) {
+    const minutes = Number(arg) || 30;
+    const until = addMinutesTo(at, minutes);
+    if (ref === "t") {
+      const taskId = await resolveTaskId(deps.db, action);
+      const t = (await rankedOpenTasks(deps.db, at, await deps.tz(), 50)).find((x) => x.id === taskId);
+      await setMode(deps.db, "focus", { until, note: t?.title.slice(0, 80), taskId, goalId: t?.goalId ?? null }, at);
+      toast = `🎯 Focus ${minutes}m${t ? `: ${t.title.slice(0, 40)}` : ""}`;
+    } else if (ref === "g") {
+      const goalId = await resolveGoalId(deps.db, action);
+      await touchGoal(deps.db, goalId, at);
+      await setMode(deps.db, "focus", { until, note: "goal time", goalId }, at);
+      toast = `🎯 ${minutes} minutes on your goal`;
+    } else {
+      await setMode(deps.db, "break", { until }, at);
+      toast = `☕ Rest ${minutes}m, guilt-free`;
+    }
+  }
+
+  return { toast, replies, follow };
+}

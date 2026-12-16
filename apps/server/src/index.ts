@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { createClaudeClient, providerOf, recommendNext, respond } from "@steward/brain";
+import { type ClaudeClient, createClaudeClient, providerOf, recommendNext, respond, swappableClient, unavailableClient, ROUTES, modelFor } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -15,7 +15,12 @@ import { createNotifier } from "./notifier.ts";
 import { EventBus, recordingNotifier } from "./events.ts";
 import { decide, sendApprovalRequest } from "./approvals.ts";
 import { createEmbedder } from "./integrations/embeddings.ts";
-import { relatedToNote, semanticSearch } from "@steward/core";
+import { type Embedder, relatedToNote, semanticSearch } from "@steward/core";
+import { RuntimeConfig } from "./config.ts";
+import { TelegramRuntime, validateBotToken } from "./telegram.ts";
+import { WhatsAppRuntime } from "./whatsapp.ts";
+import type { Notifier } from "@steward/brain";
+import { getProfile } from "@steward/core";
 import { recoverApprovals } from "@steward/core";
 
 const env = loadEnv();
@@ -28,35 +33,102 @@ await recoverApprovals(database.db); // anything interrupted mid-execution becom
 
 const db = database.db;
 const bus = new EventBus();
-const client = createClaudeClient({ kind: env.STEWARD_PROVIDER, awsRegion: env.AWS_REGION, awsProfile: env.AWS_PROFILE });
-// Bedrock has no web_search server tool: learning recommendations may use the Claude API for that one step.
-const researchClient =
-  env.STEWARD_PROVIDER === "bedrock" && process.env.ANTHROPIC_API_KEY ? createClaudeClient({ kind: "anthropic" }) : undefined;
-log.info(
-  { provider: providerOf(client).label, research: researchClient ? "Claude API" : providerOf(client).webSearch ? "same" : "unavailable" },
-  "claude provider",
-);
 const store = new IntegrationStore(db, env.APP_SECRET);
-const google: GoogleConfig = { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, publicUrl: env.PUBLIC_URL };
+// Telegram, Claude, embeddings, Google client, Nace and budgets are managed from the dashboard
+// (env vars, if set, still win). Changes apply live: the listeners below rebuild what changed.
+const config = await RuntimeConfig.load(store);
+const limits = () => config.limits();
 
-const captureDeps = { db, client, google, store, log, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD };
+let claudeClient: ClaudeClient = unavailableClient("starting");
+let researchClient: ClaudeClient | undefined;
+let claudeError: string | undefined;
+function buildClaude() {
+  const c = config.get("claude");
+  try {
+    claudeClient = createClaudeClient({
+      kind: c.provider,
+      awsRegion: c.awsRegion,
+      awsProfile: c.awsProfile,
+      anthropicApiKey: c.anthropicApiKey,
+      bedrockApiKey: c.bedrockApiKey,
+      awsAccessKeyId: c.awsAccessKeyId,
+      awsSecretAccessKey: c.awsSecretAccessKey,
+    });
+    claudeError =
+      c.provider === "anthropic" && !c.anthropicApiKey && !process.env.ANTHROPIC_AUTH_TOKEN
+        ? "Add a Claude API key (or sign in on this machine with `ant auth login`)."
+        : undefined;
+  } catch (err) {
+    claudeError = err instanceof Error ? err.message : String(err);
+    claudeClient = unavailableClient(claudeError);
+  }
+  // Bedrock has no web_search server tool: learning recommendations may use the Claude API for that one step.
+  researchClient = c.provider === "bedrock" && c.anthropicApiKey ? createClaudeClient({ kind: "anthropic", anthropicApiKey: c.anthropicApiKey }) : undefined;
+  log.info({ provider: providerOf(claudeClient).label, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "claude provider");
+}
+buildClaude();
+/** Stable handle for everything that calls Claude; its target swaps when settings change. */
+const client = swappableClient(() => claudeClient);
+
+let embedder: Embedder | null = null;
+let embeddingsError: string | undefined;
+function buildEmbedder() {
+  const e = config.get("embeddings");
+  const c = config.get("claude");
+  try {
+    embedder = createEmbedder({
+      provider: e.provider,
+      claudeProvider: c.provider,
+      voyageApiKey: e.voyageApiKey,
+      aws: { region: c.awsRegion, profile: c.awsProfile, apiKey: c.bedrockApiKey, accessKeyId: c.awsAccessKeyId, secretAccessKey: c.awsSecretAccessKey },
+    });
+    embeddingsError = undefined;
+  } catch (err) {
+    embedder = null;
+    embeddingsError = err instanceof Error ? err.message : String(err);
+  }
+  log.info({ embeddings: embedder?.model ?? "off", problem: embeddingsError }, "semantic memory");
+}
+buildEmbedder();
+const semantic = () => {
+  const e = embedder;
+  return e
+    ? {
+        search: (q: string, kinds?: Array<"note" | "learning" | "message">) => semanticSearch(db, e, q, { kinds }),
+        relatedToNote: (id: string) => relatedToNote(db, e.model, id),
+      }
+    : undefined;
+};
+
+const google: GoogleConfig = {
+  get clientId() {
+    return config.get("google").clientId;
+  },
+  get clientSecret() {
+    return config.get("google").clientSecret;
+  },
+  publicUrl: env.PUBLIC_URL,
+};
+
+const captureDeps = {
+  db,
+  client,
+  google,
+  store,
+  log,
+  get dailyBudgetUsd() {
+    return limits().dailyBudgetUsd;
+  },
+};
 const capture = (url: string, opts: { note?: string | null; trackId?: string | null; source?: string }) =>
   captureLink(captureDeps, url, { note: opts.note, trackId: opts.trackId, source: opts.source ?? "chat" });
+const recommendDeps = () => ({ db, client, researchClient, dailyBudgetUsd: limits().dailyBudgetUsd });
 const recommend = async (trackId: string) => {
-  const items = await recommendNext({ db, client, researchClient, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD }, trackId);
+  const items = await recommendNext(recommendDeps(), trackId);
   return items.length
     ? `Saved ${items.length} suggestion(s) awaiting approval:\n${items.map((i) => `• ${shortId(i.id)} ${i.type}: ${i.title}${i.estMin ? ` (${i.estMin}m)` : ""}: ${i.reason ?? ""}`).join("\n")}`
     : "No good new resources found this time.";
 };
-
-const embedder = createEmbedder(env);
-const semantic = embedder
-  ? {
-      search: (q: string, kinds?: Array<"note" | "learning" | "message">) => semanticSearch(db, embedder, q, { kinds }),
-      relatedToNote: (id: string) => relatedToNote(db, embedder.model, id),
-    }
-  : undefined;
-log.info({ embeddings: embedder?.model ?? "off" }, "semantic memory");
 
 const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => {
   const started = Date.now();
@@ -64,14 +136,14 @@ const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => 
     {
       db,
       client,
-      dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD,
+      dailyBudgetUsd: limits().dailyBudgetUsd,
       capture: async (url, o) => {
         const c = await capture(url, { note: o.note, trackId: o.trackId });
         return `${c.duplicate ? "Already saved" : "Saved"}: ${shortId(c.item.id)} ${c.item.type} "${c.item.title}"${c.item.estMin ? ` (${c.item.estMin}m)` : ""} → ${c.item.status}${c.trackTitle ? ` in ${c.trackTitle}` : ""}`;
       },
       recommend,
       requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
-      semantic,
+      semantic: semantic(),
     },
     text,
     meta,
@@ -95,20 +167,77 @@ const ritual = (kind: "morning" | "evening" | "weekly" | "digest") =>
         ? runDigest(jobDeps)
         : runRitual(jobDeps, kind);
 
-const bot = createBot({
-  token: env.TELEGRAM_BOT_TOKEN,
-  allowedChatId: env.TELEGRAM_ALLOWED_CHAT_ID,
-  db,
+const telegram: TelegramRuntime = new TelegramRuntime(
+  (token) =>
+    createBot({
+      token,
+      get allowedChatId() {
+        return config.get("telegram").chatId;
+      },
+      linkChat: (code, chatId): Promise<boolean> => telegram.consumeLinkCode(code, chatId),
+      db,
+      log,
+      onText: chat,
+      ritual,
+      loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+      capture: (url, note) => capture(url, { note, source: "telegram" }),
+      onChange: () => bus.emit("all"),
+      decideApproval: (id, d) => decide({ db, google, store })(id, d),
+    }),
+  config,
   log,
-  onText: chat,
-  ritual,
+);
+const whatsapp = new WhatsAppRuntime({
+  db,
+  secret: env.APP_SECRET,
+  config,
+  log,
+  onText: (text) => chat(text),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
-  capture: (url, note) => capture(url, { note, source: "telegram" }),
+  ritual,
+  buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store })(id, d) },
   onChange: () => bus.emit("all"),
-  decideApproval: (id, d) => decide({ db, google, store })(id, d),
 });
-const notifier = recordingNotifier(createNotifier(bot, env.TELEGRAM_ALLOWED_CHAT_ID, log), db, bus);
-jobDeps = { env, db, client, notifier, store, google, log, embedder: embedder ?? undefined, onChange: () => bus.emit("all") };
+
+// Proactive messages go to the channel chosen in Connectors → WhatsApp (falls back to Telegram).
+const telegramNotifier = createNotifier(() => telegram.current(), () => config.get("telegram").chatId, log);
+const channels: Notifier = {
+  async send(text, buttons) {
+    const pref = config.get("whatsapp").proactiveChannel;
+    const waUp = whatsapp.isOpen();
+    const toWhatsApp = pref === "both" || pref === "whatsapp" || (pref === "auto" && waUp);
+    const toTelegram = pref === "both" || pref === "telegram" || (pref === "auto" && !waUp);
+    const sentWa = toWhatsApp ? await whatsapp.send(text, buttons).catch((err) => (log.error({ err: String(err) }, "whatsapp send failed"), false)) : false;
+    return toTelegram || (toWhatsApp && !sentWa) ? telegramNotifier.send(text, buttons) : undefined;
+  },
+};
+const notifier = recordingNotifier(channels, db, bus);
+jobDeps = {
+  env,
+  limits,
+  db,
+  client,
+  notifier,
+  store,
+  google,
+  log,
+  get embedder() {
+    return embedder ?? undefined;
+  },
+  onChange: () => bus.emit("all"),
+};
+
+config.onChange(async (section) => {
+  if (section === "claude") {
+    buildClaude();
+    buildEmbedder();
+  }
+  if (section === "embeddings") buildEmbedder();
+  if (section === "telegram") await telegram.apply();
+await whatsapp.apply();
+  if (section === "whatsapp") await whatsapp.apply();
+  bus.emit("all");
+});
 
 const app = createHttpApp({
   db,
@@ -118,36 +247,57 @@ const app = createHttpApp({
   log,
   chat: (text) => chat(text),
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
-  recommend: (trackId) => recommendNext({ db, client, researchClient, dailyBudgetUsd: env.DAILY_LLM_BUDGET_USD }, trackId),
+  recommend: (trackId) => recommendNext(recommendDeps(), trackId),
   ritual,
   bus,
   requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
   decideApproval: decide({ db, google, store }),
   onWake: () => (jobDeps ? onWake(jobDeps) : Promise.resolve("not ready")),
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),
-  // On Bedrock, AWS credentials can come from many places (profile, role, env); failures show in logs.
-  anthropicConfigured: env.STEWARD_PROVIDER === "bedrock" || Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
-  providerLabel: providerOf(client).label,
-  embeddingsLabel: embedder?.model ?? null,
+  config,
+  system: {
+    status: () => ({
+      claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchClient) || providerOf(claudeClient).webSearch },
+      embeddings: { model: embedder?.model ?? null, error: embeddingsError },
+      telegram: telegram.status(),
+      whatsapp: whatsapp.status(),
+    }),
+    linkTelegram: () => telegram.createLinkCode(),
+    linkWhatsApp: (phone) => whatsapp.startLinking(phone),
+    unlinkWhatsApp: () => whatsapp.unlink(),
+    unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
+    validateTelegramToken: validateBotToken,
+    testClaude: async () => {
+      const started = Date.now();
+      // The smallest real request: proves the key/credentials, region and model access.
+      const r = await client.beta.messages.create({
+        model: modelFor(client, ROUTES.classify.model),
+        output_config: { effort: "low" },
+        max_tokens: 16,
+        messages: [{ role: "user", content: "Reply with: ok" }],
+      });
+      return `${providerOf(client).label} answered in ${Date.now() - started} ms (${r.model}).`;
+    },
+  },
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 
 const boss = await startJobs(jobDeps);
+await telegram.apply();
 
-if (env.TELEGRAM_ALLOWED_CHAT_ID === undefined) {
-  log.warn("TELEGRAM_ALLOWED_CHAT_ID is not set: send the bot any message to learn your chat id");
+// First run: no Telegram chat to send /login from, so print a sign-in link (also: npm run login-link).
+if (!config.get("telegram").chatId && config.get("whatsapp").enabled !== "on") {
+  const link = await createLoginLink(db, env.PUBLIC_URL, new Date(), 60 * 60_000);
+  log.warn(`Set up Steward in the dashboard (link valid for 1 hour, single use): ${link}`);
 }
-// Telegram problems (bad token, outage) must not take down the dashboard, API or jobs.
-bot.start({ onStart: (me) => log.info(`telegram bot @${me.username} polling`) }).catch((err) =>
-  log.error({ err: String(err) }, "telegram bot stopped; dashboard, API and jobs keep running"),
-);
 
 let stopping = false;
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
   log.info({ signal }, "shutting down");
-  await bot.stop();
+  await telegram.stop();
+  await whatsapp.stop();
   await boss.stop({ graceful: true, timeout: 10_000 }).catch(() => {});
   server.close();
   await database.close();

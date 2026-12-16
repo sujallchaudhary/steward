@@ -180,7 +180,45 @@ export interface Connector {
   name: string;
   status: "connected" | "disconnected" | "needs_setup" | "needs_reconnect" | "unavailable" | "coming_soon";
   detail: string;
-  meta?: { calendars?: string[]; lastSyncAt?: string | null; lastError?: string | null; timeBlocking?: boolean };
+  meta?: {
+    calendars?: string[];
+    lastSyncAt?: string | null;
+    lastError?: string | null;
+    timeBlocking?: boolean;
+    redirectUri?: string;
+    chatLinked?: boolean;
+    chatLockedByEnv?: boolean;
+    botState?: "off" | "starting" | "running" | "error";
+    whatsapp?: WhatsAppStatus;
+  };
+}
+
+export interface WhatsAppStatus {
+  state: "off" | "unlinked" | "linking" | "connecting" | "open" | "error";
+  qr?: string;
+  pairingCode?: string;
+  linkedNumber?: string;
+  error?: string;
+  ownerNumber?: string;
+}
+
+/** Dashboard-managed settings (server: apps/server/src/config.ts). Secret values are never sent. */
+export interface ConfigField {
+  key: string;
+  label: string;
+  type: "text" | "secret" | "select" | "number";
+  env: string;
+  source: "env" | "dashboard" | "default" | "unset";
+  isSet: boolean;
+  value: string | number | null;
+  options?: Array<{ value: string; label: string }>;
+  placeholder?: string;
+  help?: string;
+  showIf?: { key: string; in: string[] };
+}
+export type ConfigSection = "telegram" | "claude" | "embeddings" | "google" | "nace" | "limits" | "whatsapp";
+export interface ConfigResponse {
+  sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }
 
 export interface SettingsResponse {

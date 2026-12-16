@@ -3,7 +3,8 @@ import { type DB, integrations } from "@steward/core";
 import { eq } from "drizzle-orm";
 import { decryptJson, encryptJson } from "../crypto.ts";
 
-export type Provider = "google" | "nace";
+/** "config.<section>" rows hold dashboard-managed settings (see config.ts). */
+export type Provider = "google" | "nace" | `config.${string}`;
 
 export interface Integration<T = Record<string, unknown>> {
   provider: Provider;

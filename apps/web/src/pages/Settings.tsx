@@ -3,6 +3,7 @@ import { Save } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Card, CardTitle, ErrorNote, Input, PageHeader, Spinner, Textarea } from "../components/ui.tsx";
 import { type Settings as S, type SettingsResponse, api } from "../lib/api.ts";
+import { ConfigForm } from "../components/ConfigForm.tsx";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -103,6 +104,13 @@ export function Settings() {
           <p className="mt-4 text-xs text-stone-500 dark:text-stone-400">
             Focus, breaks and "off" also hold back messages. Use /focus, /break or /pause in Telegram.
           </p>
+        </Card>
+        <Card>
+          <CardTitle>AI spending limits</CardTitle>
+          <p className="text-sm text-stone-500 dark:text-stone-400">
+            Caps on estimated Claude spend per day. Saved separately, and applied immediately.
+          </p>
+          <ConfigForm section="limits" submitLabel="Save limits" />
         </Card>
         <Card className="lg:col-span-2">
           <CardTitle>Manual of Me</CardTitle>

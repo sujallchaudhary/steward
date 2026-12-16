@@ -71,6 +71,13 @@
       "when": 1797428786708,
       "tag": "0009_semantic",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797435340617,
+      "tag": "0010_whatsapp",
+      "breakpoints": true
     }
   ]
 }

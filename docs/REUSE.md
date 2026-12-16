@@ -19,6 +19,7 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
 | Amazon Bedrock (Phase 5) | `@anthropic-ai/bedrock-sdk` (official), `@aws-sdk/client-bedrock-runtime` + `@aws-sdk/credential-providers` (Titan embeddings) |
 | MCP server (Phase 5) | `@modelcontextprotocol/sdk` (Streamable HTTP, stateless) |
 | Semantic memory (Phase 5) | pgvector (`pgvector/pgvector:pg16` image), `@electric-sql/pglite-pgvector` in tests |
+| WhatsApp channel | `baileys` (MIT, unofficial WhatsApp Web client; linked device on a spare number) + `qrcode` (MIT) for the linking QR |
 | Fonts (Phase 5 redesign) | `@fontsource-variable/fraunces`, `@fontsource-variable/inter` (SIL OFL 1.1) |
 
 ## Ported code (with attribution in file headers + THIRD_PARTY_NOTICES.md)

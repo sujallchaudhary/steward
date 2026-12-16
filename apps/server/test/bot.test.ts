@@ -4,6 +4,7 @@ import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { chunkText, createBot } from "../src/bot.ts";
 import { loadEnv } from "../src/env.ts";
+import type { BotDeps } from "../src/bot.ts";
 
 let db: DB;
 let close: () => Promise<void>;
@@ -35,11 +36,12 @@ const botInfo = {
 let sent: Array<{ chat_id: number; text: string }>;
 let agentCalls: string[];
 
-function makeBot(opts: { linked?: boolean } = {}) {
+function makeBot(opts: { linked?: boolean; linkChat?: BotDeps["linkChat"] } = {}) {
   const allowedChatId = opts.linked === false ? undefined : ME;
   const bot = createBot({
     token: "123456:TEST-TOKEN-xxxxxxxxxxxxxxxxxxxx",
     allowedChatId,
+    linkChat: opts.linkChat,
     db,
     log,
     now: () => NOW,
@@ -78,10 +80,24 @@ beforeEach(() => {
 });
 
 describe("bot", () => {
-  it("tells an unlinked user their chat id and does nothing else", async () => {
+  it("tells an unlinked user how to link from the dashboard and does nothing else", async () => {
     await makeBot({ linked: false }).handleUpdate(textUpdate(999, "hello"));
-    expect(sent[0]?.text).toContain("Your chat id is 999");
+    expect(sent[0]?.text).toContain("Connectors → Telegram");
     expect(agentCalls).toEqual([]);
+  });
+
+  it("links a chat with a one-time code from the dashboard deep link", async () => {
+    const linked: Array<[string, number]> = [];
+    const linkChat = async (code: string, chatId: number) => {
+      linked.push([code, chatId]);
+      return code === "GoodCode12";
+    };
+    await makeBot({ linked: false, linkChat }).handleUpdate(textUpdate(777, "/start link-GoodCode12"));
+    expect(linked).toEqual([["GoodCode12", 777]]);
+    expect(sent.at(-1)?.text).toContain("Linked");
+    await makeBot({ linked: false, linkChat }).handleUpdate(textUpdate(777, "/link WrongCode99"));
+    expect(sent.at(-1)?.text).toContain("invalid or has expired");
+    expect(agentCalls).toEqual([]); // link attempts never reach the agent
   });
 
   it("silently ignores strangers once linked", async () => {
@@ -170,7 +186,9 @@ describe("chunkText", () => {
 
 describe("env", () => {
   it("reports missing variables clearly and treats empty strings as unset", () => {
-    expect(() => loadEnv({ TELEGRAM_BOT_TOKEN: "" })).toThrow(/TELEGRAM_BOT_TOKEN[\s\S]*DATABASE_URL/);
+    // Only bootstrap settings are required; everything else is managed from the dashboard.
+    expect(() => loadEnv({ TELEGRAM_BOT_TOKEN: "" })).toThrow(/DATABASE_URL[\s\S]*APP_SECRET/);
+    expect(loadEnv({ DATABASE_URL: "postgres://u:p@localhost:5432/s", APP_SECRET: "x".repeat(32) }).TELEGRAM_BOT_TOKEN).toBeUndefined();
     const env = loadEnv({
       TELEGRAM_BOT_TOKEN: "123456:abcdefghijklmnopqrstuv",
       DATABASE_URL: "postgres://u:p@localhost:5432/steward",
@@ -182,11 +200,10 @@ describe("env", () => {
   });
 });
 
-describe("env: provider", () => {
-  it("requires AWS_REGION for Bedrock", () => {
-    const base = { TELEGRAM_BOT_TOKEN: "123456:abcdefghijklmnopqrstuv", DATABASE_URL: "postgres://u:p@localhost:5432/s", APP_SECRET: "x".repeat(32) };
-    expect(() => loadEnv({ ...base, STEWARD_PROVIDER: "bedrock" })).toThrow(/AWS_REGION/);
-    expect(loadEnv({ ...base, STEWARD_PROVIDER: "bedrock", AWS_REGION: "us-east-1" }).STEWARD_PROVIDER).toBe("bedrock");
-    expect(loadEnv(base).STEWARD_PROVIDER).toBe("anthropic");
+describe("env: dashboard-managed settings", () => {
+  it("doesn't default budgets or the provider (a default would lock the dashboard field)", () => {
+    const env = loadEnv({ DATABASE_URL: "postgres://u:p@localhost:5432/s", APP_SECRET: "x".repeat(32) });
+    expect(env.STEWARD_PROVIDER).toBeUndefined();
+    expect(env.DAILY_LLM_BUDGET_USD).toBeUndefined();
   });
 });

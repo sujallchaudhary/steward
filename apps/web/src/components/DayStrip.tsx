@@ -12,7 +12,7 @@ export const KIND_LABEL = { productive: "Productive", neutral: "Neutral", leisur
 
 export function KindLegend() {
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+    <div className="viz-root flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--text-secondary)" }}>
       {(Object.keys(KIND_COLOR) as Array<keyof typeof KIND_COLOR>).map((k) => (
         <span key={k} className="flex items-center gap-1.5">
           <span className="size-2.5 rounded-sm" style={{ background: KIND_COLOR[k] }} />

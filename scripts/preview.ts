@@ -53,6 +53,7 @@ import type { Env } from "../apps/server/src/env.ts";
 import { EventBus, recordingNotifier } from "../apps/server/src/events.ts";
 import { createHttpApp, createLoginLink } from "../apps/server/src/http.ts";
 import { IntegrationStore } from "../apps/server/src/integrations/store.ts";
+import { RuntimeConfig } from "../apps/server/src/config.ts";
 import { type JobDeps, runDigest, runRitual, runWeeklyReview } from "../apps/server/src/jobs.ts";
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -239,7 +240,12 @@ const env = {
   AWS_REGION: process.env.AWS_REGION,
   AWS_PROFILE: process.env.AWS_PROFILE,
 } satisfies Env;
-const jobDeps: JobDeps | null = client ? { env, db, client, notifier, store, google: { publicUrl: PUBLIC_URL }, log, onChange: () => bus.emit("all") } : null;
+// Dashboard-managed settings, seeded like a finished setup (nothing locked by env, so the forms are editable).
+const config = await RuntimeConfig.load(store, {});
+await config.update("limits", { dailyBudgetUsd: BUDGET, proactiveBudgetUsd: Math.min(0.4, BUDGET / 2) });
+await config.update("telegram", { chatId: 1 }, { internal: true });
+const limits = () => config.limits();
+const jobDeps: JobDeps | null = client ? { env, limits, db, client, notifier, store, google: { publicUrl: PUBLIC_URL }, log, onChange: () => bus.emit("all") } : null;
 const llm = client ? { db, client, researchClient, dailyBudgetUsd: BUDGET, now } : null;
 
 const chat = async (text: string): Promise<string> => {
@@ -290,8 +296,34 @@ const app = createHttpApp({
     return kind === "weekly" ? runWeeklyReview(jobDeps, now()) : kind === "digest" ? runDigest(jobDeps, now()) : runRitual(jobDeps, kind, now());
   },
   webDist: fileURLToPath(new URL("../apps/web/dist", import.meta.url)),
-  anthropicConfigured: LIVE,
-  providerLabel: client ? providerOf(client).label : undefined,
+  config,
+  system: {
+    status: () => ({
+      claude: {
+        label: client ? providerOf(client).label : "Claude API",
+        ready: LIVE,
+        error: LIVE ? undefined : "Demo mode: restart the preview with ANTHROPIC_API_KEY set to talk to the real Steward.",
+        research: Boolean(researchClient) || (client ? providerOf(client).webSearch : true),
+      },
+      embeddings: { model: null },
+      telegram: { state: "running", username: "steward_demo_bot", chatLinked: config.get("telegram").chatId !== undefined, chatLockedByEnv: false },
+      whatsapp: {
+        state: config.get("whatsapp").enabled === "on" ? "unlinked" : "off",
+        ownerNumber: config.get("whatsapp").ownerNumber,
+        error: config.get("whatsapp").enabled === "on" ? "The preview can't link a real WhatsApp number; run the server for that." : undefined,
+      },
+    }),
+    linkWhatsApp: async () => {
+      throw new Error("The preview can't link a real WhatsApp number. Run the server (npm run dev) to link one.");
+    },
+    linkTelegram: () => ({ code: "demo1234", url: "https://t.me/steward_demo_bot?start=link-demo1234", expiresInMin: 15 }),
+    unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
+    validateTelegramToken: async () => "steward_demo_bot",
+    testClaude: async () => {
+      if (!client) throw new Error("Demo mode: no Claude credentials in this preview.");
+      return `${providerOf(client).label} is configured (preview doesn't spend on a test call).`;
+    },
+  },
 });
 serve({ fetch: app.fetch, port: PORT });
 

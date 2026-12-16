@@ -164,6 +164,8 @@ jobs:
           curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/overview)" = "401"
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/ingest/activity -H 'content-type: application/json' -d '{}')" = "401"
+      - name: First-run sign-in command works in the image
+        run: docker exec steward node --import tsx apps/server/src/cli/login-link.ts | grep -q '/auth/callback?token='
       - name: Server logs
         if: always()
         run: docker logs steward 2>&1 | tail -80
