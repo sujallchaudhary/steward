@@ -133,6 +133,9 @@ These aren't settings but tokens: **Add Mac**, **Add iPhone** and **Add client**
 | Lunch starts / lunch length / work ends | learned | Timetable overrides. Empty means "learn it" (from calendar lunches, tracked activity and focus sessions); the page shows what was learned. |
 | Reviews per day (Spaced recall) | 10 | At most this many recall reviews a day, weakest cards first. |
 | Target recall (Spaced recall) | 90% | What FSRS aims for, 80–97%. Higher means more reviews. |
+| Working hours (per weekday) | learned | Hours per weekday for priorities, due items and the queue (`workHours`, keyed `MO`..`SU`, e.g. `{"FR": {"start": "09:00", "end": "15:00"}, "SA": null}`). Off (`null`) = no work that day; Learned = wake time to the learned end of day. Learning and habits ignore it. |
+| Free after meetings | 10 min | Minutes kept clear after each calendar event (`postMeetingBufferMin`, 0–60; the margin is never under 5). |
+| Reflective check-ins | on | Gated heartbeat (`reflectiveCheckins`) and its max per day (`maxBeatsPerDay`, 1–6, default 6). The watch list is managed in the same card; both can also be changed in chat. |
 | Manual of Me | empty | Longer prose about how you work, mostly written during onboarding. In every conversation. |
 
 Ritual time changes take effect within 15 minutes. Muted nudge types are managed from chat ("stop sending these") and on the Weekly review page.
@@ -143,7 +146,10 @@ These aren't dashboard fields.
 
 | Variable | Used by | Notes |
 |---|---|---|
-| `STEWARD_CHAT_MODEL`, `STEWARD_PLAN_MODEL`, `STEWARD_REVIEW_MODEL`, `STEWARD_OBSERVE_MODEL`, `STEWARD_CLASSIFY_MODEL` | `packages/brain/src/models.ts` | Override the Claude model per route (defaults: `claude-opus-5-5` for chat, plans, reviews and the observer; `claude-haiku-5-5` for classification). Read at startup. Unknown models are priced as Opus for the spend estimate. |
+| `STEWARD_CHAT_MODEL` | Connectors → Claude → Chat model | Claude model for chat (default `claude-opus-5-5`; `claude-sonnet-5-5` and `claude-haiku-5-5` are the Balanced and Economy tiers). Editable in the dashboard; the env var locks it. Ignored on non-Claude providers. Switching starts a fresh prompt cache. |
+| `STEWARD_DEFER_TOOLS` | Connectors → Claude → Chat model | `off` (default) / `on`: load ~46 rarely used tools on demand through Claude's tool search, keeping 26 everyday tools loaded. Claude API only. Keep it only if `npm run eval -- --defer-tools` holds the pass rate and cost per message drops. |
+| `STEWARD_HEARTBEAT_MODEL` | `models.ts` | Model for reflective check-ins (default `claude-haiku-5-5`, fast tier; non-Claude providers use their fast model). Counts against the background allowance. |
+| `STEWARD_PLAN_MODEL`, `STEWARD_REVIEW_MODEL`, `STEWARD_OBSERVE_MODEL`, `STEWARD_CLASSIFY_MODEL` | `packages/brain/src/models.ts` | Override the Claude model per route (defaults: `claude-opus-5-5` for chat, plans, reviews and the observer; `claude-haiku-5-5` for classification). Read at startup. Unknown models are priced as Opus for the spend estimate. |
 | `ANTHROPIC_AUTH_TOKEN` | Claude client | Alternative to an API key, read by the Anthropic SDK. Locally, `ant auth login` also works without any variable. |
 | `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` | AI SDK providers | Fallbacks when no key is entered in the dashboard. |
 | `PREVIEW_LIVE`, `PREVIEW_BUDGET_USD`, `PREVIEW_TZ` | `npm run preview` | Force live mode, set the demo's daily budget (default 1), set the demo time zone. |

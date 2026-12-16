@@ -13,14 +13,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Per-reply traces, 👍/👎 feedback in the dashboard chat, and `npm run eval:from-trace -- <id>`.
 - Usage page: cost per message and prompt-cache writes vs reads.
 - Recall: 2–4 cards per takeaway from different angles (checked against your own words), leech handling (rewrite / split / drop, `quiz_fix`), a daily review cap and target recall in Settings, and per-track progress (knowledge retained, true retention). After a missed card the deck shows the takeaway, its source and a related note.
+- A 7-day scheduling horizon: today stays committed, later days get a tentative plan built in code (`schedule_outlook`, `GET /api/outlook`, a "This week" strip on Today). Never written to your calendar.
+- Deadline risk per task (on track / at risk / won't fit) from remaining work vs free time, with badges on Today and Tasks and a `deadline_risk` nudge (Plan it / Deadline +1 day / Drop).
+- Overcommitment guard in the morning brief: "Doesn't fit today: X (≈90 min) → tentatively Thu", with code-built numbers.
+- Habits: soft recurring blocks placed near their ideal time, shortened when the day is full, skipped quietly when there's no room, never at the cost of a deadline. No streaks. Tools `add_habit` / `update_habit` / `archive_habit` / `list_habits`; Habits section on the Goals page.
+- Per-weekday working hours (e.g. Friday ends 15:00, weekends off) for priorities and tasks, and 10 minutes kept free after each calendar event (Settings → Timetable rhythm).
+- Reflective check-ins: a gated heartbeat that notices what no detector covers (a watch-list instruction whose moment has come, a promise with no task, late nights). Only when something changed, at most 6 a day, at least 90 minutes apart, never in quiet hours or focus; one cheap fast-model call that usually stays silent; findings follow the normal delivery rules. Recent check-ins on the Proactive inbox; toggle and max per day in Settings.
+- Watch list: "nudge me if I haven't exercised by 6pm" (`watch_add` / `watch_list` / `watch_remove`, or Settings).
+- Chat model choice on Connectors → Claude: Best (Opus 5.5), Balanced (Sonnet 5.5), Economy (Haiku 5.5) or a custom id, with prices and eval pass rates. `STEWARD_CHAT_MODEL` still overrides it.
+- Experimental, off by default: "Load rarely used tools on demand" (Claude tool search with `defer_loading`, Claude API only).
+- Usage: cost per message by model, and the last 7 days vs the 7 before for cost per message and cache-write share.
+- `npm run eval -- --model <id> [--defer-tools]`; full runs record pass rates per model in `evals/baseline.json`.
 
 ### Changed
 - Lower chat cost: the tools and system prompt, the memory block and the newest turn are cached for an hour on the Claude API (5 minutes on Bedrock), and history is trimmed in chunks so the cached prefix stays the same between turns.
 - Smarter timetable: deadlines can't be squeezed out (least-slack ordering, a feasibility guard and bounded repair), reshuffles keep what still works, and each block says why it's there.
 - The typing indicator stays on for the whole of a long reply on Telegram and WhatsApp.
+- "Coming due" nudges skip tasks that already have a pending reminder.
+- The timetable keeps 10 minutes free after each calendar event by default (was 5); set it to 0 in Settings for the old margin. Existing timetables shift slightly.
 
 ### Fixed
 - Messages Steward sent before your first message in the replayed history (a weekly review, a brief, a nudge you're answering) were dropped from the conversation, so replies like "swap the running one, rest is good" lost their context. They're now kept as context.
+- Cost estimates and the spend cap now price 1-hour prompt-cache writes at 2× input (they were counted at the 5-minute rate, 1.25×).
+- Haiku 5.5 requests no longer send server-side `fallbacks`, which that model doesn't support.
 - Evals: first baseline (`evals/baseline.json`, 35/35); `npm run eval -- --dashboard-config` runs them with the dashboard's AI settings.
 
 ### Upgrade notes
