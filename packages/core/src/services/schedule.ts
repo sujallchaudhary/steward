@@ -7,11 +7,14 @@
 import { TZDate } from "@date-fns/tz";
 import { and, eq, gte, inArray, isNotNull, like, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
-import { type Energy, type StoredSchedule, activityBlocks, dayPlans, modes, tasks } from "../db/schema.ts";
+import { type Energy, type StoredSchedule, activityBlocks, dayPlans, goals, modes, tasks } from "../db/schema.ts";
 import { CATEGORIES } from "../planning/categories.ts";
+import { type Pace, type PaceBucket, type PaceSubject, paceFor, paceFromSamples } from "../planning/pace.ts";
+import { workEndFrom } from "../planning/rhythm.ts";
 import { type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
 import { SLOT_MINUTES, blockedSpans, hhmmToMinute, minuteToHHmm, snapUp } from "../planning/slots.ts";
 import { toSpans } from "./calendar.ts";
+import { learnedRhythm } from "./rhythm.ts";
 import { type DayPlan, savePlan } from "./plans.ts";
 import type { Profile } from "./profile.ts";
 import type { Task } from "./tasks.ts";
@@ -23,15 +26,12 @@ const LEARNING_MINUTES = 30;
 const MAX_AUTO_RESHUFFLES = 3;
 
 // ---------- Pace ----------
-export interface Pace {
-  /** Actual ÷ estimated time (1 = estimates are right; 1.4 = things take 40% longer). */
-  multiplier: number;
-  samples: number;
-}
+export type { Pace };
 
 /**
  * Learned from tasks finished in the last 60 days that had an estimate and focus sessions on them.
- * Needs 3+ samples; the median keeps one marathon session from skewing it.
+ * Needs 3+ samples; the median keeps one marathon session from skewing it. Per-type buckets
+ * (type of work, goal, energy, kind) come along when they have enough samples (planning/pace.ts).
  */
 export async function learnedPace(db: DB, now: Date): Promise<Pace> {
   const since = new Date(now.getTime() - 60 * DAY);
@@ -39,26 +39,35 @@ export async function learnedPace(db: DB, now: Date): Promise<Pace> {
     .select({
       taskId: tasks.id,
       est: tasks.estMin,
+      title: tasks.title,
+      kind: tasks.kind,
+      energy: tasks.energy,
+      goalId: tasks.goalId,
+      goalTitle: goals.title,
       minutes: sql<number>`sum(least(240, extract(epoch from (coalesce(${modes.endedAt}, ${modes.until}, ${modes.startedAt}) - ${modes.startedAt})) / 60))::float8`,
     })
     .from(tasks)
     .innerJoin(modes, and(eq(modes.taskId, tasks.id), eq(modes.kind, "focus")))
+    .leftJoin(goals, eq(goals.id, tasks.goalId))
     .where(and(eq(tasks.status, "done"), isNotNull(tasks.estMin), gte(tasks.completedAt, since)))
-    .groupBy(tasks.id, tasks.estMin);
-  const ratios = rows
-    .filter((r) => r.est && r.est > 0 && r.minutes >= 5)
-    .map((r) => r.minutes / r.est!)
-    .sort((a, b) => a - b);
-  if (ratios.length < 3) return { multiplier: 1, samples: ratios.length };
-  const mid = Math.floor(ratios.length / 2);
-  const median = ratios.length % 2 ? ratios[mid]! : (ratios[mid - 1]! + ratios[mid]!) / 2;
-  return { multiplier: Math.round(Math.min(2.5, Math.max(0.6, median)) * 100) / 100, samples: ratios.length };
+    .groupBy(tasks.id, tasks.estMin, goals.title);
+  return paceFromSamples(
+    rows.filter((r) => r.est && r.est > 0 && r.minutes >= 5).map((r) => ({ ratio: r.minutes / r.est!, title: r.title, kind: r.kind, energy: r.energy, goalId: r.goalId, goalTitle: r.goalTitle })),
+  );
+}
+
+type PlannableTask = Pick<Task, "estMin" | "kind"> & Partial<Pick<Task, "title" | "energy" | "goalId">>;
+
+/** Planned minutes and the pace bucket used: estimate (or a default by kind) × the most specific reliable pace, on the 15-minute grid. */
+export function plannedFor(task: PlannableTask | null, pace: Pace, fallback = 45): { minutes: number; bucket?: PaceBucket } {
+  const base = task?.estMin ?? (task ? DEFAULT_MINUTES[task.kind] : fallback);
+  const p = paceFor(task as PaceSubject | null, pace);
+  return { minutes: Math.min(240, Math.max(SLOT_MINUTES, snapUp(base * p.multiplier))), ...(p.bucket && { bucket: p.bucket }) };
 }
 
 /** Planned minutes for a task: its estimate (or a default by kind) × pace, on the 15-minute grid. */
-export function plannedMinutes(task: Pick<Task, "estMin" | "kind"> | null, pace: Pace, fallback = 45): number {
-  const base = task?.estMin ?? (task ? DEFAULT_MINUTES[task.kind] : fallback);
-  return Math.min(240, Math.max(SLOT_MINUTES, snapUp(base * pace.multiplier)));
+export function plannedMinutes(task: PlannableTask | null, pace: Pace, fallback = 45): number {
+  return plannedFor(task, pace, fallback).minutes;
 }
 
 // ---------- Energy ----------
@@ -132,7 +141,14 @@ const minuteOf = (d: Date, ctx: DayContext) => {
 
 /** Build today's timetable from the plan, what's due today and the learning queue. */
 export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSchedule> {
-  const [pace, energy] = await Promise.all([learnedPace(db, ctx.now), energyProfile(db, ctx.profile, ctx.now)]);
+  const [pace, energy, rhythm] = await Promise.all([learnedPace(db, ctx.now), energyProfile(db, ctx.profile, ctx.now), learnedRhythm(db, ctx.profile, ctx.now)]);
+  const used = new Map<string, PaceBucket & { items: number }>();
+  // Free-text priorities have no task, but their title still says what kind of work they are.
+  const planned = (t: Task | undefined, title: string) => {
+    const r = plannedFor(t ?? { estMin: null, kind: "task", title }, pace);
+    if (r.bucket) used.set(r.bucket.key, { ...r.bucket, items: (used.get(r.bucket.key)?.items ?? 0) + 1 });
+    return r.minutes;
+  };
   const done = new Set(ctx.completedToday.map((c) => c.title.toLowerCase()));
   const byId = new Map(ctx.ranked.map((t) => [t.id, t]));
   const items: ScheduleItem[] = [];
@@ -143,18 +159,18 @@ export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSche
     if (done.has(p.title.toLowerCase())) return;
     const t = p.taskId ? byId.get(p.taskId) : undefined;
     if (t?.status === "done") return;
-    items.push({ key: p.taskId ?? `p${i}`, title: p.title, minutes: plannedMinutes(t ?? null, pace), kind: "priority", energy: energyOf(t, "priority"), rank: i, ...(t && { taskId: t.id }), ...(dueBy(t) !== undefined && { dueMinute: dueBy(t) }) });
+    items.push({ key: p.taskId ?? `p${i}`, title: p.title, minutes: planned(t, p.title), kind: "priority", energy: energyOf(t, "priority"), rank: i, ...(t && { taskId: t.id }), ...(dueBy(t) !== undefined && { dueMinute: dueBy(t) }) });
     if (p.taskId) seen.add(p.taskId);
   });
   ctx.dueNow.forEach((t, i) => {
     if (seen.has(t.id) || done.has(t.title.toLowerCase())) return;
-    items.push({ key: t.id, title: t.title, minutes: plannedMinutes(t, pace), kind: "due", energy: energyOf(t, "due"), rank: 10 + i, taskId: t.id, ...(dueBy(t) !== undefined && { dueMinute: dueBy(t) }) });
+    items.push({ key: t.id, title: t.title, minutes: planned(t, t.title), kind: "due", energy: energyOf(t, "due"), rank: 10 + i, taskId: t.id, ...(dueBy(t) !== undefined && { dueMinute: dueBy(t) }) });
     seen.add(t.id);
   });
   (ctx.plan?.queue ?? []).forEach((q, i) => {
     if ((q.taskId && seen.has(q.taskId)) || done.has(q.title.toLowerCase())) return;
     const t = q.taskId ? byId.get(q.taskId) : undefined;
-    items.push({ key: q.taskId ?? `q${i}`, title: q.title, minutes: plannedMinutes(t ?? null, pace), kind: "task", energy: energyOf(t, "task"), rank: 20 + i, ...(t && { taskId: t.id }) });
+    items.push({ key: q.taskId ?? `q${i}`, title: q.title, minutes: planned(t, q.title), kind: "task", energy: energyOf(t, "task"), rank: 20 + i, ...(t && { taskId: t.id }) });
   });
   const next = ctx.learning.tracks.length ? ctx.learningQueue[0] : undefined;
   if (next) {
@@ -166,18 +182,31 @@ export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSche
   if (ctx.mode && (ctx.mode.kind === "focus" || ctx.mode.kind === "break") && ctx.mode.until) busy.push([ctx.minuteNow, minuteOf(ctx.mode.until, ctx)]);
 
   const wake = hhmmToMinute(ctx.profile.settings.wakeTime);
-  const sleep = hhmmToMinute(ctx.profile.settings.sleepTime);
   const from = snapUp(ctx.minuteNow + 5);
+  // Work stops at the user's usual end of day (set or learned), else an hour before bed.
+  const workEnd = workEndFrom(rhythm, ctx.profile.settings, from);
+  // A lunch already on today's calendar is busy time; don't add a second one.
+  const lunchOnCalendar = ctx.events.some((e) => !e.allDay && /lunch/i.test(e.summary ?? ""));
   const r = buildDaySchedule({
     from,
-    // Work stops an hour before bed.
-    range: { start: wake, end: Math.max(wake + 60, (sleep > wake ? sleep : 24 * 60) - 60) },
+    range: { start: wake, end: workEnd.minute },
     busy,
     items,
     energyAt: energy.at,
-    lunch: { earliest: 12 * 60 + 30, latest: 14 * 60 + 30, minutes: 45 },
+    lunch: lunchOnCalendar ? null : { earliest: rhythm.lunch.earliest, latest: rhythm.lunch.latest, minutes: rhythm.lunch.minutes },
   });
-  return { ...r, pace, energy: { source: energy.source, bestHours: energy.bestHours }, builtAt: ctx.now.toISOString(), from };
+  const byType = [...used.values()].map(({ key, label, multiplier, samples, items }) => ({ key, label, multiplier, samples, items }));
+  return {
+    ...r,
+    pace: { multiplier: pace.multiplier, samples: pace.samples, ...(byType.length && { byType }) },
+    energy: { source: energy.source, bestHours: energy.bestHours },
+    rhythm: {
+      lunch: lunchOnCalendar ? null : { start: rhythm.lunch.start, minutes: rhythm.lunch.minutes, source: rhythm.lunch.source },
+      workEnd: { minute: workEnd.minute, source: workEnd.source },
+    },
+    builtAt: ctx.now.toISOString(),
+    from,
+  };
 }
 
 export async function attachSchedule(db: DB, planId: string, schedule: StoredSchedule): Promise<void> {

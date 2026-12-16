@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Save } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Card, CardTitle, ErrorNote, Input, PageHeader, Spinner, Textarea } from "../components/ui.tsx";
-import { type Settings as S, type SettingsResponse, api } from "../lib/api.ts";
+import { type Rhythm, type Settings as S, type SettingsResponse, api } from "../lib/api.ts";
+import { hhmm } from "../lib/format.ts";
 import { ConfigForm } from "../components/ConfigForm.tsx";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
@@ -12,6 +13,26 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
       {hint && <span className="block text-xs text-stone-500 dark:text-stone-400">{hint}</span>}
       <div className="mt-1.5">{children}</div>
     </label>
+  );
+}
+
+/** "learned: 13:10, 40 min (from 12 days)" or what's assumed until there's enough data. */
+function rhythmHints(r: Rhythm | undefined) {
+  if (!r) return { lunch: undefined, end: undefined };
+  const l = r.learned.lunch;
+  const e = r.learned.workEnd;
+  return {
+    lunch: l ? `${l.source === "calendar" ? "from your calendar" : "learned"}: ${hhmm(l.start)}, ${l.minutes} min (${l.days} days)` : "not enough data yet; default 12:30, 45 min",
+    end: e ? `learned: ${hhmm(e.minute)} (${e.days} weekdays)` : "not enough data yet; default an hour before sleep",
+  };
+}
+
+function ClearButton({ show, onClear }: { show: boolean; onClear: () => void }) {
+  if (!show) return null;
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={onClear}>
+      Use learned
+    </Button>
   );
 }
 
@@ -104,6 +125,44 @@ export function Settings() {
           <p className="mt-4 text-xs text-stone-500 dark:text-stone-400">
             Focus, breaks and "off" also hold back messages. Use /focus, /break or /pause in Telegram.
           </p>
+        </Card>
+        <Card>
+          <CardTitle>Timetable rhythm</CardTitle>
+          <p className="mb-3 text-sm text-stone-500 dark:text-stone-400">
+            Steward learns when you break for lunch and when focused work stops from your tracked activity and calendar. Set a time only to override it.
+          </p>
+          {(() => {
+            const hint = rhythmHints(data?.rhythm);
+            return (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Lunch starts" hint={hint.lunch}>
+                  <div className="flex items-center gap-2">
+                    <Input type="time" value={s.lunchStart ?? ""} onChange={(e) => setS({ ...s, lunchStart: e.target.value || null })} />
+                    <ClearButton show={Boolean(s.lunchStart)} onClear={() => setS({ ...s, lunchStart: null })} />
+                  </div>
+                </Field>
+                <Field label="Lunch length (min)" hint="Empty = learned">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min={10}
+                      max={180}
+                      placeholder={data?.rhythm.learned.lunch ? String(data.rhythm.learned.lunch.minutes) : "45"}
+                      value={s.lunchMinutes ?? ""}
+                      onChange={(e) => setS({ ...s, lunchMinutes: e.target.value === "" ? null : Number(e.target.value) })}
+                    />
+                    <ClearButton show={s.lunchMinutes != null} onClear={() => setS({ ...s, lunchMinutes: null })} />
+                  </div>
+                </Field>
+                <Field label="Work ends" hint={hint.end}>
+                  <div className="flex items-center gap-2">
+                    <Input type="time" value={s.workEndTime ?? ""} onChange={(e) => setS({ ...s, workEndTime: e.target.value || null })} />
+                    <ClearButton show={Boolean(s.workEndTime)} onClear={() => setS({ ...s, workEndTime: null })} />
+                  </div>
+                </Field>
+              </div>
+            );
+          })()}
         </Card>
         <Card>
           <CardTitle>AI spending limits</CardTitle>

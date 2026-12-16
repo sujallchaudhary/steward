@@ -2,11 +2,12 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/testing.ts";
 import type { DB } from "../src/db/client.ts";
-import { activityBlocks, dayPlans, modes, tasks } from "../src/db/schema.ts";
+import { activityBlocks, calendarEvents, dayPlans, goals, modes, tasks } from "../src/db/schema.ts";
 import { updateProfile } from "../src/services/profile.ts";
 import { createTask } from "../src/services/tasks.ts";
 import { savePlan } from "../src/services/plans.ts";
-import { buildDayContext } from "../src/services/today.ts";
+import { buildDayContext, renderDay } from "../src/services/today.ts";
+import { learnedRhythm } from "../src/services/rhythm.ts";
 import { detectMatters } from "../src/services/detectors.ts";
 import { attachSchedule, buildSchedule, energyProfile, learnedPace, nowAndNext, plannedMinutes, reshuffleIfSlipped } from "../src/services/schedule.ts";
 
@@ -105,5 +106,109 @@ describe("today's timetable", () => {
     const last = await buildDayContext(db, at("20:00"));
     await db.update(dayPlans).set({ createdAt: at("12:00") }).where(eq(dayPlans.id, last.plan!.id));
     expect(await reshuffleIfSlipped(db, await buildDayContext(db, at("20:00")))).toBeNull();
+  });
+});
+
+/** A finished task with an estimate and one focus session of `actual` minutes on it. */
+async function finished(title: string, est: number, actual: number, extra: { goalId?: string } = {}) {
+  const t = await createTask(db, { title, estMin: est, ...extra }, at("08:00", -5));
+  const start = at("10:00", -3);
+  await db.insert(modes).values({ kind: "focus", taskId: t.id, startedAt: start, endedAt: new Date(start.getTime() + actual * 60_000) });
+  await db.update(tasks).set({ status: "done", completedAt: at("12:00", -3) }).where(eq(tasks.id, t.id));
+}
+
+describe("pace per type of work", () => {
+  it("learns that writing runs long, plans writing with it and says so", async () => {
+    for (const title of ["Write the blog post", "Draft the newsletter", "Write the essay"]) await finished(title, 30, 60);
+    for (const title of ["Thing one", "Thing two", "Thing three"]) await finished(title, 30, 30);
+    const [g] = await db.insert(goals).values({ title: "Launch" }).returning();
+    await finished("Another thing", 30, 30, { goalId: g!.id });
+    const pace = await learnedPace(db, NOW);
+    expect(pace.multiplier).toBe(1);
+    expect(pace.buckets?.find((b) => b.key === "type:writing")).toMatchObject({ multiplier: 1.6, samples: 3 }); // (3×2 + 2×1) / 5
+
+    const post = await createTask(db, { title: "Write the launch post", estMin: 30 }, NOW);
+    const other = await createTask(db, { title: "Sort the receipts", estMin: 30 }, NOW);
+    await savePlan(db, "2026-12-16", { priorities: [{ taskId: post.id, title: post.title }, { taskId: other.id, title: other.title }, { title: "Write a thank-you note" }] });
+    const s = await buildSchedule(db, await buildDayContext(db, NOW));
+    const len = (t: string) => s.blocks.filter((b) => b.title === t).reduce((n, b) => n + b.end - b.start, 0);
+    expect(len("Write the launch post")).toBe(60); // 30 × 1.6 = 48 → 60 on the grid
+    expect(len("Sort the receipts")).toBe(30); // no bucket: the global pace
+    expect(len("Write a thank-you note")).toBe(75); // free-text priority: 45 (default) × 1.6 = 72 → 75
+    expect(s.pace.byType).toEqual([{ key: "type:writing", label: "writing", multiplier: 1.6, samples: 3, items: 2 }]);
+
+    const ctx = await buildDayContext(db, NOW);
+    await attachSchedule(db, ctx.plan!.id, s);
+    expect(renderDay(await buildDayContext(db, NOW))).toMatch(/tasks take 1× their estimates, writing takes you 1.6× longer than you estimate/);
+  });
+});
+
+describe("learned rhythm", () => {
+  /** Deep work 09:00–18:00 in 15-minute slots on the last 10 weekdays, idle 13:00–13:45. */
+  async function trackedWeekdays() {
+    for (let back = 1; back <= 14; back++) {
+      const midnight = at("00:00").getTime() - back * 86_400_000; // local midnight, `back` days ago
+      const dow = new Date(midnight + 12 * 3_600_000).getUTCDay();
+      if (dow === 0 || dow === 6) continue;
+      const rows = [];
+      for (let m = 9 * 60; m < 18 * 60; m += 15) {
+        if (m >= 13 * 60 && m < 13 * 60 + 45) continue;
+        const start = new Date(midnight + m * 60_000);
+        rows.push({ start, end: new Date(start.getTime() + 15 * 60_000), seconds: 800, source: "mac" as const, category: "deep_work" });
+      }
+      await db.insert(activityBlocks).values(rows);
+    }
+  }
+  const work = async (n: number) => {
+    const ids: string[] = [];
+    for (let i = 0; i < n; i++) ids.push((await createTask(db, { title: `Project block ${i + 1}`, estMin: 120 }, NOW)).id);
+    await savePlan(db, "2026-12-16", { priorities: [], queue: ids.map((id, i) => ({ taskId: id, title: `Project block ${i + 1}` })) });
+  };
+
+  it("uses the old defaults with no data", async () => {
+    await work(1);
+    const s = await buildSchedule(db, await buildDayContext(db, NOW));
+    expect(s.rhythm).toEqual({ lunch: { start: 12 * 60 + 30, minutes: 45, source: "default" }, workEnd: { minute: 22 * 60 + 30, source: "default" } });
+    expect(s.blocks.find((b) => b.kind === "lunch")).toMatchObject({ start: 12 * 60 + 30, end: 13 * 60 + 15 });
+  });
+
+  it("learns lunch and the end of the working day from weekday activity, and settings beat it", async () => {
+    await trackedWeekdays();
+    await work(6);
+    const r = await learnedRhythm(db, (await buildDayContext(db, NOW)).profile, NOW);
+    expect(r.learned.lunch).toMatchObject({ start: 13 * 60, minutes: 45, days: 10, source: "activity" });
+    expect(r.learned.workEnd).toEqual({ minute: 18 * 60, days: 10 });
+
+    const s = await buildSchedule(db, await buildDayContext(db, NOW));
+    expect(s.rhythm).toEqual({ lunch: { start: 13 * 60, minutes: 45, source: "activity" }, workEnd: { minute: 18 * 60, source: "activity" } });
+    expect(s.blocks.find((b) => b.kind === "lunch")).toMatchObject({ start: 13 * 60, end: 13 * 60 + 45 });
+    expect(Math.max(...s.blocks.map((b) => b.end))).toBeLessThanOrEqual(18 * 60);
+    expect(s.unscheduled.length).toBeGreaterThan(0); // 12 hours of work don't fit before 18:00
+
+    await updateProfile(db, { settings: { lunchStart: "12:00", lunchMinutes: 30, workEndTime: "20:00" } });
+    const o = await buildSchedule(db, await buildDayContext(db, NOW));
+    expect(o.rhythm).toEqual({ lunch: { start: 12 * 60, minutes: 30, source: "override" }, workEnd: { minute: 20 * 60, source: "override" } });
+    expect(o.blocks.find((b) => b.kind === "lunch")).toMatchObject({ start: 12 * 60, end: 12 * 60 + 30 });
+    expect(Math.max(...o.blocks.map((b) => b.end))).toBeGreaterThan(18 * 60);
+
+    await updateProfile(db, { settings: { lunchStart: null, lunchMinutes: null, workEndTime: null } });
+    const ctx = await buildDayContext(db, NOW);
+    expect((await buildSchedule(db, ctx)).rhythm?.lunch?.source).toBe("activity");
+    await attachSchedule(db, ctx.plan!.id, await buildSchedule(db, ctx));
+    expect(renderDay(await buildDayContext(db, NOW))).toMatch(/lunch ~13:00 for 45 min \(learned\), work ends ~18:00 \(learned\)/);
+  });
+
+  it("learns lunch from recurring calendar lunches and doesn't double-book a lunch already on today's calendar", async () => {
+    for (const back of [1, 2, 3]) {
+      await db.insert(calendarEvents).values({ id: `cal:l${back}`, calendarId: "cal", summary: "Team lunch", start: at("12:00", -back), end: at("13:00", -back) });
+    }
+    const profile = (await buildDayContext(db, NOW)).profile;
+    expect((await learnedRhythm(db, profile, NOW)).lunch).toMatchObject({ start: 12 * 60, minutes: 60, source: "calendar" });
+
+    await db.insert(calendarEvents).values({ id: "cal:today", calendarId: "cal", summary: "Lunch with Sam", start: at("13:00"), end: at("14:00") });
+    await work(1);
+    const s = await buildSchedule(db, await buildDayContext(db, NOW));
+    expect(s.blocks.some((b) => b.kind === "lunch")).toBe(false);
+    expect(s.rhythm?.lunch).toBeNull();
   });
 });

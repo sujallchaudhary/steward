@@ -24,6 +24,9 @@ import {
   buildSchedule,
   energyProfile,
   learnedPace,
+  learnedRhythm,
+  minuteToHHmm,
+  workEndFrom,
   renderSchedule,
 } from "@steward/core";
 import { z } from "zod";
@@ -70,10 +73,18 @@ async function timetableFor(deps: LlmDeps, ctx: DayContext, plan: DayPlan): Prom
 
 export async function morningBrief(deps: LlmDeps, now = (deps.now ?? (() => new Date()))()): Promise<RitualResult> {
   const ctx = await buildDayContext(deps.db, now);
-  const [pace, energy] = await Promise.all([learnedPace(deps.db, now), energyProfile(deps.db, ctx.profile, now)]);
-  const freeMin = ctx.gaps.reduce((n, g) => n + (g.end - g.start), 0);
-  const capacity = `Free time left today: ${Math.floor(freeMin / 60)}h ${freeMin % 60}m (before buffers and lunch). ${
-    pace.samples >= 3 ? `The user's tasks take about ${pace.multiplier}× their estimates (learned from ${pace.samples} tasks): plan for that.` : "Their pace isn't learned yet: be conservative."
+  const [pace, energy, rhythm] = await Promise.all([learnedPace(deps.db, now), energyProfile(deps.db, ctx.profile, now), learnedRhythm(deps.db, ctx.profile, now)]);
+  // Free time within their working day (until their usual end, learned or set), not until bedtime.
+  const workEnd = workEndFrom(rhythm, ctx.profile.settings, ctx.minuteNow);
+  const endMin = workEnd.minute;
+  const freeMin = ctx.gaps.reduce((n, g) => n + Math.max(0, Math.min(g.end, endMin) - g.start), 0);
+  const tag = (s: string) => (s === "default" ? "assumed" : s === "override" ? "their setting" : s === "calendar" ? "from their calendar" : "learned");
+  const byType = (pace.buckets ?? [])
+    .filter((b) => Math.abs(b.multiplier - pace.multiplier) >= 0.15)
+    .slice(0, 2)
+    .map((b) => `${b.label} ${b.multiplier}×`);
+  const capacity = `Free time left today: ${Math.floor(freeMin / 60)}h ${freeMin % 60}m until ~${minuteToHHmm(endMin)} (their usual end of work, ${tag(workEnd.source)}), before buffers and a ${rhythm.lunch.minutes}-min lunch around ${minuteToHHmm(rhythm.lunch.start)} (${tag(rhythm.lunch.source)}). ${
+    pace.samples >= 3 ? `The user's tasks take about ${pace.multiplier}× their estimates (learned from ${pace.samples} tasks)${byType.length ? ` (by type of work: ${byType.join(", ")})` : ""}: plan for that.` : "Their pace isn't learned yet: be conservative."
   } Best focus hours: ${energy.bestHours}${energy.source === "default" ? " (assumed)" : ""}.`;
   const yesterday = localDate(new Date(now.getTime() - 86_400_000), ctx.tz);
   const lastEvening = await checkInFor(deps.db, yesterday, "evening");

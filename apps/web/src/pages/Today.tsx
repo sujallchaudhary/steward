@@ -6,7 +6,7 @@ import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
 import { PendingApprovals } from "../components/Approvals.tsx";
 import { Link } from "../lib/router.tsx";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Spinner, cn } from "../components/ui.tsx";
-import { type Overview, type Task, api } from "../lib/api.ts";
+import { type Overview, type RhythmSource, type Schedule, type Task, api } from "../lib/api.ts";
 import { dayTime, hhmm, longDate, time, usd } from "../lib/format.ts";
 
 function useOverview() {
@@ -22,6 +22,19 @@ const KIND_STYLE: Record<string, string> = {
 };
 const KIND_LABEL: Record<string, string> = { priority: "Priority", due: "Due today", learning: "Learning", task: "Task", lunch: "Break" };
 const ENERGY_DOT: Record<string, string> = { high: "bg-accent", medium: "bg-stone-400", low: "bg-stone-300 dark:bg-stone-600" };
+
+/** "writing takes you 1.6× longer than you estimate" (mirrors paceLine in core). */
+const paceText = (b: { label: string; multiplier: number }) =>
+  b.multiplier >= 1.05 ? `${b.label} takes you ${b.multiplier}× longer than you estimate` : b.multiplier <= 0.95 ? `${b.label} takes you only ${b.multiplier}× your estimate` : `${b.label} goes about as you estimate`;
+const SOURCE_TEXT: Record<RhythmSource, string> = { override: "your setting", calendar: "from your calendar", activity: "learned", default: "assumed" };
+
+function scheduleMeta(s: Schedule): string {
+  const byType = (s.pace.byType ?? []).slice(0, 2).map(paceText);
+  const pace = s.pace.samples >= 3 ? `Planned at your pace: things take ${s.pace.multiplier}× your estimates${byType.length ? `; ${byType.join("; ")}` : ""}.` : "Planned with your estimates; Steward learns your real pace from focus sessions.";
+  const r = s.rhythm;
+  const rhythm = r ? ` ${r.lunch ? `Lunch ~${hhmm(r.lunch.start)} (${SOURCE_TEXT[r.lunch.source]})` : "Lunch is on your calendar"}, work ends ~${hhmm(r.workEnd.minute)} (${SOURCE_TEXT[r.workEnd.source]}).` : "";
+  return pace + rhythm;
+}
 
 function Agenda({ o }: { o: Overview }) {
   const tz = o.profile.timezone;
@@ -118,7 +131,7 @@ function Agenda({ o }: { o: Overview }) {
       )}
       {schedule && (
         <p className="mt-3 text-[11.5px] text-stone-500">
-          {schedule.pace.samples >= 3 ? `Planned at your pace: things take ${schedule.pace.multiplier}× your estimates.` : "Planned with your estimates; Steward learns your real pace from focus sessions."}{" "}
+          {scheduleMeta(schedule)}{" "}
           Best focus hours {schedule.energy.bestHours}
           {schedule.energy.source === "default" ? " (assumed until there's tracking data)" : " (from your tracked activity)"}.
         </p>

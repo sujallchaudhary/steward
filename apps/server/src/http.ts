@@ -56,6 +56,7 @@ import {
   freeOptions,
   getProfile,
   isValidTimezone,
+  learnedRhythm,
   listGoals,
   listMatters,
   listTasks,
@@ -420,10 +421,18 @@ export function createHttpApp(deps: HttpDeps) {
   });
   api.get("/audit", async (c) => c.json(await recentToolCalls(deps.db, Math.min(Number(c.req.query("limit")) || 100, 500))));
 
-  api.get("/settings", async (c) => {
-    const p = await getProfile(deps.db);
-    return c.json({ timezone: p.timezone, settings: p.settings, manualMd: p.manualMd, onboarded: Boolean(p.onboardedAt) });
-  });
+  // Settings plus the rhythm the timetable uses (lunch, end of work) and what was learned, for hints.
+  const settingsJson = async (p: Awaited<ReturnType<typeof getProfile>>) => {
+    const r = await learnedRhythm(deps.db, p, now());
+    return {
+      timezone: p.timezone,
+      settings: p.settings,
+      manualMd: p.manualMd,
+      onboarded: Boolean(p.onboardedAt),
+      rhythm: { lunch: { start: r.lunch.start, minutes: r.lunch.minutes, source: r.lunch.source }, workEnd: r.workEnd, learned: r.learned },
+    };
+  };
+  api.get("/settings", async (c) => c.json(await settingsJson(await getProfile(deps.db))));
   api.patch("/settings", async (c) => {
     const hhmm = z.string().regex(/^\d{2}:\d{2}$/);
     const b = await body(
@@ -445,13 +454,17 @@ export function createHttpApp(deps: HttpDeps) {
             digestDay: z.number().int().min(0).max(6),
             digestTime: hhmm,
             mutedNudgeTypes: z.array(z.enum(DETECTOR_TYPES)),
+            // Rhythm overrides: null clears one and lets Steward learn it again.
+            lunchStart: hhmm.nullable(),
+            lunchMinutes: z.number().int().min(10).max(180).nullable(),
+            workEndTime: hhmm.nullable(),
           })
           .partial()
           .optional(),
       }),
     );
     const p = await updateProfile(deps.db, b);
-    return c.json({ timezone: p.timezone, settings: p.settings, manualMd: p.manualMd, onboarded: Boolean(p.onboardedAt) });
+    return c.json(await settingsJson(p));
   });
 
   api.post("/chat", async (c) => {

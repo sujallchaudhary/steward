@@ -90,6 +90,10 @@ export interface ProfileSettings {
   /** Weekly discovery digest: day of week (0 = Sunday) and local time. */
   digestDay: number;
   digestTime: string;
+  /** Explicit rhythm overrides for the timetable; absent or null = learn from activity/calendar data. */
+  lunchStart?: string | null;
+  lunchMinutes?: number | null;
+  workEndTime?: string | null;
 }
 
 export const DEFAULT_SETTINGS: ProfileSettings = {
@@ -211,8 +215,18 @@ export interface StoredSchedule {
   freeMinutes: number;
   plannedMinutes: number;
   /** How long the user's tasks take relative to estimates, learned from focus sessions. */
-  pace: { multiplier: number; samples: number };
+  pace: {
+    multiplier: number;
+    samples: number;
+    /** Per-type multipliers (type of work, goal, energy, kind) that today's items were planned with. */
+    byType?: Array<{ key: string; label: string; multiplier: number; samples: number; items: number }>;
+  };
   energy: { source: "learned" | "default"; bestHours: string };
+  /** Lunch and end of the working day used for this timetable, and where they came from. */
+  rhythm?: {
+    lunch: { start: number; minutes: number; source: "override" | "calendar" | "activity" | "default" } | null;
+    workEnd: { minute: number; source: "override" | "activity" | "default" };
+  };
   builtAt: string;
   /** Minute of the day the timetable starts from. */
   from: number;

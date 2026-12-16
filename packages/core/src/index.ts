@@ -30,4 +30,7 @@ export * from "./services/feeds.ts";
 export * from "./services/semantic.ts";
 export * from "./services/memory.ts";
 export * from "./planning/schedule.ts";
-export { attachSchedule, buildSchedule, defaultEnergy, energyProfile, learnedPace, nowAndNext, plannedMinutes, reschedule, reshuffleIfSlipped, type EnergyProfile, type Pace } from "./services/schedule.ts";
+export { attachSchedule, buildSchedule, defaultEnergy, energyProfile, learnedPace, nowAndNext, plannedFor, plannedMinutes, reschedule, reshuffleIfSlipped, type EnergyProfile, type Pace } from "./services/schedule.ts";
+export * from "./planning/pace.ts";
+export * from "./planning/rhythm.ts";
+export { activitySlots, calendarLunches, learnedRhythm } from "./services/rhythm.ts";
