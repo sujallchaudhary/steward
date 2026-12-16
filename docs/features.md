@@ -27,6 +27,9 @@ You talk to Steward in plain language on Telegram, WhatsApp or the dashboard's c
 - **Nothing is deleted.** There are no delete tools for your data; tasks are "dropped", memories archived.
 - **Ops from chat:** run a ritual now, approve or reject a pending request, answer a nudge, see spend and recent actions, check connections, change the weekly schedule or spending limits, or get a dashboard link. Sensitive ones (approvals, spending limits, sign-in links) need your exact words.
 
+- **Reminders.** "Remind me at 5pm to call Mum", "in 20 minutes", "every weekday at 9". A reminder fires at that minute, even in quiet hours and outside the nudge budget, with Done / +10 min / +1 h / Tomorrow buttons (numbered options on WhatsApp). If Steward was down, a reminder up to 2 hours late is still sent once, marked late; older ones are listed in the next morning brief. A send whose outcome is unknown is never repeated. Repeating reminders use the recurrence rules above. A *prompt* reminder ("every weekday at 9, tell me what's due") has Steward answer from your data at that time, inside the background allowance, and stays quiet when there's nothing to report. See and cancel reminders on the Tasks page or in chat.
+- **Long conversations.** Only recent messages are replayed word for word. Every ~30 messages a cheap model writes a checkpoint (topics, open asks, decisions, exact names, numbers and dates), and each night a day summary (decisions, commitments, open loops). Both come only from your messages and Steward's replies, never from tool output or web pages. The latest checkpoint and the last three day summaries are in every conversation, and before each answer Steward looks up older notes, messages and summaries that match what you said (code only, no model call). `recall` searches the summaries too.
+
 Steward uses absolute dates ("Thu 17 Dec") and never claims something happened that a tool didn't confirm.
 
 ## Rituals and the weekly review
@@ -43,11 +46,13 @@ The model chooses *what* matters today; code decides *when* (`core/planning/sche
 
 **How the timetable is built** (`buildSchedule`):
 - Calendar events and pins are fixed; work flows around them.
-- Tight deadlines (within about 3 hours) first, then by rank.
+- Least slack first: a deadline with under 3 hours of slack goes next, the rest by rank. A feasibility check packs deadlines earliest-first, and no placement may make that packing impossible, so every deadline that can be met is met. When an item is stuck, up to two placed items with more slack are moved out and put back elsewhere (only if all of them still fit).
 - Demanding work goes into high-energy hours, easy work into the dips.
 - Buffers between blocks; lunch protected (skipped if a lunch is on your calendar); a 15-minute grid.
 - Work longer than 90 minutes is split into parts that add up to the estimate.
 - Anything that doesn't fit is reported, never silently dropped.
+- Every block says why it's there ("peak energy · due 17:00 · 2 h 30 slack", "slipped from 08:30"), shown under the title on Today.
+- Rebuilds are stable: unchanged input gives the identical plan, and a reshuffle after a slip leaves still-valid blocks where they were.
 
 **What it learns** (`core/planning/pace.ts`, `core/planning/rhythm.ts`, `core/services/rhythm.ts`):
 - **Pace:** median of actual ÷ estimated minutes over finished tasks with focus sessions, per type of work, goal, energy and task kind (3+ samples per bucket, shrunk toward your overall pace, clamped to 0.6–2.5).
@@ -68,7 +73,10 @@ The scheduler has a property-based test suite over 10,000 seeded random days (`p
 - **Queue limits:** at most 5 queued items per track; the rest waits in the backlog. Finishing or dropping an item promotes the oldest backlog item for that track. These limits are product decisions, not bugs.
 - **Capture:** share a link to the bot (or paste it on the Learning page) and it's saved with title, site, length and a guessed track, without a chat call. Videos in a YouTube playlist named **Learn Later** sync every 30 minutes (with duration from the YouTube Data API).
 - **Sessions:** starting an item sets a concrete session goal tied to the track's current milestone, plus two check questions. Finishing asks those questions and records your answer as a one-line takeaway. Finishing the last open item of a milestone offers to mark it done.
-- **Spaced recall:** each takeaway becomes an FSRS flashcard (`ts-fsrs`, FSRS-7, no fuzz). Review with `/quiz` on Telegram or WhatsApp, in the review deck on the Learning page (space to reveal, 1–4 to rate), or in the evening check-out (at most two cards a day). Track cards show recall %.
+- **Spaced recall:** each takeaway becomes an FSRS flashcard (`ts-fsrs`, FSRS-7, no fuzz), plus 2–4 extra cards from different angles (cause, contrast, example, application) written in the background by the cheap model. Every extra card's answer must be supported by your own takeaway (no new names or numbers) and no question may give its answer away; otherwise only the main card is kept. Review with `/quiz` on Telegram or WhatsApp, in the review deck on the Learning page (space to reveal, 1–4 to rate), or in the evening check-out (at most two cards a day). Two cards from the same takeaway never come back to back.
+- **Daily cap and target recall:** at most 10 reviews a day by default, weakest first; FSRS aims for 90% recall (Settings → Spaced recall).
+- **Leeches:** a card forgotten 6 times is paused, with Rewrite / Split / Drop in chat and in the deck.
+- **Progress without streaks:** per track, knowledge retained (the sum of recall probabilities), true retention over 30 days, and cards due. After a missed card the deck shows the takeaway, its source and a related note (no model call).
 - **"What next?"** (`recommendNext`): web research in an isolated step that has only the web search tool and no access to your data tools; a second step extracts candidates (treating the research text as untrusted), and code keeps only URLs that the search actually returned. Results are saved as *suggestions* that wait for your OK. Needs the Claude API (Bedrock and other providers have no web search; a saved Claude API key is used for this step if available).
 - **Discovery digest** (weekly, default Saturday 10:00, `/digest`): from RSS/Atom feeds and YouTube channel feeds you add, at most 4 picks for your tracks plus 1 serendipity pick, chosen only from real feed items. One tap saves a pick.
 - **Stalled tracks:** a track with a queue but no progress for a week gets one small-step nudge, weekly at most.
@@ -122,6 +130,8 @@ every 5 min: detectors (code) → matters (one record per topic, evidence finger
 
 **Buttons** on every nudge (*Done*, *Later*, *Not useful*, and type-specific ones) feed the rejection rate and the weekly review's nudge effectiveness. All proactive messages are saved to the conversation, so the agent knows what it sent when you reply. The **Proactive inbox** page lists open and recent matters.
 
+**Failure alerts** (`apps/server/src/alerts.ts`): when a background job fails 3 times in a row, Telegram or WhatsApp disconnects, Google needs reconnecting or the daily AI budget runs out, Steward tells you once through a channel that still works, then stays quiet about it for 24 hours. A banner on the dashboard lists open problems with a link to fix each. Alerts don't count against the interruption budget.
+
 ## Voice notes
 
 `apps/server/src/integrations/voice.ts`. Send a voice note on Telegram or WhatsApp and Steward transcribes it (OpenAI, Groq, or your own OpenAI-compatible server such as Speaches or whisper.cpp) and answers like a typed message. The transcript enters the conversation as `[voice note] …`, and the reply opens with what it heard, so you can catch mishearings. Up to 10 minutes per note. The audio is never stored, and the cost (at the price per minute you enter) counts toward the daily cap.
@@ -150,4 +160,4 @@ Create the token under **Connectors → Claude Code & Claude Desktop (MCP)**. To
 
 ## Dashboard
 
-`apps/web` (Vite, React, Tailwind). Pages: **Today** (briefing, plan, timetable, actual-vs-plan, "got 30 minutes?", conversation), **Tasks**, **Goals**, **Weekly review**, **Learning**, **Second brain**, **Memory**, **Time**, **Proactive inbox**, **Usage & audit** (spend by job against the cap, cache hits, every tool call), **Connectors** and **Settings**. It updates live over server-sent events, including messages Steward sends on its own. Light and dark themes; fonts are self-hosted, so the dashboard makes no third-party requests. Visual identity: [brand-guidelines.md](brand-guidelines.md).
+`apps/web` (Vite, React, Tailwind). Pages: **Today** (briefing, plan, timetable, actual-vs-plan, "got 30 minutes?", conversation), **Tasks**, **Goals**, **Weekly review**, **Learning**, **Second brain**, **Memory**, **Time**, **Proactive inbox**, **Usage & audit** (spend by job against the cap, cost per message, prompt-cache reads vs writes, 👍/👎 counts, every tool call), **Connectors** and **Settings**. It updates live over server-sent events, including messages Steward sends on its own. Every reply is traced (tools, tokens, cost, time); rate replies 👍/👎 in the dashboard conversation, and turn a bad one into an eval scenario with `npm run eval:from-trace -- <traceId>`. Light and dark themes; fonts are self-hosted, so the dashboard makes no third-party requests. Visual identity: [brand-guidelines.md](brand-guidelines.md).

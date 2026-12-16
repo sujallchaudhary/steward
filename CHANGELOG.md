@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Guaranteed reminders with a run ledger: an every-minute job, catch-up within 2 hours, missed reminders in the morning brief, repeating and prompt reminders, snooze buttons, reminder tools (`set_reminder`, `list_reminders`, `cancel_reminder`), and a Reminders card on the Tasks page.
+- Conversation continuity: rolling checkpoints, nightly day summaries and automatic retrieval of older notes, messages and summaries before each answer.
+- Failure alerts: one message when something breaks (a job keeps failing, Telegram or WhatsApp disconnects, Google needs reconnecting, the AI budget runs out), then 24 hours of quiet; a dashboard banner lists open problems.
+- Per-reply traces, 👍/👎 feedback in the dashboard chat, and `npm run eval:from-trace -- <id>`.
+- Usage page: cost per message and prompt-cache writes vs reads.
+- Recall: 2–4 cards per takeaway from different angles (checked against your own words), leech handling (rewrite / split / drop, `quiz_fix`), a daily review cap and target recall in Settings, and per-track progress (knowledge retained, true retention). After a missed card the deck shows the takeaway, its source and a related note.
+
+### Changed
+- Lower chat cost: the tools and system prompt, the memory block and the newest turn are cached for an hour on the Claude API (5 minutes on Bedrock), and history is trimmed in chunks so the cached prefix stays the same between turns.
+- Smarter timetable: deadlines can't be squeezed out (least-slack ordering, a feasibility guard and bounded repair), reshuffles keep what still works, and each block says why it's there.
+- The typing indicator stays on for the whole of a long reply on Telegram and WhatsApp.
+
+### Upgrade notes
+- Migration `0014_round2_wave1` replaces the one-card-per-takeaway unique index on `recall_cards` with (`learning_item_id`, `lens`). Rolling back to 0.1.0 after it has run breaks recall card creation in the old code; restore a backup instead of rolling back past this release.
+
 ## [0.1.0] - 2026-12-17
 
 First public release, under the Apache License 2.0.

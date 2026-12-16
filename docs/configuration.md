@@ -131,6 +131,8 @@ These aren't settings but tokens: **Add Mac**, **Add iPhone** and **Add client**
 | Quiet hours | 22:30–08:00 | Nothing routine is sent in between; only urgent, high-impact items can get through. |
 | Unprompted messages per day | 3 | The daily interruption budget. Urgent, high-impact items can exceed it. |
 | Lunch starts / lunch length / work ends | learned | Timetable overrides. Empty means "learn it" (from calendar lunches, tracked activity and focus sessions); the page shows what was learned. |
+| Reviews per day (Spaced recall) | 10 | At most this many recall reviews a day, weakest cards first. |
+| Target recall (Spaced recall) | 90% | What FSRS aims for, 80–97%. Higher means more reviews. |
 | Manual of Me | empty | Longer prose about how you work, mostly written during onboarding. In every conversation. |
 
 Ritual time changes take effect within 15 minutes. Muted nudge types are managed from chat ("stop sending these") and on the Weekly review page.
