@@ -39,6 +39,8 @@ export interface OutlookDayInput {
   energyAt: (minute: number) => Energy;
   lunch: { earliest: number; latest: number; minutes: number } | null;
   pins: PinnedItem[];
+  /** Minutes kept free after each calendar event (Settings), as on today's timetable. */
+  postMeetingBufferMin?: number;
 }
 
 export interface OutlookUnscheduled {
@@ -92,7 +94,7 @@ export function planOutlook(days: OutlookDayInput[], work: OutlookWork[]): Outlo
       ...(w.taskId && { taskId: w.taskId }),
       ...(w.dueDay === d.date && w.dueMinute !== undefined && { dueMinute: w.dueMinute }),
     }));
-    const r = buildDaySchedule({ from: d.range.start, range: d.range, busy: d.busy, items, energyAt: d.energyAt, lunch: d.lunch, pins: d.pins });
+    const r = buildDaySchedule({ from: d.range.start, range: d.range, busy: d.busy, items, energyAt: d.energyAt, lunch: d.lunch, pins: d.pins, ...(d.postMeetingBufferMin !== undefined && { postMeetingBufferMin: d.postMeetingBufferMin }) });
     const missed = new Set(r.unscheduled.map((u) => u.key));
     const unscheduled: OutlookUnscheduled[] = [];
     for (const w of today) {

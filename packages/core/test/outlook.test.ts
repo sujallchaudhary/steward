@@ -140,6 +140,21 @@ describe("getOutlook", () => {
     expect(o.wontFit).toEqual([expect.objectContaining({ taskId: t.id, date: "2026-12-17", reason: "no room before its deadline (Thu 20:00)" })]);
     expect(tentativeDayFor(o, { key: t.id, title: t.title })).toBe("2026-12-18"); // still placed, after the deadline
   });
+
+  it("respects per-weekday working hours: a day off rolls work on, a short day bounds it", async () => {
+    // Thursday off, Friday 09:00–11:00 only.
+    await updateProfile(db, { settings: { workHours: { TH: null, FR: { start: "09:00", end: "11:00" } } } });
+    const t = await createTask(db, { title: "Write spec", estMin: 60, scheduledFor: "2026-12-17" }, NOW);
+    const big = await createTask(db, { title: "Deep refactor", estMin: 180, scheduledFor: "2026-12-17" }, NOW);
+    const o = await getOutlook(db, await buildDayContext(db, NOW));
+    expect(o.days[0]!.blocks.filter((b) => b.taskId)).toEqual([]); // Thursday: no work
+    expect(tentativeDayFor(o, { key: t.id, title: t.title })).toBe("2026-12-18");
+    for (const b of o.days[1]!.blocks.filter((b) => b.taskId)) {
+      expect(b.start).toBeGreaterThanOrEqual(9 * 60);
+      expect(b.end).toBeLessThanOrEqual(11 * 60);
+    }
+    expect(tentativeDayFor(o, { key: big.id, title: big.title })).not.toBe("2026-12-18"); // 3 h can't fit in Friday's 2 h
+  });
 });
 
 describe("deadline risk", () => {
@@ -153,11 +168,11 @@ describe("deadline risk", () => {
     const risks = await deadlineRisks(db, await buildDayContext(db, NOW));
     const by = Object.fromEntries(risks.map((r) => [r.taskId, r]));
     expect(risks).toHaveLength(3);
-    expect(by[deck.id]).toMatchObject({ status: "wont_fit", remainingMin: 240, freeBeforeMin: 30 });
-    // 12:00–12:30 + 13:15–16:30 = 225 free; 180 needed (plus the deck's 240 ahead of it) → thin.
-    expect(by[proposal.id]).toMatchObject({ status: "at_risk", remainingMin: 180, freeBeforeMin: 225 });
+    expect(by[deck.id]).toMatchObject({ status: "wont_fit", remainingMin: 240, freeBeforeMin: 20 });
+    // 12:10–12:30 (10 min kept free after the meeting) + 13:15–16:30 = 215 free; 180 needed → thin.
+    expect(by[proposal.id]).toMatchObject({ status: "at_risk", remainingMin: 180, freeBeforeMin: 215 });
     expect(by[later.id]!.status).toBe("on_track");
-    expect(riskSummary(by[deck.id]!, "Asia/Kolkata")).toBe(`"Board deck" won't fit before its deadline Wed 16 Dec 13:00: about 4 h of work left, 30 min free before then`);
+    expect(riskSummary(by[deck.id]!, "Asia/Kolkata")).toBe(`"Board deck" won't fit before its deadline Wed 16 Dec 13:00: about 4 h of work left, 20 min free before then`);
 
     // An hour of focus already on the proposal: 120 left → on track.
     await db.insert(modes).values({ kind: "focus", taskId: proposal.id, startedAt: at("07:45"), endedAt: at("08:45") });

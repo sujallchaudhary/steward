@@ -1,5 +1,5 @@
 {
-  "id": "1692f496-40d5-49a4-9f34-eb1082dccdb0",
+  "id": "28efac9d-51fb-44ff-9add-1c0f6bfca27c",
   "prevId": "38a8b33a-983b-4b8e-882d-36b93628ca48",
   "version": "7",
   "dialect": "postgresql",
@@ -1216,6 +1216,121 @@
           "columns": [
             {
               "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.habits": {
+      "name": "habits",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "days": {
+          "name": "days",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'daily'"
+        },
+        "ideal_time": {
+          "name": "ideal_time",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "window_start": {
+          "name": "window_start",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "window_end": {
+          "name": "window_end",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "min_min": {
+          "name": "min_min",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 30
+        },
+        "max_min": {
+          "name": "max_min",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 30
+        },
+        "energy": {
+          "name": "energy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'medium'"
+        },
+        "active": {
+          "name": "active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "habits_archived_idx": {
+          "name": "habits_archived_idx",
+          "columns": [
+            {
+              "expression": "archived_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -2636,7 +2751,7 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,
-          "default": "'{\"wakeTime\":\"07:30\",\"sleepTime\":\"23:30\",\"morningBriefTime\":\"08:00\",\"eveningCheckoutTime\":\"21:30\",\"quietHours\":{\"start\":\"22:30\",\"end\":\"08:00\"},\"nudgeBudget\":3,\"weekStartsOn\":1,\"weeklyReviewDay\":0,\"weeklyReviewTime\":\"18:00\",\"mutedNudgeTypes\":[],\"digestDay\":6,\"digestTime\":\"10:00\",\"recallDailyCap\":10,\"recallRetention\":0.9}'::jsonb"
+          "default": "'{\"wakeTime\":\"07:30\",\"sleepTime\":\"23:30\",\"morningBriefTime\":\"08:00\",\"eveningCheckoutTime\":\"21:30\",\"quietHours\":{\"start\":\"22:30\",\"end\":\"08:00\"},\"nudgeBudget\":3,\"weekStartsOn\":1,\"weeklyReviewDay\":0,\"weeklyReviewTime\":\"18:00\",\"mutedNudgeTypes\":[],\"digestDay\":6,\"digestTime\":\"10:00\",\"recallDailyCap\":10,\"recallRetention\":0.9,\"postMeetingBufferMin\":10}'::jsonb"
         },
         "onboarded_at": {
           "name": "onboarded_at",

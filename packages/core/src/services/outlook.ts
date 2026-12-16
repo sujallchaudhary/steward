@@ -24,6 +24,8 @@ import {
 } from "../planning/outlook.ts";
 import type { Rhythm } from "../planning/rhythm.ts";
 import { workEndFrom } from "../planning/rhythm.ts";
+import { weekdayOf } from "../planning/habits.ts";
+import { workHoursOn } from "../planning/workhours.ts";
 import type { PinnedItem } from "../planning/schedule.ts";
 import { type Span, SLOT_MINUTES, blockedSpans, hhmmToMinute, minuteToHHmm, snapUp } from "../planning/slots.ts";
 import { formatLocalShort, localDate, localToDate } from "../time.ts";
@@ -92,10 +94,13 @@ async function pinsByDay(db: DB, from: string, to: string): Promise<Map<string, 
 }
 
 /**
- * Working range of a later day: wake time to the usual end of work (set or learned). One place, so
- * per-weekday hours can slot in here.
+ * Working range of a later day: that weekday's working hours when set in Settings (a day off is an
+ * empty range, so work rolls on), otherwise wake time to the usual end of work (set or learned).
  */
-export function workRangeFor(settings: Profile["settings"], rhythm: Pick<Rhythm, "workEnd">, _date: string): { start: number; end: number } {
+export function workRangeFor(settings: Profile["settings"], rhythm: Pick<Rhythm, "workEnd">, date: string): { start: number; end: number } {
+  const hours = workHoursOn(settings, weekdayOf(date));
+  if (hours === null) return { start: hhmmToMinute(settings.wakeTime), end: hhmmToMinute(settings.wakeTime) };
+  if (hours) return hours;
   return { start: hhmmToMinute(settings.wakeTime), end: rhythm.workEnd.minute };
 }
 
@@ -231,6 +236,7 @@ export async function getOutlook(db: DB, ctx: DayContext, opts: { force?: boolea
         energyAt: energy.at,
         lunch: lunchOnCalendar(evs) ? null : { earliest: rhythm.lunch.earliest, latest: rhythm.lunch.latest, minutes: rhythm.lunch.minutes },
         pins: (pins.get(d) ?? []).map((p) => toPinned(p, p.taskId ? byId.get(p.taskId) : undefined)),
+        postMeetingBufferMin: s.postMeetingBufferMin,
       };
     });
     const plan = planOutlook(days, work);
@@ -339,9 +345,16 @@ export async function deadlineRisks(db: DB, ctx: DayContext): Promise<DeadlineRi
   const free: Span[] = [];
   dates.forEach((d, i) => {
     const evs = events.get(d) ?? [];
-    const range = i === 0 ? { start: from, end: workEndFrom(rhythm, s, from).minute } : workRangeFor(s, rhythm, d);
+    const todayHours = i === 0 ? workHoursOn(s, weekdayOf(d)) : undefined;
+    const range =
+      i === 0
+        ? todayHours === null
+          ? { start: from, end: from }
+          : { start: Math.max(from, todayHours?.start ?? from), end: todayHours?.end ?? workEndFrom(rhythm, s, from).minute }
+        : workRangeFor(s, rhythm, d);
     if (range.end <= range.start) return;
-    const taken: Span[] = busyOf(evs, d, tz);
+    const buffer = Math.max(5, s.postMeetingBufferMin ?? 0);
+    const taken: Span[] = busyOf(evs, d, tz).map(([a, b]): Span => [a, b + buffer]);
     if (!lunchOnCalendar(evs)) taken.push([rhythm.lunch.start, rhythm.lunch.start + rhythm.lunch.minutes]);
     for (const p of pins.get(d) ?? []) if (!p.taskId || !ids.has(p.taskId)) taken.push([p.startMin, p.startMin + p.minutes]);
     // Today's timetable is committed: its blocks for other work aren't free for these deadlines.
