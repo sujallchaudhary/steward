@@ -30,7 +30,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   // second brain
   "save_note", "recall",
   // reminders
-  "set_reminder", "list_reminders", "cancel_reminder",
+  "set_reminder", "list_reminders", "move_reminder", "cancel_reminder",
   // learning, everyday part
   "save_link", "learning_status", "update_learning_item",
   // calendar, read

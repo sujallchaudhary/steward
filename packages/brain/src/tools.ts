@@ -9,12 +9,14 @@ import {
   currentMemories,
   decideMemory,
   pendingMemories,
+  editMemory,
   remember,
+  resolveMemoryId,
   retireMemory,
 } from "@steward/core";
 import { deadlineRisks, getOutlook, renderOutlook } from "@steward/core";
 import { attachSchedule, buildSchedule, hhmmToMinute, minuteToHHmm, parseClockRange, pinBlock, renderSchedule, reschedule, unpinBlock } from "@steward/core";
-import { addHabit, archiveHabit, formatHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
+import { addHabit, archiveHabit, clearHabitForDay, formatHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import {
   RECALL_RATINGS,
   dropRecallCard,
@@ -161,6 +163,7 @@ export const NOT_FOR_MCP = new Set([
   "decide_approval", "set_spending_limits", "dashboard_link", "restore_memory", "run_ritual",
   "set_reminder", "cancel_reminder", // schedule or stop messages to the user's phone
   "watch_add", "watch_remove", // standing instructions for the reflective heartbeat: owner's own words only
+  "edit_memory", "move_reminder", "set_chat_model",
 ]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -556,6 +559,55 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             : r.outcome === "replaced"
               ? `Updated: ${shortId(r.memory.id)} "${r.memory.text}" replaces "${r.replaced?.text}".`
               : `Remembered ${shortId(r.memory.id)}: ${r.memory.text}`;
+        }),
+    }),
+
+    defineTool({
+      name: "edit_memory",
+      description:
+        "Change a current memory in place when the user corrects it: its wording, kind, or when it stops being true (\"that's valid until the 19th at 5:30\", \"it's permanent now\"). Needs a verbatim quote from the user's own recent message. The old wording stays in the archive.",
+      inputSchema: z.object({
+        id: z.string(),
+        text: z.string().min(3).max(300).optional().describe("New wording (third person, one sentence)"),
+        kind: z.enum(MEMORY_KINDS).optional(),
+        until: z
+          .string()
+          .regex(/^(\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?|none)$/)
+          .optional()
+          .describe('When it stops being true: local YYYY-MM-DD (end of that day) or YYYY-MM-DDTHH:mm; "none" = no end date'),
+        source_quote: z.string().describe("A short verbatim quote from the user's own recent message asking for this change"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          if (i.text === undefined && i.kind === undefined && i.until === undefined) throw new Error("Nothing to change.");
+          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user");
+          // Same guardrail as remember: a memory changes only on the user's own words.
+          if (!quoteIsFromUser(i.source_quote, userMsgs.map((m) => m.content))) {
+            throw new Error("source_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
+          }
+          const id = await resolveMemoryId(db, i.id);
+          const old = (await currentMemories(db, now())).find((m) => m.id === id);
+          if (!old) throw new Error("Only a current memory can be edited (restore_memory brings back an archived one).");
+          const expiresAt =
+            i.until === undefined ? undefined : i.until === "none" ? null : localToDate(i.until.slice(0, 10), i.until.slice(11, 16) || "23:59", await tz());
+          if (i.text !== undefined && i.text.trim() !== old.text) {
+            const r = await remember(
+              db,
+              {
+                text: i.text,
+                kind: i.kind ?? old.kind,
+                source: "stated",
+                quote: i.source_quote,
+                sourceMessageIds: userMsgs.filter((m) => quoteIsFromUser(i.source_quote, [m.content])).map((m) => Number(m.id)),
+                replaces: id,
+                expiresAt: expiresAt === undefined ? old.expiresAt : expiresAt,
+              },
+              now(),
+            );
+            return `Updated: ${shortId(r.memory.id)} "${r.memory.text}"${r.memory.expiresAt ? ` (until ${formatLocalShort(r.memory.expiresAt, await tz())})` : ""} replaces "${old.text}".`;
+          }
+          const m = await editMemory(db, id, { ...(i.kind && { kind: i.kind }), ...(expiresAt !== undefined && { expiresAt }) }, now());
+          return `Updated ${shortId(m.id)} "${m.text}": ${m.kind}${m.expiresAt ? `, until ${formatLocalShort(m.expiresAt, await tz())}` : ", no end date"}.`;
         }),
     }),
 
@@ -1324,6 +1376,7 @@ const habitInput = (i: HabitFields) => ({
 });
 
 function habitTools(db: DB, now: () => Date) {
+  const tz = async () => (await getProfile(db)).timezone;
   /** Rebuild today's timetable if there is one, and say so. */
   const applied = async (reason: string) => {
     const s = await refreshTodayAfterHabitChange(db, now(), reason);
@@ -1359,6 +1412,20 @@ function habitTools(db: DB, now: () => Date) {
         guard(async () => {
           const h = await archiveHabit(db, i.id, now());
           return `Archived habit "${h.title}". ${await applied(`habit archived: "${h.title}"`)}`;
+        }),
+    }),
+    defineTool({
+      name: "habit_today",
+      description:
+        "The user already did a habit today, or wants to skip it today: take it off today's timetable (as=done or skipped). as=undo puts it back. Nothing is counted; there are no streaks. Not for pausing a habit over several days (update_habit active=false).",
+      inputSchema: z.object({ id: z.string(), as: z.enum(["done", "skipped", "undo"]) }),
+      run: (i) =>
+        guard(async () => {
+          const at = now();
+          const day = localDate(at, await tz());
+          const h = await clearHabitForDay(db, i.id, day, i.as === "undo" ? null : i.as, at);
+          const what = i.as === "done" ? `Marked "${h.title}" done for today` : i.as === "skipped" ? `Skipping "${h.title}" today` : `"${h.title}" is back on today's timetable`;
+          return `${what}. ${await applied(`habit ${i.as} today: "${h.title}"`)}`;
         }),
     }),
     defineTool({

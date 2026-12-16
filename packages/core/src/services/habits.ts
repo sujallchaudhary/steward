@@ -146,6 +146,22 @@ export async function archiveHabit(db: DB, idOrPrefix: string, now: Date): Promi
 }
 
 /**
+ * "Already did it" / "skip it today" for one local day (`as` null = undo). It only takes the habit off
+ * that day's timetable: nothing is counted or kept as a streak.
+ */
+export async function clearHabitForDay(db: DB, idOrPrefix: string, day: string, as: "done" | "skipped" | null, now: Date): Promise<Habit> {
+  const current = await findHabit(db, idOrPrefix);
+  if (current.archivedAt) throw new HabitError(`"${current.title}" is archived.`);
+  if (as === null && current.clearedOn !== day) throw new HabitError(`"${current.title}" wasn't marked done or skipped today.`);
+  const [row] = await db
+    .update(habits)
+    .set(as === null ? { clearedOn: null, clearedAs: null, updatedAt: now } : { clearedOn: day, clearedAs: as, updatedAt: now })
+    .where(eq(habits.id, current.id))
+    .returning();
+  return row!;
+}
+
+/**
  * After a habit changes: if today already has a timetable, rebuild it (a new plan version, kept close to
  * the current one) so the change shows today. Returns the new timetable, or null when there's no plan yet.
  */

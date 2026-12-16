@@ -1,9 +1,9 @@
 /**
  * Reminder tools: "remind me at 5pm" fires at 5pm, every time. Unlike tasks and nudges, reminders
  * skip the interruption budget, the decider and quiet hours (the user picked the minute). Delivery
- * is the reminders job in apps/server/src/jobs.ts; these tools only create, list and cancel.
- * Classified in tools.ts: list_reminders is read-only; set/cancel stay off MCP (they schedule or
- * stop messages to the user's phone).
+ * is the reminders job in apps/server/src/jobs.ts; these tools only create, list, move and cancel.
+ * Classified in tools.ts: list_reminders is read-only; set/move/cancel stay off MCP (they schedule
+ * or stop messages to the user's phone).
  */
 import {
   type DB,
@@ -13,6 +13,8 @@ import {
   formatLocalShort,
   getProfile,
   listReminders,
+  moveReminder,
+  parseReminderTime,
   shortId,
 } from "@steward/core";
 import { z } from "zod";
@@ -72,6 +74,27 @@ export function reminderTools({ db, now }: Pick<ToolContext, "db" | "now">) {
             if (recent.length) lines.push(`Recent:\n${recent.map((r) => `• ${fmtReminder(r, zone)}`).join("\n")}`);
           }
           return lines.join("\n\n");
+        }),
+    }),
+
+    defineTool({
+      name: "move_reminder",
+      description:
+        'Move a reminder to a new time ("push my 5pm reminder to 6", "remind me again in 30 minutes"). For a repeating reminder only this occurrence moves and the series keeps its usual time, unless the user wants the series itself moved (whole_series).',
+      inputSchema: z.object({
+        id: z.string().describe("Reminder id from list_reminders"),
+        when: z.string().optional().describe("User-local time: YYYY-MM-DDTHH:mm, or HH:mm for the next time that clock time comes round. Use this or in_minutes."),
+        in_minutes: z.number().int().min(1).max(525_600).optional().describe("Minutes from now"),
+        whole_series: z.boolean().optional().describe("Repeating reminders: move every future occurrence to the new time of day"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          if ((i.when === undefined) === (i.in_minutes === undefined)) throw new Error("Give exactly one of when or in_minutes.");
+          const zone = await tz(db);
+          const at = now();
+          const until = parseReminderTime({ when: i.when, inMinutes: i.in_minutes }, at, zone);
+          const { reminder, next } = await moveReminder(db, i.id, until, at, { wholeSeries: i.whole_series });
+          return `Moved: ${fmtReminder(reminder, zone)}${next ? ` · the series carries on ${formatLocalShort(next.fireAt, zone)}` : ""}`;
         }),
     }),
 

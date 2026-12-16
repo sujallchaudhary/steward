@@ -201,6 +201,30 @@ export async function snoozeReminder(db: DB, idOrPrefix: string, until: Date, no
   return copy!;
 }
 
+/**
+ * Move a reminder to `until`. One-offs (and fired ones) behave like a snooze. For a pending occurrence
+ * of a repeating reminder, by default only this occurrence moves: a one-off copy goes to the new time
+ * and the series carries on at its usual time. `wholeSeries` moves the series instead (its cadence
+ * continues from the new time).
+ */
+export async function moveReminder(db: DB, idOrPrefix: string, until: Date, now: Date, opts: { wholeSeries?: boolean } = {}): Promise<{ reminder: Reminder; next: Reminder | null }> {
+  if (until.getTime() <= now.getTime()) throw new ReminderError("Move it to a time in the future.");
+  const r = await getReminder(db, idOrPrefix);
+  if (!(r.recurrence && r.status === "pending") || opts.wholeSeries) return { reminder: await snoozeReminder(db, r.id, until, now), next: null };
+  const skipped = await db
+    .update(reminders)
+    .set({ status: "cancelled", lastError: `moved to ${until.toISOString()} (this occurrence only)` })
+    .where(and(eq(reminders.id, r.id), eq(reminders.status, "pending")))
+    .returning();
+  if (!skipped.length) throw new ReminderError("That reminder just fired or changed; check list_reminders.");
+  const [copy] = await db
+    .insert(reminders)
+    .values({ text: r.text, fireAt: until, recurrence: null, seriesId: r.seriesId ?? r.id, taskId: r.taskId, kind: r.kind, createdAt: now })
+    .returning();
+  const next = await scheduleNext(db, skipped[0]!, now);
+  return { reminder: copy!, next };
+}
+
 /** "Tomorrow": the same local time as the reminder's original time, on the day after today. */
 export function tomorrowSameTime(fireAt: Date, now: Date, tz: string): Date {
   const l = new TZDate(fireAt, tz);

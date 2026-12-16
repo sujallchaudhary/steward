@@ -386,6 +386,12 @@ export const habits = pgTable(
     energy: text("energy", { enum: ENERGY_LEVELS }).notNull().default("medium"),
     /** Paused habits stay listed but aren't scheduled. */
     active: boolean("active").notNull().default(true),
+    /**
+     * "Already did it" / "skip it today": the local date it's off the timetable, and why. Only the
+     * latest day is kept (no history, no streaks); any other day the habit is scheduled as usual.
+     */
+    clearedOn: date("cleared_on"),
+    clearedAs: text("cleared_as", { enum: ["done", "skipped"] }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     archivedAt: ts("archived_at"),

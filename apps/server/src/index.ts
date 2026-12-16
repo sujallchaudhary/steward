@@ -26,6 +26,7 @@ import { getProfile } from "@steward/core";
 import { recoverApprovals, syncRecallCards } from "@steward/core";
 import type { TraceChannel } from "@steward/core";
 import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
+import { chatModelView } from "./chat-model.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -350,6 +351,11 @@ const ops: OpsContext = {
   setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
   connections: () => connectorList({ db, env, store, google, config, system }, new Date()),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+  chatModel: () => {
+    const v = chatModelView(config);
+    return { model: v.model, locked: v.modelLocked, applies: v.applies, provider: String(v.provider) };
+  },
+  setChatModel: async (model) => (await config.update("chat", { model }), config.get("chat").model),
 };
 
 const app = createHttpApp({

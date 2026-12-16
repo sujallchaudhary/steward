@@ -197,6 +197,9 @@ export interface Habit {
   maxMin: number;
   energy: "low" | "medium" | "high";
   active: boolean;
+  /** Local date the user marked it done or skipped (off that day's timetable), and which. */
+  clearedOn: string | null;
+  clearedAs: "done" | "skipped" | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;

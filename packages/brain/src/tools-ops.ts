@@ -27,6 +27,7 @@ import {
   usageByDay,
 } from "@steward/core";
 import { z } from "zod";
+import { CHAT_TIERS } from "./models.ts";
 import { PROACTIVE_ROUTES } from "./observer.ts";
 import { type ToolContext, defineTool, guard } from "./tools.ts";
 
@@ -56,6 +57,10 @@ export interface OpsContext {
   connections?: () => Promise<ConnectorInfo[]>;
   /** A one-time dashboard sign-in link. */
   loginLink?: () => Promise<string>;
+  /** The chat model setting (Connectors → Claude → Chat model). */
+  chatModel?: () => { model: string; locked: boolean; applies: boolean; provider: string };
+  /** Change the chat model; throws a readable error when env-locked or invalid. Returns the new model. */
+  setChatModel?: (model: string) => Promise<string>;
 }
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
@@ -325,6 +330,36 @@ export function opsTools({ db, now, ops = {} }: ToolContext) {
             ...(i.background_allowance_usd !== undefined && { proactiveBudgetUsd: i.background_allowance_usd }),
           });
           return `Spending limits: daily cap ${usd(l.dailyBudgetUsd)}, background allowance ${usd(l.proactiveBudgetUsd)}.`;
+        }),
+    }),
+
+    defineTool({
+      name: "set_chat_model",
+      description:
+        "Switch the model that writes chat replies: best (Opus 5.5), balanced (Sonnet 5.5, about half the cost) or economy (Haiku 5.5, very cheap, may miss nuance), or an exact Claude model id. Without model, says what's set. Only when the user explicitly asks in this conversation. Takes effect from the next message; the first one after a switch costs a little more (fresh prompt cache).",
+      inputSchema: z.object({
+        model: z.string().max(80).optional().describe('"best" | "balanced" | "economy" or a Claude model id like claude-sonnet-5-5'),
+        user_quote: userQuote.optional(),
+      }),
+      run: (i) =>
+        guard(async () => {
+          if (!ops.chatModel) throw notHere("Changing the chat model");
+          const cur = ops.chatModel();
+          const label = (m: string) => CHAT_TIERS.find((t) => t.model === m)?.label ?? m;
+          if (!i.model) {
+            return cur.applies
+              ? `Chat model: ${label(cur.model)}${cur.locked ? " (set by STEWARD_CHAT_MODEL on the server)" : ""}. Options: ${CHAT_TIERS.map((t) => t.label).join(", ")}.`
+              : `Chat replies use the ${cur.provider} provider's main model; this setting applies only to Claude providers.`;
+          }
+          if (!ops.setChatModel) throw notHere("Changing the chat model");
+          if (!cur.applies) throw new Error(`The chat model setting applies only to Claude providers (current provider: ${cur.provider}). Change the main model under Connectors instead.`);
+          if (cur.locked) throw new Error("The chat model is set by STEWARD_CHAT_MODEL on the server; it has to be changed there.");
+          await requireUserQuote(i.user_quote ?? "", { lastMessages: 6 });
+          const wanted = i.model.trim().toLowerCase();
+          const model = CHAT_TIERS.find((t) => t.tier === wanted)?.model ?? i.model.trim();
+          if (model === cur.model) return `Already on ${label(model)}.`;
+          const set = await ops.setChatModel(model);
+          return `Chat model is now ${label(set)} (was ${label(cur.model)}), from the next message.`;
         }),
     }),
 

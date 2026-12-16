@@ -56,6 +56,8 @@ export interface HabitLike {
   energy: Energy;
   active: boolean;
   archivedAt: Date | null;
+  /** Local date the user marked it done or skipped; it isn't scheduled that day. */
+  clearedOn?: string | null;
 }
 
 /**
@@ -66,7 +68,7 @@ export function habitsForDay(habits: HabitLike[], day: string, waking: { wake: n
   const weekday = weekdayOf(day);
   const bed = waking.sleep > waking.wake ? waking.sleep : MINUTES_PER_DAY;
   return habits
-    .filter((h) => h.active && !h.archivedAt && habitWeekdays(h.days).includes(weekday))
+    .filter((h) => h.active && !h.archivedAt && h.clearedOn !== day && habitWeekdays(h.days).includes(weekday))
     .map((h) => {
       const earliest = h.windowStart ? hhmmToMinute(h.windowStart) : waking.wake;
       const end = h.windowEnd ? hhmmToMinute(h.windowEnd) : bed;
