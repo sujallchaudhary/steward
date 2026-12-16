@@ -1,6 +1,7 @@
 /**
  * Background work on pg-boss (Postgres-backed queue; no Redis):
- *   observer-tick     every 5 min — proactive engine (no model call unless something is due)
+ *   observer-tick     every 5 min — proactive engine (no model call unless something is due); also the
+ *                     gated reflective heartbeat (≤ 6 fast-model calls a day, only when something changed)
  *   ritual-morning    user's morning brief time, in their timezone
  *   ritual-evening    user's evening check-out time
  *   calendar-sync     every 10 min when Google is connected
@@ -20,6 +21,7 @@ import {
   eveningCheckout,
   morningBrief,
   observerTick,
+  heartbeatTick,
 } from "@steward/brain";
 import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
 import { dueRecallCards, recallOffersOn, syncRecallCards } from "@steward/core";
@@ -206,6 +208,19 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
       { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
       { naceApiKey: await naceKey(deps), onError: (d, err) => log.warn({ decider: d, err: String(err) }, "decider failed") },
     );
+    // Reflective heartbeat: $0 gate in code, at most one fast-model call; runs first so a finding
+    // goes through observerTick's delivery rules in this same tick. Never blocks the observer.
+    const beat = await heartbeatTick({
+      db: deps.db,
+      client: deps.client,
+      dailyBudgetUsd: deps.limits().dailyBudgetUsd,
+      proactiveBudgetUsd: deps.limits().proactiveBudgetUsd,
+      log: (msg, data) => log.warn(data, msg),
+    }).catch((err) => ({ ran: false, reason: `error: ${String(err)}`, outcome: undefined }));
+    if (beat.ran || beat.outcome) {
+      log.info(beat, "heartbeat");
+      deps.onChange?.();
+    }
     const report = await observerTick({
       db: deps.db,
       client: deps.client,

@@ -97,6 +97,12 @@ export interface ProfileSettings {
   /** Spaced recall: max cards to review per local day, and the recall probability FSRS aims for (0.80-0.97). */
   recallDailyCap: number;
   recallRetention: number;
+  // --- Reflective heartbeat (brain/src/heartbeat.ts) ---
+  /** Gated reflective check-ins: a cheap model looks at what changed and the watch list a few times a day. */
+  /** Absent = on (see HEARTBEAT_DEFAULTS; kept out of DEFAULT_SETTINGS so the column default doesn't change). */
+  reflectiveCheckins?: boolean;
+  /** At most this many check-ins per local day (1-6). Absent = 6. */
+  maxBeatsPerDay?: number;
 }
 
 export const DEFAULT_SETTINGS: ProfileSettings = {
@@ -426,6 +432,46 @@ export const nudges = pgTable(
     respondedAt: ts("responded_at"),
   },
   (t) => [index("nudges_sent_idx").on(t.sentAt), index("nudges_matter_idx").on(t.matterKey)],
+);
+
+// ---------- Reflective heartbeat (brain/src/heartbeat.ts) ----------
+/** silent = looked, nothing worth saying · finding = became a `heartbeat` matter · skipped = gate passed but no allowance · error. */
+export const HEARTBEAT_OUTCOMES = ["silent", "finding", "skipped", "error"] as const;
+export type HeartbeatOutcome = (typeof HEARTBEAT_OUTCOMES)[number];
+/** One row per beat that got past the cheap gate. `finished_at` null = still running. */
+export const heartbeats = pgTable(
+  "heartbeats",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    startedAt: ts("started_at").notNull(),
+    finishedAt: ts("finished_at"),
+    /** Hash of the cheap change signals (messages, tasks, calendar, plan, ended blocks, watch list, day). */
+    fingerprint: text("fingerprint").notNull(),
+    outcome: text("outcome", { enum: HEARTBEAT_OUTCOMES }),
+    costUsd: real("cost_usd").notNull().default(0),
+    /** The finding's message, or why it was skipped / failed. */
+    summary: text("summary"),
+    matterId: uuid("matter_id").references(() => matters.id, { onDelete: "set null" }),
+  },
+  (t) => [index("heartbeats_started_idx").on(t.startedAt)],
+);
+
+/** The user's standing instructions for the heartbeat ("nudge me if I haven't exercised by 6pm"). Never deleted: archived. */
+export const watchItems = pgTable(
+  "watch_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    text: text("text").notNull(),
+    /** The user's own words it came from (verbatim), when added in chat. */
+    quote: text("quote"),
+    sourceMessageId: bigint("source_message_id", { mode: "number" }).references(() => messages.id, { onDelete: "set null" }),
+    /** chat | dashboard */
+    source: text("source").notNull().default("chat"),
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [index("watch_items_active_idx").on(t.active)],
 );
 
 // ---------- Task completion history (incl. each occurrence of recurring tasks) ----------

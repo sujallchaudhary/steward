@@ -16,6 +16,11 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift", "learning_stalled"] as const;
+/**
+ * Every matter type the user can mute or see. `heartbeat` (brain/src/heartbeat.ts) is created by the
+ * reflective heartbeat, not by detectMatters, so it stays out of DETECTOR_TYPES (resolveMissing would close it).
+ */
+export const MATTER_TYPES = [...DETECTOR_TYPES, "heartbeat"] as const;
 export const DRIFT_WINDOW_MIN = 75;
 export const DRIFT_THRESHOLD_MIN = 45;
 

@@ -15,7 +15,7 @@ const range = (ws: string) => {
 };
 const NUDGE_LABEL: Record<string, string> = {
   due_soon: "Coming due", follow_up: "Follow-ups", free_gap: "Free time", plan_slipping: "Plan slipping",
-  goal_neglected: "Quiet goals", drift: "Drift check-ins", learning_stalled: "Stalled learning",
+  goal_neglected: "Quiet goals", drift: "Drift check-ins", learning_stalled: "Stalled learning", heartbeat: "Reflective check-ins",
 };
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {

@@ -146,6 +146,37 @@ export interface Settings {
   /** Spaced recall: max reviews per local day, and the recall probability FSRS aims for (0.80-0.97). */
   recallDailyCap?: number;
   recallRetention?: number;
+  /** Reflective check-ins (absent = on) and at most this many a day (1-6, absent = 6). */
+  reflectiveCheckins?: boolean;
+  maxBeatsPerDay?: number;
+}
+
+/** GET /api/heartbeats: one row per reflective check-in that passed the gate. */
+export interface Heartbeat {
+  id: string;
+  startedAt: string;
+  finishedAt: string | null;
+  outcome: "silent" | "finding" | "skipped" | "error" | null;
+  costUsd: number;
+  summary: string | null;
+  matterId: string | null;
+}
+export interface HeartbeatsResponse {
+  enabled: boolean;
+  maxPerDay: number;
+  today: number;
+  beats: Heartbeat[];
+}
+
+/** GET /api/watch: the user's standing instructions for the reflective check-in. */
+export interface WatchItem {
+  id: string;
+  text: string;
+  quote: string | null;
+  source: string;
+  active: boolean;
+  createdAt: string;
+  archivedAt: string | null;
 }
 
 export type RhythmSource = "override" | "calendar" | "activity" | "default";

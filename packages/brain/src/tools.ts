@@ -41,7 +41,7 @@ import {
   TASK_STATUSES,
   NOTE_KINDS,
   notes,
-  DETECTOR_TYPES,
+  MATTER_TYPES,
   addFeed,
   listFeeds,
   removeFeed,
@@ -110,6 +110,7 @@ import { z } from "zod";
 import { type OpsContext, opsTools } from "./tools-ops.ts";
 import { CALENDAR_PROPOSAL_TOOLS, CALENDAR_READ_TOOLS, type CalendarAccess, calendarTools } from "./tools-calendar.ts";
 import { reminderTools } from "./tools-reminders.ts";
+import { watchTools } from "./tools-watch.ts";
 
 export interface ToolContext {
   db: DB;
@@ -144,6 +145,7 @@ export const READ_ONLY_TOOLS = new Set([
   "list_feeds", "find_related", "read_conversation", ...CALENDAR_READ_TOOLS,
   "recall_status", "quiz_next", "quiz_check",
   "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status", "list_reminders",
+  "watch_list",
 ]);
 
 /**
@@ -155,6 +157,7 @@ export const NOT_FOR_MCP = new Set([
   // Owner conversation only: outside actions, money, sign-in, memory, and messages to the user's phone.
   "decide_approval", "set_spending_limits", "dashboard_link", "restore_memory", "run_ritual",
   "set_reminder", "cancel_reminder", // schedule or stop messages to the user's phone
+  "watch_add", "watch_remove", // standing instructions for the reflective heartbeat: owner's own words only
 ]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -229,7 +232,7 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx)], ctx.onToolCall);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx)], ctx.onToolCall);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {
@@ -444,6 +447,8 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
         evening_checkout_time: z.string().regex(/^\d{2}:\d{2}$/).optional(),
         quiet_hours: z.object({ start: z.string(), end: z.string() }).optional(),
         nudge_budget: z.number().int().min(0).max(10).optional().describe("Max unsolicited nudges per day"),
+        reflective_checkins: z.boolean().optional().describe("Reflective check-ins on/off (a cheap model looks at what changed and the watch list a few times a day)"),
+        max_checkins_per_day: z.number().int().min(1).max(6).optional(),
         mark_onboarded: z.boolean().optional(),
       }),
       run: (i) =>
@@ -455,6 +460,8 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             ...(i.evening_checkout_time && { eveningCheckoutTime: i.evening_checkout_time }),
             ...(i.quiet_hours && { quietHours: i.quiet_hours }),
             ...(i.nudge_budget !== undefined && { nudgeBudget: i.nudge_budget }),
+            ...(i.reflective_checkins !== undefined && { reflectiveCheckins: i.reflective_checkins }),
+            ...(i.max_checkins_per_day !== undefined && { maxBeatsPerDay: i.max_checkins_per_day }),
           };
           const p = await updateProfile(db, {
             timezone: i.timezone,
@@ -1068,7 +1075,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
     defineTool({
       name: "mute_nudge_type",
       description: "Turn a kind of proactive nudge off or back on (due_soon, follow_up, free_gap, plan_slipping, goal_neglected, drift, learning_stalled). High-impact items still get through.",
-      inputSchema: z.object({ type: z.enum(DETECTOR_TYPES), muted: z.boolean() }),
+      inputSchema: z.object({ type: z.enum(MATTER_TYPES), muted: z.boolean() }),
       run: (i) =>
         guard(async () => {
           const p = await getProfile(db);
