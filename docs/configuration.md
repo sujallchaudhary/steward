@@ -1,0 +1,150 @@
+# Configuration
+
+Steward has three layers of configuration:
+
+1. **Bootstrap variables** in `.env`: what the server needs before the dashboard exists (database, secret, public URL, port).
+2. **Dashboard settings** under Connectors and Settings → AI spending limits: credentials and integrations. They're stored encrypted with `APP_SECRET` in the `integrations` table and apply without a restart.
+3. **Your profile** under Settings: rhythm, interruptions and timetable overrides, stored in the `profile` row.
+
+**Precedence for dashboard settings:** an environment variable with the field's name wins. The dashboard then shows that field as "set by `<VAR>`" and read-only. This is useful for infrastructure-as-code; otherwise leave the variables unset and use the dashboard.
+
+Secret fields are write-only: the dashboard can set or clear them but never reads them back, and changes are logged by field name only.
+
+The source of truth is `SECTIONS` in [`apps/server/src/config.ts`](../apps/server/src/config.ts) and [`.env.example`](../.env.example).
+
+## Bootstrap variables (`.env`)
+
+`./scripts/setup.sh` writes these for you. Only `APP_SECRET` and `DATABASE_URL` are strictly required when running without Docker.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `APP_SECRET` | (none, required) | At least 32 characters (`openssl rand -base64 32`). Encrypts dashboard credentials and signs sessions. **Never change it** on an existing install: saved credentials can't be decrypted without it. |
+| `DATABASE_URL` | (required) | Postgres 16 with pgvector. Docker Compose sets it for the server container from `POSTGRES_PASSWORD`. |
+| `POSTGRES_PASSWORD` | `steward` in compose | Used by Docker Compose for both Postgres and the server. `setup.sh` generates a random one. |
+| `PUBLIC_URL` | `http://localhost:8080` | Where the dashboard is reachable: used in sign-in links and the Google OAuth redirect. Set it to your LAN address, private-network address or `https://` domain as needed. |
+| `PORT` | `8080` | Port the server listens on inside its container or process. |
+| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`. |
+| `STEWARD_MODE` | `local` | Written by `setup.sh`: `local` or `cloud`. |
+| `DOMAIN` | | Cloud mode: the domain Caddy gets a certificate for. |
+| `STEWARD_BIND` | `127.0.0.1` | Local mode: `0.0.0.0` makes the dashboard reachable from other devices on your network. |
+| `STEWARD_PORT` | `8080` | Local mode: host port for the dashboard. |
+| `STEWARD_IMAGE` | `steward:local` | Prebuilt image to run instead of building (used by the optional CI/CD deploy). |
+| `BACKUP_AGE_RECIPIENT` | | An [age](https://github.com/FiloSottile/age) public key; `scripts/backup.sh` encrypts backups with it. |
+| `BACKUP_RCLONE_REMOTE` | | An [rclone](https://rclone.org) remote to copy backups to. |
+| `BACKUP_KEEP_DAYS` | `14` | How long `scripts/backup.sh` keeps local backups. |
+
+## Dashboard settings and their environment overrides
+
+### Telegram (Connectors → Telegram)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Bot token | `TELEGRAM_BOT_TOKEN` | From @BotFather. Secret. |
+| Linked chat | `TELEGRAM_ALLOWED_CHAT_ID` | Not a form field: set by the **Link Telegram** flow (single-use code). Setting the variable locks the chat and hides "Unlink chat". |
+
+### AI model (Connectors → AI model)
+
+| Field | Env override | Shown for | Notes |
+|---|---|---|---|
+| AI provider | `STEWARD_PROVIDER` | all | `anthropic` (default), `bedrock`, `openai`, `google`, `openrouter`, `ollama`, `openai-compatible`. |
+| Main model | `STEWARD_MODEL` | non-Claude | Used for chat, plans and reviews. Required for non-Claude providers. |
+| Fast model | `STEWARD_FAST_MODEL` | non-Claude | Optional; background work (activity classification, memory suggestions). Defaults to the main model. |
+| API key | `STEWARD_PROVIDER_API_KEY` | OpenAI, Gemini, OpenRouter, OpenAI-compatible | Secret. OpenAI and Gemini also read `OPENAI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` from the server environment. |
+| Base URL | `STEWARD_PROVIDER_BASE_URL` | Ollama, OpenAI-compatible | e.g. `http://localhost:11434/v1`; from Docker, `http://host.docker.internal:11434/v1`. Required for OpenAI-compatible. |
+| Input price (USD / million tokens) | `STEWARD_INPUT_PRICE_PER_M` | non-Claude | Default 0. Needed for the spending cap to mean anything. |
+| Output price (USD / million tokens) | `STEWARD_OUTPUT_PRICE_PER_M` | non-Claude | Default 0. |
+| Claude API key | `ANTHROPIC_API_KEY` | all | Secret, `sk-ant-…`. With other providers it's optional and used only for learning recommendations (web search). Locally, `ant auth login` also works. |
+| AWS region | `AWS_REGION` (or `AWS_DEFAULT_REGION`) | Bedrock | Required for Bedrock. |
+| Bedrock API key | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock | Secret. Or use an access key pair, or leave everything empty to use the server's AWS profile or instance role. |
+| AWS access key ID | `AWS_ACCESS_KEY_ID` | Bedrock | Must be set together with the secret. |
+| AWS secret access key | `AWS_SECRET_ACCESS_KEY` | Bedrock | Secret. |
+| AWS profile | `AWS_PROFILE` | Bedrock | Optional. |
+
+> **Known issue:** the server's startup validation (`apps/server/src/env.ts`) currently accepts only `anthropic` or `bedrock` for the `STEWARD_PROVIDER` environment variable. Choose the other providers in the dashboard instead of `.env` until this is fixed.
+
+### Semantic memory (Connectors → Semantic memory)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Embeddings | `EMBEDDINGS_PROVIDER` | `auto` (default: Bedrock when running on Bedrock, Voyage if a key is set), `bedrock` (Amazon Titan), `voyage`, `off` (keyword search only). |
+| Voyage API key | `VOYAGE_API_KEY` | Secret. |
+
+### Google Calendar (Connectors → Google Calendar)
+
+| Field | Env override | Notes |
+|---|---|---|
+| OAuth client ID | `GOOGLE_CLIENT_ID` | Google Cloud console → Credentials → OAuth client (Web application). Ends in `.apps.googleusercontent.com`. |
+| OAuth client secret | `GOOGLE_CLIENT_SECRET` | Secret. |
+
+Register the redirect URI shown on the card (`<PUBLIC_URL>/connectors/google/callback`). Calendar sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. Publish the OAuth consent screen ("In production") or Google expires refresh tokens after 7 days. After connecting, **Choose calendars** picks which calendars count.
+
+### WhatsApp (Connectors → WhatsApp)
+
+| Field | Env override | Notes |
+|---|---|---|
+| WhatsApp | `WHATSAPP_ENABLED` | `off` (default) or `on`. |
+| Your number | `WHATSAPP_OWNER_NUMBER` | Your primary number with country code; the only number Steward answers. Required when on. |
+| Send briefs, nudges and reviews to | `STEWARD_PROACTIVE_CHANNEL` | `auto` (default: WhatsApp when connected, else Telegram), `whatsapp` (falls back to Telegram if WhatsApp is down), `telegram`, `both`. |
+
+The linked spare number itself is set by the **Link spare number** flow, not a field.
+
+### Voice notes (Connectors → Voice notes)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Voice notes | `STEWARD_VOICE_PROVIDER` | `off` (default), `openai`, `groq`, `openai-compatible` (your own server, e.g. Speaches or whisper.cpp). |
+| API key | `STEWARD_VOICE_API_KEY` | Secret. Required for Groq; OpenAI falls back to `OPENAI_API_KEY`; local servers usually need none. |
+| Server URL | `STEWARD_VOICE_BASE_URL` | OpenAI-compatible only; must serve `/audio/transcriptions`. From Docker, e.g. `http://host.docker.internal:8000/v1`. |
+| Transcription model | `STEWARD_VOICE_MODEL` | Defaults: `whisper-1` (OpenAI), `whisper-large-v3-turbo` (Groq). |
+| Language | `STEWARD_VOICE_LANGUAGE` | Optional 2–3 letter code (`en`, `hi`); auto-detect if empty. |
+| Price (USD per audio minute) | `STEWARD_VOICE_PRICE_PER_MIN` | Default 0. Counts voice toward the daily cap. |
+
+### Nace (Connectors → Nace)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Nace API key | `NACE_API_KEY` | Secret, `nace_sk_…`. Optional fast decider for "is this nudge worth sending now?"; without it Steward uses the fast Claude model. Only anonymous features are sent. |
+
+### AI spending limits (Settings → AI spending limits)
+
+| Field | Env override | Default | Notes |
+|---|---|---|---|
+| Daily AI spend cap (USD) | `DAILY_LLM_BUDGET_USD` | 2 | 0.1–100. Model replies pause for the rest of the day once estimated spend reaches it; shortcuts keep working. |
+| Background work allowance (USD) | `PROACTIVE_DAILY_BUDGET_USD` | 0.5 | Part of the daily cap that briefs, nudges and other background work may use. Can't exceed the daily cap. |
+
+You can also change these from chat ("raise my daily cap to $3"); Steward requires your exact words for that.
+
+### Devices and MCP clients (Connectors → Mac, iPhone, MCP)
+
+These aren't settings but tokens: **Add Mac**, **Add iPhone** and **Add client** create a revocable token (shown once, stored hashed). MCP tokens are read-only or read & write. See [TRACKING.md](TRACKING.md) and [features.md](features.md#mcp-server).
+
+## Your profile (Settings)
+
+| Setting | Default | What it does |
+|---|---|---|
+| Timezone | `UTC` | IANA name, e.g. `Europe/Berlin`. Rituals, the timetable and dates use it. The Today page offers your browser's zone if they differ. |
+| Week starts on | Monday | Weekly review and metrics. |
+| Usually wake up / sleep | 07:30 / 23:30 | Waking hours for the timetable and free-time search; the default energy curve before Steward has tracking data. |
+| Morning brief | 08:00 | Scheduled brief time (an iPhone wake signal between 04:30 and 12:00 can trigger it earlier). |
+| Evening check-out | 21:30 | |
+| Weekly review day / time | Sunday 18:00 | |
+| Discovery digest day / time | Saturday 10:00 | |
+| Quiet hours | 22:30–08:00 | Nothing routine is sent in between; only urgent, high-impact items can get through. |
+| Unprompted messages per day | 3 | The daily interruption budget. Urgent, high-impact items can exceed it. |
+| Lunch starts / lunch length / work ends | learned | Timetable overrides. Empty means "learn it" (from calendar lunches, tracked activity and focus sessions); the page shows what was learned. |
+| Manual of Me | empty | Longer prose about how you work, mostly written during onboarding. In every conversation. |
+
+Ritual time changes take effect within 15 minutes. Muted nudge types are managed from chat ("stop sending these") and on the Weekly review page.
+
+## Advanced and developer variables
+
+These aren't dashboard fields.
+
+| Variable | Used by | Notes |
+|---|---|---|
+| `STEWARD_CHAT_MODEL`, `STEWARD_PLAN_MODEL`, `STEWARD_REVIEW_MODEL`, `STEWARD_OBSERVE_MODEL`, `STEWARD_CLASSIFY_MODEL` | `packages/brain/src/models.ts` | Override the Claude model per route (defaults: `claude-opus-5-5` for chat, plans, reviews and the observer; `claude-haiku-5-5` for classification). Read at startup. Unknown models are priced as Opus for the spend estimate. |
+| `ANTHROPIC_AUTH_TOKEN` | Claude client | Alternative to an API key, read by the Anthropic SDK. Locally, `ant auth login` also works without any variable. |
+| `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` | AI SDK providers | Fallbacks when no key is entered in the dashboard. |
+| `PREVIEW_LIVE`, `PREVIEW_BUDGET_USD`, `PREVIEW_TZ` | `npm run preview` | Force live mode, set the demo's daily budget (default 1), set the demo time zone. |
+| `EVAL_JUDGE_MODEL` | `npm run eval` | Judge model (default `claude-haiku-5-5`). |
+| `RESTORE_YES` | `scripts/restore.sh` | `1` skips the confirmation prompt. |

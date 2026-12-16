@@ -1,6 +1,6 @@
 # Third-party code
 
-Steward vendors or ports code from the following open-source projects. Each ported file names its origin in a header comment.
+Steward is licensed under the Apache License 2.0 (see `LICENSE` and `NOTICE`). It vendors or ports code from the following open-source projects. Each ported file names its origin in a header comment.
 
 ## Tududi
 - Source: https://github.com/chrisvel/tududi

@@ -1,0 +1,153 @@
+# Features
+
+How Steward behaves, and where each behaviour lives in the code. For setup see [getting-started.md](getting-started.md); for every setting see [configuration.md](configuration.md).
+
+- [Conversation and capture](#conversation-and-capture)
+- [Rituals and the weekly review](#rituals-and-the-weekly-review)
+- [Scheduling](#scheduling)
+- [Learning](#learning)
+- [Memory and second brain](#memory-and-second-brain)
+- [Time tracking](#time-tracking)
+- [Proactive engine](#proactive-engine)
+- [Voice notes](#voice-notes)
+- [Calendar](#calendar)
+- [MCP server](#mcp-server)
+- [Dashboard](#dashboard)
+
+## Conversation and capture
+
+You talk to Steward in plain language on Telegram, WhatsApp or the dashboard's conversation panel. The agent (`packages/brain/src/agent.ts`) has about 60 typed tools (`tools.ts`, `tools-ops.ts`, `tools-calendar.ts`) and changes data only through them.
+
+- **Tasks, promises and follow-ups.** "I told Priya I'd review her deck by Friday" becomes a *commitment* with a person and a deadline; "waiting on the landlord's invoice" becomes a *follow-up*. When a commitment is only implied, Steward asks before creating it.
+- **Goals** with a why, horizon and optional weekly target.
+- **Recurrence:** `daily`, `weekdays`, `weekly:MO,TH`, `monthly:15`, `monthly:last`, `monthly:2TH` (`core/planning/recurrence.ts`).
+- **Modes:** `/focus 90m`, `/break 2h`, `/pause` (stop proactive messages), `/back`. Modes change what may interrupt you and how tracked time is labelled.
+- **`/free 45 low`:** three options for the time you have: a task, a learning item, and intentional rest.
+- **Replanning:** "lost the morning" gives a rescue plan for the rest of the day.
+- **Nothing is deleted.** There are no delete tools for your data; tasks are "dropped", memories archived.
+- **Ops from chat:** run a ritual now, approve or reject a pending request, answer a nudge, see spend and recent actions, check connections, change the weekly schedule or spending limits, or get a dashboard link. Sensitive ones (approvals, spending limits, sign-in links) need your exact words.
+
+Steward uses absolute dates ("Thu 17 Dec") and never claims something happened that a tool didn't confirm.
+
+## Rituals and the weekly review
+
+- **Morning brief** (default 08:00, or earlier when an iPhone wake signal arrives between 04:30 and 12:00): the day's shape from your calendar, at most three priorities that fit your free time at your real pace (overdue items and promises first), a heads-up only if something needs it, and the timetable built from those priorities.
+- **Evening check-out** (default 21:30): plan vs. actual without judgement, what happened with unfinished priorities, your energy (1–5), the biggest untracked gap ("what happened 15:00–17:00?"), then up to two due recall cards and memory suggestions to confirm.
+- **Weekly review** (default Sunday 18:00, `/review`): numbers computed only by code (`computeWeekMetrics`): time by kind and category, plan follow-through, promises kept/late/missed, focus time per goal, learning, nudge effectiveness, and when unplanned leisure peaks. The model then proposes next week's three priorities (you accept or edit), one to three patterns (you confirm; confirmed ones become memories), and nudge types worth muting. Accepted priorities steer every morning brief that week.
+
+Rituals run as pg-boss jobs at the times in your profile (`apps/server/src/jobs.ts`). If the model is unavailable or the daily cap is reached, the brief and check-out fall back to a simple deterministic version.
+
+## Scheduling
+
+The model chooses *what* matters today; code decides *when* (`core/planning/schedule.ts`, a pure function, and `core/services/schedule.ts`). The model presents the stored timetable and never invents times.
+
+**How the timetable is built** (`buildSchedule`):
+- Calendar events and pins are fixed; work flows around them.
+- Tight deadlines (within about 3 hours) first, then by rank.
+- Demanding work goes into high-energy hours, easy work into the dips.
+- Buffers between blocks; lunch protected (skipped if a lunch is on your calendar); a 15-minute grid.
+- Work longer than 90 minutes is split into parts that add up to the estimate.
+- Anything that doesn't fit is reported, never silently dropped.
+
+**What it learns** (`core/planning/pace.ts`, `core/planning/rhythm.ts`, `core/services/rhythm.ts`):
+- **Pace:** median of actual ÷ estimated minutes over finished tasks with focus sessions, per type of work, goal, energy and task kind (3+ samples per bucket, shrunk toward your overall pace, clamped to 0.6–2.5).
+- **Energy curve:** productive tracked seconds by hour over 28 days, once there are 5+ days and 10+ hours of data; until then a default curve based on your wake time.
+- **Lunch and end of day:** from recurring calendar lunches or the midday idle gap in tracked activity, and the median last focused slot on weekdays (5+ days each). Settings → Timetable rhythm overrides any of them.
+
+**Pins** (`core/services/pins.ts`, tools `pin_block` / `unpin_block`): "gym at 6pm", "keep 2–4pm free" or "lunch at 1:30". Pins survive replans and reshuffles; keep-free pins are protected empty blocks; a pin over a calendar event is allowed but you're warned. Today shows a pin icon with an unpin action.
+
+**Auto-reshuffle** (`reshuffleIfSlipped`, called from the observer tick): when a priority or due block slips, the rest of the day is rebuilt as a new plan version, at most hourly and 3 times a day, never while you're off or paused, and never moving pinned blocks. The `plan_slipping` detector tells you what moved, subject to the normal delivery rules. You can also say "reshuffle my day" or press **Reshuffle** on Today.
+
+The scheduler has a property-based test suite over 10,000 seeded random days (`packages/core/test/schedule-properties.test.ts`) checking invariants such as no overlaps, deadlines respected and every item either placed or reported.
+
+## Learning
+
+`core/services/learning.ts`, `core/services/recall.ts`, `brain/src/learning.ts`, `brain/src/discovery.ts`.
+
+- **Tracks:** at most 3 active, each tied to a goal with a roadmap of milestones. Steward proposes a roadmap in chat; nothing is created until you approve.
+- **Queue limits:** at most 5 queued items per track; the rest waits in the backlog. Finishing or dropping an item promotes the oldest backlog item for that track. These limits are product decisions, not bugs.
+- **Capture:** share a link to the bot (or paste it on the Learning page) and it's saved with title, site, length and a guessed track, without a chat call. Videos in a YouTube playlist named **Learn Later** sync every 30 minutes (with duration from the YouTube Data API).
+- **Sessions:** starting an item sets a concrete session goal tied to the track's current milestone, plus two check questions. Finishing asks those questions and records your answer as a one-line takeaway. Finishing the last open item of a milestone offers to mark it done.
+- **Spaced recall:** each takeaway becomes an FSRS flashcard (`ts-fsrs`, FSRS-7, no fuzz). Review with `/quiz` on Telegram or WhatsApp, in the review deck on the Learning page (space to reveal, 1–4 to rate), or in the evening check-out (at most two cards a day). Track cards show recall %.
+- **"What next?"** (`recommendNext`): web research in an isolated step that has only the web search tool and no access to your data tools; a second step extracts candidates (treating the research text as untrusted), and code keeps only URLs that the search actually returned. Results are saved as *suggestions* that wait for your OK. Needs the Claude API (Bedrock and other providers have no web search; a saved Claude API key is used for this step if available).
+- **Discovery digest** (weekly, default Saturday 10:00, `/digest`): from RSS/Atom feeds and YouTube channel feeds you add, at most 4 picks for your tracks plus 1 serendipity pick, chosen only from real feed items. One tap saves a pick.
+- **Stalled tracks:** a track with a queue but no progress for a week gets one small-step nudge, weekly at most.
+
+## Memory and second brain
+
+`core/services/memory.ts` (table `insights`), `brain/src/reflect.ts`, `core/services/notes.ts`, `core/services/semantic.ts`.
+
+**Memories** are typed facts about you: `fact`, `preference`, `person`, `routine`, `plan` (with an end date) and `pattern`. Confirmed, unexpired memories are included in every conversation.
+
+- **Writes need grounding.** The agent's `remember` tool needs your own words as a quote, checked against your actual messages; the dashboard and the confirmation buttons count as your OK.
+- **Corrections replace.** "Actually I moved to Pune" retires the old memory as superseded (linked, with the reason) instead of keeping two versions. Repeats add evidence instead of duplicates.
+- **Nothing is deleted.** Removing a memory archives it with a reason; the Memory page can restore it.
+- **Reflection** every 3 hours on the fast model, inside the background allowance: reads new messages once, proposes memories with a verbatim quote, and skips health, finance and relationship details unless you asked. Proposals never save themselves: you confirm them in the evening check-out (Keep / Not right) or on the Memory page.
+- **Nightly upkeep, no model:** expire dated plans, merge exact duplicates, drop suggestions unanswered for 30 days.
+- **Secrets are refused:** passwords, API keys and card numbers (issuer prefixes plus Luhn check) can't be stored.
+- **Export** everything from the Memory page.
+
+**Manual of Me:** longer prose about how you work, mostly from onboarding, editable in Settings. A rewrite can't silently remove more than half of it.
+
+**Second brain:** ideas, thoughts, decisions (with their reasons), questions and references, saved with your words. A changed decision archives the old one. **Recall** searches notes and every past conversation with Postgres full-text search and, if embeddings are on, by meaning (pgvector, Amazon Titan v2 or Voyage, indexed in the background by content hash). With embeddings off, recall falls back to keywords.
+
+## Time tracking
+
+Setup: [TRACKING.md](TRACKING.md). Code: `apps/mac-agent`, `apps/server/src/ingest.ts`, `core/services/activity.ts`, `core/planning/categories.ts`.
+
+- **Mac agent** (launchd, every 15 minutes): reads ActivityWatch (active app, browser domain via aw-watcher-web, not-AFK time) and, optionally, iPhone Screen Time through the `screentime` tool's SQLite. It sends only app or bundle id, domain and seconds per 15-minute slot. `npm run agent -- sync --dry-run` shows exactly what would be sent.
+- **iPhone Shortcuts** post `wake`, `focus_on`/`focus_off` and `app_open`/`app_close` events. They're treated as hints, not truth.
+- **Categories:** seed rules, then the fast model for unknown apps and sites (every 30 minutes), and your corrections always win (user > model > seed; domain rules beat app rules). Corrections apply to past days too.
+- **Drift check-in:** only when at least 45 of the last 75 minutes were unplanned leisure, none of it in a declared break, no mode is set and planned work is waiting. At most once per 3 hours, silent on days with nothing planned. Buttons: *It's a break*, *Back to it (45m)*, *Leave me be*.
+- **Time page:** your day in 15-minute blocks, categories, top apps and sites. Today shows an actual-vs-plan strip.
+- **Retention:** raw 15-minute blocks are deleted after 90 days.
+
+## Proactive engine
+
+`core/services/detectors.ts`, `core/services/matters.ts`, `brain/src/observer.ts`, `brain/src/decider.ts`. The design follows nod's proactivity engine (see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)).
+
+```
+every 5 min: detectors (code) → matters (one record per topic, evidence fingerprint)
+  → due? → delivery rules (code) → decider screen → background budget check (worst case)
+  → prepare the work (model) → send with buttons → your response feeds future decisions
+```
+
+**Detectors** (plain code, no model): `due_soon` (promises and important tasks coming due), `follow_up` (things you're waiting on, chased at most weekly), `free_gap` (a sizeable free gap with unfinished planned work), `plan_slipping` (mid-afternoon rescue offer, and reshuffle notices), `goal_neglected` (untouched 10+ days, weekly at most), `drift`, `learning_stalled`. A matter re-notifies only when its *material* evidence changes.
+
+**Delivery rules** (`decideDelivery`, code, never the model), in order: muted types are held; snoozed matters wait; `paused` holds everything; `off`/`sleep`, `focus` and `break` defer until the mode ends; quiet hours defer to the next allowed time; a type you rejected in most recent sends ("fewer of these") is held; the daily interruption budget defers the rest to tomorrow. Only high-impact items with a deadline before the deferral ends can break through.
+
+**Decider:** a cheap yes/no screen ("worth sending now?"). With a Nace key it uses Nace Drex and sends only anonymous features (types, counts, minutes, local hour); `assertNoFreeText` enforces it. Otherwise it uses the fast Claude model.
+
+**Prepared work:** instead of a bare reminder, the model prepares something useful (a ready-to-send draft for a promise that's due, a rescue plan). It's limited by the background allowance (`PROACTIVE_DAILY_BUDGET_USD`), and the worst-case cost of each call is reserved before it's made.
+
+**Buttons** on every nudge (*Done*, *Later*, *Not useful*, and type-specific ones) feed the rejection rate and the weekly review's nudge effectiveness. All proactive messages are saved to the conversation, so the agent knows what it sent when you reply. The **Proactive inbox** page lists open and recent matters.
+
+## Voice notes
+
+`apps/server/src/integrations/voice.ts`. Send a voice note on Telegram or WhatsApp and Steward transcribes it (OpenAI, Groq, or your own OpenAI-compatible server such as Speaches or whisper.cpp) and answers like a typed message. The transcript enters the conversation as `[voice note] …`, and the reply opens with what it heard, so you can catch mishearings. Up to 10 minutes per note. The audio is never stored, and the cost (at the price per minute you enter) counts toward the daily cap.
+
+## Calendar
+
+`apps/server/src/integrations/google.ts`, `core/services/calendar.ts`, `brain/src/tools-calendar.ts`, `apps/server/src/approvals.ts`.
+
+- **Read:** events from the calendars you choose sync every 10 minutes (yesterday to two weeks ahead) and appear in the agenda, free time, briefs and the timetable. Event titles are treated as untrusted text.
+- **Ask:** "when am I free on Thursday afternoon?" (`find_free_time`, within waking hours).
+- **Change, with approval:** Steward can propose adding an event, proposing focus blocks for today's priorities in free time ("Block time" on Today), and moving or removing events **it created itself**. Each proposal becomes an approval request with Approve / Reject buttons in chat and on the dashboard. Nothing is written until you approve; approvals are claimed atomically and run at most once; a run interrupted by a restart is marked "uncertain" instead of being retried blindly. Writing requires the separate **Enable time-blocking** permission.
+
+## MCP server
+
+`apps/server/src/mcp.ts`. Claude Code, Claude Desktop or any MCP client can use Steward's tools at `<PUBLIC_URL>/mcp` (stateless Streamable HTTP).
+
+```bash
+claude mcp add --transport http steward https://your-domain/mcp --header "Authorization: Bearer <token>"
+```
+
+Create the token under **Connectors → Claude Code & Claude Desktop (MCP)**. Tokens are per client, revocable, stored hashed and rate-limited (120 requests per minute).
+
+- **Read-only** tokens get only the read tools (tasks, goals, day, free options, recall, learning, review, time, insights, feeds, calendar reads, usage, connections…).
+- **Read & write** tokens can also create and update tasks, goals, learning items and so on.
+- **Never exposed over MCP:** memory and Manual of Me edits, notes, profile updates, calendar proposals and focus blocks, approval decisions, spending limits, sign-in links, memory restore and rituals. These need grounding in your own words in your own conversation, and an MCP client (a coding agent reading repos and web pages) can't vouch for that.
+
+## Dashboard
+
+`apps/web` (Vite, React, Tailwind). Pages: **Today** (briefing, plan, timetable, actual-vs-plan, "got 30 minutes?", conversation), **Tasks**, **Goals**, **Weekly review**, **Learning**, **Second brain**, **Memory**, **Time**, **Proactive inbox**, **Usage & audit** (spend by job against the cap, cache hits, every tool call), **Connectors** and **Settings**. It updates live over server-sent events, including messages Steward sends on its own. Light and dark themes; fonts are self-hosted, so the dashboard makes no third-party requests. Visual identity: [brand-guidelines.md](brand-guidelines.md).

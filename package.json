@@ -1,13 +1,14 @@
 {
   "name": "steward",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env apps/server/src/index.ts",

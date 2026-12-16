@@ -1,0 +1,4 @@
+# Issues must use one of the templates. Security problems are reported privately: GitHub adds a
+# "Report a security vulnerability" entry to the issue chooser because of SECURITY.md (it needs
+# private vulnerability reporting enabled in the repository settings).
+blank_issues_enabled: false

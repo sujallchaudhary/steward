@@ -2,13 +2,15 @@
 
 Working name: **Steward**. It's a personal chief of staff that tracks, plans, recommends and follows up. It does not teach.
 
+> **About this document.** This is the original design plan Steward was built from, kept for its product reasoning (why passive tracking, why hard limits, why code decides delivery). It was written before any code, so some details differ from what was built: the repo uses npm workspaces (not pnpm), there is no `packages/shared`, Telegram uses long polling, calendar sync uses windowed polling, and some "later" items were never built (Readwise, Gmail, `/export`, monthly reviews). The notes at the end record the changes made during each phase. For how Steward works today, see the [documentation index](../README.md).
+
 ---
 
 ## 1. Context
 
-You want one system that does three jobs: chief of staff, lifelong-learning manager, and activity/progress tracker. It should be proactive without being annoying and should point you to resources rather than explain things. Nothing exists yet; the workspace `/Users/sujal/Documents/codes/sujal-products` is empty.
+The goal is one system that does three jobs: chief of staff, lifelong-learning manager, and activity/progress tracker. It should be proactive without being annoying and should point you to resources rather than explain things.
 
-**Your choices:** Telegram bot plus web dashboard, Google Calendar/Gmail, YouTube and reading apps, iPhone, and an always-on VPS with a small Mac agent.
+**Target setup:** a Telegram bot plus web dashboard, Google Calendar/Gmail, YouTube and reading apps, an iPhone, and an always-on server with a small Mac agent.
 
 **What success looks like:** you are still using it every day in week 6. Most personal-OS projects die in weeks 2–3, for two reasons:
 - **Logging friction:** you stop feeding it.
@@ -18,9 +20,9 @@ Every decision below is aimed at avoiding those two failures.
 
 ---
 
-## 2. Challenging the brief (what I'd change)
+## 2. Challenging the brief
 
-| Your assumption | My pushback | What I'll build instead |
+| Original ask | Pushback | What Steward does instead |
 |---|---|---|
 | "Track how I spend my time" | Complete time tracking is a trap. It needs constant input and you'll quit. | **~80% passive coverage.** The Mac (ActivityWatch), iPhone app opens/closes (Shortcuts), the calendar, and iOS Focus modes are logged automatically. A 60-second evening chat fills the gaps. No timers to start. |
 | "Continuously discover things across tech, AI, security, business, science, psychology…" | A firehose of discoveries just becomes another feed to scroll. Your real backlog (saved videos and articles) is probably already huge. | **Learning is driven by goals and has limits.** At most 3 active learning tracks, at most 5 items queued per track, and 1 "serendipity" pick a week from outside your tracks. The first job is triaging what you've already saved, not finding more. |
@@ -120,7 +122,7 @@ Mac agent ─────────► │   ├─ Dashboard API + static SPA
                                   Anthropic API
 ```
 
-**Stack:** TypeScript end to end, a pnpm monorepo, Hono, grammY, Drizzle ORM with Postgres, pg-boss (a job queue that runs on Postgres, so no Redis), and a Vite + React dashboard with Recharts. Hosting is a Hetzner CX22-class VPS (about €4/month) running Docker Compose and Caddy.
+**Stack:** TypeScript end to end, a pnpm monorepo, Hono, grammY, Drizzle ORM with Postgres, pg-boss (a job queue that runs on Postgres, so no Redis), and a Vite + React dashboard with Recharts. Hosting is any small VPS (about €4/month) running Docker Compose and Caddy.
 
 **Repo layout**
 ```
@@ -289,14 +291,15 @@ Use each phase for **at least a week** before building the next one. Real usage 
 
 ---
 
-## 10. Setup you'll do yourself (when we get there)
+## 10. Setup the user does once
 
-- A Telegram bot via @BotFather, and a VPS plus a domain.
+- A Telegram bot via @BotFather, and optionally a server plus a domain.
 - A Google Cloud OAuth client (Calendar and YouTube read-only), with the consent screen published as "In production".
-- An Anthropic API key (`ant auth login` locally, a key on the server).
-- `brew install --cask activitywatch` (v0.14+) plus the aw-watcher-web browser extension. Grant Accessibility and browser Automation permissions.
-- On iPhone, turn on Screen Time → Share Across Devices. On the Mac, grant Full Disk Access to the Mac agent so it can read Biome.
-- Install about 4 iOS Shortcuts automations from the recipes in `infra/`, set to "Run Immediately".
+- An AI provider key.
+- ActivityWatch (v0.14+) plus the aw-watcher-web browser extension, with Accessibility and browser Automation permissions.
+- On iPhone, Screen Time → Share Across Devices, and a few Shortcuts automations set to "Run Immediately".
+
+The current, step-by-step versions are [getting-started.md](../getting-started.md) and [TRACKING.md](../TRACKING.md).
 
 ---
 

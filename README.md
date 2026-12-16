@@ -1,157 +1,193 @@
 # Steward
 
-A personal chief of staff and lifelong-learning manager that lives in Telegram. It tracks your goals, tasks and commitments, plans and re-plans your day, follows up, and (in later phases) tracks how your time actually goes and manages a learning queue. It points you to things to do; it doesn't lecture.
+A self-hosted personal chief of staff: chat with it on Telegram, WhatsApp or its dashboard, and it plans your day, keeps track of your promises and learning, and remembers what matters, without nagging.
 
-Single user, self-hosted, TypeScript. Product plan: `docs/PLAN.md`. What we reuse from open source and why: `docs/REUSE.md`.
+![Today page: the daily briefing, today's timetable, actual-vs-plan strip and the conversation](docs/images/today.png)
 
-## Status
+## Why it exists
 
-**Phase 0 (foundations) and Phase 1 (chief of staff core) are done:**
-- **Chat** in Telegram or the dashboard. It captures tasks, promises, follow-ups, goals, ideas and decisions, and replans your day.
-- **Rituals:** a morning brief (3 priorities that fit your calendar) and an evening check-out (plan vs. actual).
-- **Proactive engine:** checks every 5 minutes, prepares the work (for example a ready-to-send draft for a promise that's due), and messages you only when it's worth it. Quiet hours, focus and break modes, snooze, a daily interruption budget, and "fewer of these" feedback all hold it back.
-- **Second brain:** notes, ideas, and decisions with their reasons, plus full-text recall over notes and every past conversation ("that AI tutor idea from last month").
-- **Recurring tasks:** "weekly:MO,TH", "monthly:last", "monthly:2TH"…
-- **Google Calendar** (read-only), shown as free time and agenda.
-- **Dashboard:** Today, Tasks, Goals, Second brain, Proactive inbox, Usage & audit, Connectors, Settings.
+Most personal-productivity systems die in week two or three, for two reasons: logging them is a chore, so you stop feeding them, and they nag, so you mute them. Steward is built around avoiding both.
 
-**Phase 2 (tracker) is done:**
-- **Mac agent:** summarises ActivityWatch and iPhone Screen Time locally and sends only app/domain/seconds per 15 min.
-- **iPhone Shortcuts:** wake-up starts the morning brief; app opens feed real-time drift detection.
-- **Categorisation:** rules first, Claude only for unknown apps/sites, and your corrections always win.
-- **Time page:** an actual-vs-plan strip on Today; the evening check-out asks about untracked gaps.
-- **Drift check-ins:** only for unplanned leisure while planned work waits, never during declared breaks.
+- **You talk, it files.** "I told Priya I'd send the slides by Friday" becomes a commitment with a deadline. Links you share go into your learning queue. Time tracking on a Mac is passive.
+- **It earns every interruption.** Code, not the model, decides whether a nudge is sent: quiet hours, focus and break modes, a daily interruption budget, snooze, and "fewer of these" feedback all hold it back. Silence is the default.
+- **It reflects; it doesn't grade.** Plan vs. actual, without productivity scores or streaks. A declared break is a break.
+- **It points; it doesn't lecture.** Steward recommends what to do and learn next. It is not a tutor.
 
-Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
+It is single-user by design: one person, their own server, their own data.
 
-**Phase 3 (Learning OS) is done:**
-- **Tracks:** up to 3 learning tracks, each with roadmap milestones (Claude proposes in chat; you approve). A queue of 5 per track; the rest waits in the backlog.
-- **Saving links:** share any link to the bot and it's saved with title, length and a likely track, with no chat call. Videos in your YouTube "Learn Later" playlist sync automatically.
-- **Takeaways:** finishing an item asks for a one-line takeaway.
-- **"What next?":** web research in an isolated step. Suggestions wait for your OK, and only links the search actually returned are kept.
-- **Elsewhere:** `/learn` in Telegram; the Learning page; `/free` offers your next learning item; a nudge when a track stalls for a week.
+## Features
 
-**Phase 4 (reviews and insights) is done:**
-- **Weekly review:** at your chosen time, with numbers computed by code. It covers time by kind and category, daily plan follow-through, promises kept/late/missed, focus time per goal (from focus sessions started on a task, goal or learning item), learning, nudge effectiveness, and when unplanned leisure peaks.
-- **What Opus proposes:** next week's 3 priorities (you accept or edit), 1–3 patterns (you confirm; confirmed ones join Steward's always-loaded memory), and nudge types worth muting.
-- **Where it shows up:** the Review page on the dashboard and `/review` in Telegram. Accepted weekly priorities steer every morning brief that week.
-- **Live dashboard:** updates instantly over a server event stream. The conversation panel shows everything, including messages Steward sent on its own.
+### Plan your day
+- **Morning brief and evening check-out.** Three priorities that fit your calendar; at night, plan vs. actual and the gaps worth filling in.
+- **A timetable built in code.** The model picks priorities; a deterministic scheduler places them: demanding work in your best hours, easy work in the dips, deadlines first, buffers, lunch, long work split into stretches of up to 90 minutes. Anything that doesn't fit is listed, not dropped.
+- **Learned rhythm.** Your real pace (how long things take vs. your estimates, from focus sessions, per type of work), your energy curve (from tracked activity), and your lunch and end of day. You can override any of these in Settings.
+- **Pins and reshuffles.** "Gym at 6pm" or "keep 2-3pm free" pins a block that replans flow around. If a block slips, the rest of the day is reshuffled and you get one line about what moved (at most 3 times a day).
+- **Tasks, promises, follow-ups and goals**, with recurrence (`weekly:MO,TH`, `monthly:last`…), `/free 45 low` for a menu of options, and focus/break/pause modes.
+- **Weekly review** with numbers computed by code; the model proposes next week's priorities and patterns for you to accept.
+- **Google Calendar.** Agenda and free time; adding, moving or removing events always needs your approval first.
 
-**Phase 5 (expansion) is done:**
-- **Calendar time-blocking:** Steward proposes focus blocks for today's priorities in free calendar time. Nothing is written until you approve it (Telegram buttons or the dashboard). Each approval runs once. Calendar write access is opt-in from Connectors.
-- **Weekly discovery digest:** add RSS/Atom feeds or YouTube channels. Once a week you get at most 4 picks for your tracks plus 1 serendipity pick, chosen only from real feed items. One tap saves a pick to your queue (`/digest` in Telegram).
-- **Semantic memory:** notes, learning takeaways and past conversation are embedded (Bedrock Titan or Voyage). Recall finds things "related by meaning", not just by keyword.
-- **MCP server:** Claude Code and Claude Desktop can query Steward at `/mcp` with a read-only or full token from Connectors. Memory edits and calendar writes are never exposed.
-- **Amazon Bedrock:** run on your AWS credits (see below).
-- **Eval harness:** `npm run eval` runs 30 conversation scenarios against the real agent, scored by code checks and a Haiku judge, and compares the results with a baseline.
-- **Smarter scheduling:** the morning brief's priorities become a real timetable, built in code: demanding work in your best hours and easy work in the dips, deadlines respected, buffers, lunch, long work split into ≤90-minute stretches, and anything that won't fit listed rather than dropped. It learns your **pace** (how long tasks really take vs. your estimates, from focus sessions) and your **energy curve** (when you actually do focused work, from tracking). If a block slips, the rest of the day is reshuffled and you get one line about what moved (at most 3 times a day). See it on Today, ask "reshuffle my day", or press Reshuffle.
-- **Memory (after nod):** Steward keeps typed memories about you (facts, preferences, people, routines, plans with end dates) in every conversation. Corrections replace instead of piling up, and the old version is archived with the reason. A background pass every 3 hours suggests things worth remembering, each with your exact words, and asks you during the evening check-out (Keep / Not right). A nightly no-AI clean-up expires old plans and merges duplicates. The **Memory** page lets you review, edit, restore and export everything.
-- **Redesigned dashboard:** a calm ink-and-brass identity (Fraunces + Inter), a daily briefing, and grouped navigation. See `docs/brand-guidelines.md`.
+### Learn
+- **Up to 3 learning tracks**, each with a roadmap of milestones, and a queue of at most 5 items per track (the rest waits in a backlog). These limits are deliberate.
+- **Capture anywhere.** Share a link to the bot and it's saved with its title, length and likely track. Videos added to a YouTube playlist named "Learn Later" sync automatically.
+- **Purposeful sessions.** Starting an item sets a concrete goal tied to the current milestone, plus two check questions; finishing it asks for a one-line takeaway.
+- **Spaced recall.** Takeaways become FSRS flashcards (`/quiz`, a review deck on the Learning page, at most two cards in the evening check-out).
+- **"What next?"** Recommendations from web research (Claude API only) that wait for your OK, and a weekly discovery digest from RSS/Atom and YouTube feeds you choose.
 
-## Which AI runs it
+### Remember
+- **Typed memories** about you (facts, preferences, people, routines, plans with end dates) in every conversation. Corrections replace the old version, which is archived with the reason; nothing is deleted.
+- **Confirmation queue.** A background pass suggests things worth remembering, each with your exact words; you confirm them in the evening check-out or on the Memory page.
+- **Second brain.** Ideas, notes and decisions with their reasons, plus recall over notes and every past conversation: full-text, and by meaning if you turn on embeddings.
 
-Choose under **Connectors → AI model**. Changes apply immediately, without a restart.
+### Track
+- **Mac agent** summarises ActivityWatch and iPhone Screen Time locally and sends only app, domain and seconds per 15 minutes. No window titles or URLs leave the Mac.
+- **iPhone Shortcuts** for wake-up (starts the morning brief), Focus changes and distracting-app opens.
+- **Time page and drift check-ins.** Your day in 15-minute blocks; one gentle check-in when unplanned leisure eats planned work time, never during a declared break.
 
-- **Claude API** (recommended) or **Claude on Amazon Bedrock**: Steward is built and tested on Claude, with prompt caching, effort control and refusal fallbacks. On Bedrock, enter a region plus a Bedrock API key or access keys, or leave them empty to use the server's AWS profile or role.
-- **Any other provider**, through the [Vercel AI SDK](https://github.com/vercel/ai): OpenAI, Google Gemini, OpenRouter (hundreds of models with one key), Ollama (models on your own computer), or any OpenAI-compatible API (Groq, DeepSeek, Mistral, LM Studio, vLLM…). Enter a main model, an optional fast model for background work, and its price per million tokens so the spending cap keeps working (0 for local models).
+### Talk to it anywhere
+- **Telegram** (recommended), **WhatsApp** (unofficial, on a spare number), and the **dashboard** conversation panel.
+- **Voice notes** on Telegram and WhatsApp, transcribed by OpenAI, Groq or your own server.
+- **MCP server** so Claude Code or Claude Desktop can query your tasks, plan, learning and notes with a scoped token.
 
-Learning recommendations use Claude's web search. With Bedrock or another provider, they use a Claude API key for that one step if you save one. Replies, plans and suggestions on other models are only as good as the model: pick one with reliable tool calling.
+### Privacy and guardrails
+- Your server, your Postgres. Credentials are encrypted at rest with your `APP_SECRET`.
+- Every tool call is audited; a daily spending cap pauses the model (shortcuts keep working).
+- Memory writes need your own words or your explicit OK; web pages, calendar titles and transcripts are treated as untrusted data.
+- External actions (calendar writes) need your approval and run at most once.
 
-## Try the dashboard (no setup)
+Details: [docs/privacy-and-security.md](docs/privacy-and-security.md).
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Learning page with tracks, milestones, session goal and review deck](docs/images/learning.png) | ![Memory page with suggestions to confirm, Manual of Me and typed memories](docs/images/memory.png) |
+| **Learning**: tracks, milestones, the current session goal and the recall deck | **Memory**: suggestions waiting for your OK, and what Steward knows |
+| ![Connectors page with Telegram, AI model, Google Calendar and other cards](docs/images/connectors.png) | ![Usage and audit page with daily AI spend by job and the audit log](docs/images/usage.png) |
+| **Connectors**: every integration and credential, set up from the browser | **Usage & audit**: spend per job against the cap, and every action the agent took |
+
+All screenshots are from the built-in demo (`npm run preview`) with fictional data.
+
+## Quick start
+
+### Try the demo (no setup)
+
+Needs Node 24.
 
 ```bash
-npm install && npm run web:build && npm run preview                       # scripted demo
-ANTHROPIC_API_KEY=sk-ant-… npm run preview                               # live: the real Claude on demo data ($1/day cap)
+git clone <this repo> steward && cd steward
+npm install && npm run web:build && npm run preview
 ```
-This uses demo data and in-memory Postgres; no Docker or Telegram needed. Open one of the printed sign-in links. Things happen on their own: activity flows in and nudges arrive. In live mode the real proactive observer runs every minute.
 
-## Run it (your computer first, a server later)
+Open one of the printed sign-in links (default port 8787). It runs on demo data with an in-memory Postgres; no Docker, Telegram or API key needed, and scripted events play out so the dashboard moves. With `ANTHROPIC_API_KEY=sk-ant-… npm run preview` the real agent runs on the demo data with a $1/day cap.
+
+### Run it on your computer
 
 The only requirement is [Docker](https://docs.docker.com/get-docker/).
 
 ```bash
 git clone <this repo> steward && cd steward
-./scripts/setup.sh                          # on your computer → http://localhost:8080
-./scripts/setup.sh cloud steward.example.com   # or on any server with a domain → https://…
+./scripts/setup.sh                 # → http://localhost:8080
 ```
 
-The script creates `.env` with fresh secrets, starts Postgres and the server, and prints a one-time sign-in link. Then, in the dashboard:
+The script creates `.env` with fresh secrets, starts Postgres and the server, and prints a one-time sign-in link. In the dashboard, add an AI provider under **Connectors → AI model**, connect **Telegram** and/or **WhatsApp**, then say hi to start onboarding. Step by step: [docs/getting-started.md](docs/getting-started.md).
 
-1. **Connectors → Claude:** paste a Claude API key, or choose Amazon Bedrock and enter a region and credentials. Press "Test connection".
-2. **Connectors → Telegram:** paste your bot token from @BotFather, then press "Link Telegram" and tap Start in Telegram. No chat ids to copy.
-3. **Optional:** WhatsApp (below), Google Calendar (paste the OAuth client in its card), semantic memory, Nace, and the spending caps under Settings.
-4. Say hi to start onboarding.
+### Run it on a server
 
-Moving from your computer to a server later is one backup and one restore. Phone access, updates, backups and optional GitHub auto-deploys: [docs/DEPLOY.md](docs/DEPLOY.md). Developers can also run it with Node 24 and their own Postgres (`npm run dev`), see the same doc.
+```bash
+./scripts/setup.sh cloud steward.example.com     # any Linux server with a domain pointing at it
+```
 
-Settings are stored encrypted with `APP_SECRET` and apply without a restart. Any of them can still be set in `.env` instead: an env var wins, and the dashboard shows that field as read-only.
+Caddy gets the HTTPS certificate. Moving from your computer to a server later is one backup and one restore. See [docs/DEPLOY.md](docs/DEPLOY.md).
 
-### WhatsApp (unofficial, on a spare number)
+## Which AI runs it
 
-Steward can also live on WhatsApp as a **linked device** (like WhatsApp Web) on a second number. You message that number from your primary number; Steward ignores everyone else.
+Choose under **Connectors → AI model**; changes apply without a restart.
 
-1. **Connectors → WhatsApp → Settings:** turn it on, enter *your* primary number, and choose where briefs and nudges go.
-2. Press **Link spare number** and scan the QR code with the spare phone (WhatsApp → Settings → Linked devices → Link a device). A pairing code works too.
-3. Message the spare number from your phone. Buttons arrive as numbered options: reply `1`, `2` or `3`.
+- **Claude API** (recommended) or **Claude on Amazon Bedrock.** Steward is built and tested on Claude, with prompt caching, effort control and refusal fallbacks.
+- **Any other provider** through the [Vercel AI SDK](https://github.com/vercel/ai): OpenAI, Google Gemini, OpenRouter, Ollama (local models), or any OpenAI-compatible API (Groq, DeepSeek, Mistral, LM Studio, vLLM…). You enter a main model, an optional fast model, and prices so the spending cap keeps working.
 
-This uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial client. WhatsApp's terms don't allow unofficial clients, and numbers that run bots can be banned, so **never link your main number**. The session is stored encrypted in Postgres; "Unlink number" logs Steward out.
+Learning recommendations need Claude's web search: with another provider they use a Claude API key for that one step if you save one, and are unavailable otherwise. On other models, quality depends on the model's tool calling.
 
-Working on the UI: set `PUBLIC_URL=http://localhost:5173`, then run `npm run web:dev` next to `npm run dev`.
+## Architecture at a glance
 
-### Voice notes
+```mermaid
+flowchart LR
+  subgraph You
+    TG[Telegram]
+    WA[WhatsApp]
+    WEB[Dashboard]
+    MAC[Mac agent]
+    IOS[iPhone Shortcuts]
+    MCPC["Claude Code / Desktop"]
+  end
+  subgraph Server["Steward server (Node 24, Hono)"]
+    CH[Channels + buttons]
+    API[HTTP API + SSE]
+    ING[Ingest API]
+    MCP[MCP endpoint]
+    BRAIN["brain: agent + typed tools,<br/>rituals, observer, reflection"]
+    CORE["core: services, scheduler,<br/>detectors, delivery rules"]
+    JOBS[pg-boss jobs]
+  end
+  PG[(Postgres 16 + pgvector)]
+  LLM["Claude / other LLM"]
+  EXT["Google Calendar, YouTube,<br/>feeds, voice, embeddings"]
 
-Send a voice note on Telegram or WhatsApp and Steward answers it like a typed message. Its reply starts with what it heard (🎙️ “…”), so you can catch mishearings. Turn it on under **Connectors → Voice notes**: OpenAI, Groq, or your own transcription server (Speaches, whisper.cpp…) so audio never leaves your machines. Up to 10 minutes per note; the audio is discarded after transcription and the cost counts toward the daily cap.
+  TG & WA --> CH --> BRAIN
+  WEB --> API --> BRAIN
+  MAC & IOS --> ING --> CORE
+  MCPC --> MCP --> BRAIN
+  JOBS --> BRAIN
+  BRAIN --> CORE --> PG
+  BRAIN --> LLM
+  CORE -.-> EXT
+```
 
-### Telegram commands
-`/today` · `/free 45 low` · `/plan` (brief now) · `/checkout` · `/focus 90m` · `/break 2h` · `/back` · `/pause` · `/tasks` · `/login` · `/help`
-Everything else is plain conversation.
+Rules and numbers are code; the model writes language and makes judgment calls on top. The LLM changes data only through typed, audited tools. More: [docs/architecture.md](docs/architecture.md).
 
-## Updates and backups
+## Project status
 
-`git pull && ./scripts/setup.sh` updates in place. `./scripts/backup.sh` and `./scripts/restore.sh` move or protect your data. If you keep your copy on GitHub, CI can test, build, scan and deploy every push to `main`, with a backup first and an automatic rollback (opt-in, see [docs/DEPLOY.md](docs/DEPLOY.md)).
+Early. Steward is a single-user project that works end to end and has a broad automated test suite (including a property suite over 10,000 random days for the scheduler), but be aware:
+
+- It has **not yet been battle-tested in daily use** over weeks; expect rough edges in prompts and proactive timing.
+- The **eval harness** (`npm run eval`, 35 conversation scenarios) exists but **has not been baselined against a live model** yet; there is no `evals/baseline.json` in the repo.
+- Non-Claude providers, WhatsApp and the Mac agent have unit tests but little real-world mileage.
+- There is no multi-user support, and none is planned.
+
+## Documentation
+
+- [Documentation index](docs/README.md)
+- [Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Features](docs/features.md) · [Time tracking setup](docs/TRACKING.md)
+- [Architecture](docs/architecture.md) · [Privacy and security](docs/privacy-and-security.md) · [Deployment](docs/DEPLOY.md)
+- [Development](docs/development.md) · [FAQ and troubleshooting](docs/faq.md)
 
 ## Development
 
 ```bash
 npm test            # vitest with in-process Postgres (PGlite); no Docker needed
 npm run typecheck   # server packages + web app
+npm run web:build   # build the dashboard
+npm run preview     # dashboard on demo data (after web:build)
 npm run db:generate # after editing packages/core/src/db/schema.ts
 npm run eval        # LLM eval scenarios against the real agent (costs a little; needs Claude credentials)
 ```
 
-Connect Claude Code to your Steward (create the token under Connectors → MCP):
-
-```bash
-claude mcp add --transport http steward https://your-domain/mcp --header "Authorization: Bearer <token>"
-```
-
-## Layout
+To work on the UI, set `PUBLIC_URL=http://localhost:5173` and run `npm run web:dev` next to `npm run dev`. See [docs/development.md](docs/development.md).
 
 ```
-packages/core     schema + migrations, domain services, planning (slots, recurrence), matters, detectors
-packages/brain    agent + tools, rituals, proactive observer, decider (Nace → Claude Haiku), prompts, models
-apps/server       Telegram bot, HTTP API + auth, connectors (Google), pg-boss jobs
+packages/core     schema + migrations, domain services, planning (slots, recurrence, scheduler), detectors
+packages/brain    agent + tools, rituals, proactive observer, decider, reflection, prompts, providers
+apps/server       Telegram + WhatsApp channels, HTTP API + auth, MCP, ingest, connectors, pg-boss jobs
 apps/web          dashboard (Vite + React + Tailwind)
-apps/mac-agent    runs on your Mac (launchd): ActivityWatch + Screen Time → privacy-preserving 15-min totals
+apps/mac-agent    runs on your Mac (launchd): ActivityWatch + Screen Time → 15-minute totals
 evals             scenario/check/judge harness for the agent (`npm run eval`)
-infra/ scripts/   Docker, Caddy, backups, demo preview
+infra/ scripts/   Docker, Caddy, setup, backups, demo preview
 ```
 
-## Guardrails
+## Contributing
 
-- **Telegram:** answers only `TELEGRAM_ALLOWED_CHAT_ID` (messages and button presses) and ignores everyone else.
-- **Dashboard:** one-time login links from Telegram, then an HttpOnly signed session cookie (Secure over HTTPS). Connector credentials are AES-256-GCM encrypted at rest. The Google OAuth `state` is signed.
-- **Memory:** notes and the Manual of Me must quote your own words exactly, so injected content can't plant "facts" about you. Calendar titles and web content are wrapped as untrusted data.
-- **Proactivity:** code decides delivery (quiet hours, modes, snooze, daily interruption budget, "fewer of these"). Background work has its own allowance (`PROACTIVE_DAILY_BUDGET_USD`) and reserves the worst-case cost before each call. The third-party decider (Nace) only ever sees anonymous features, never task text.
-- **Tracking:** window titles, URLs and incognito tabs never leave the Mac. Denylisted apps and sites become "private". Devices use revocable, hashed, rate-limited tokens. Raw blocks are deleted after 90 days.
-- **Links:** fetching links you send is SSRF-protected (public addresses only, checked at connect time and on every redirect, 2 MB / 10 s caps). Page text is untrusted. Web research runs with no write tools, and its suggestions need your approval.
-- **Tool calls:** every one is audited in `tool_calls`. There are no delete tools, only "dropped". A Manual of Me rewrite can't silently remove more than half of it.
-- **Spending:** usage and cost are logged in `llm_usage`. A daily cap (`DAILY_LLM_BUDGET_USD`) pauses replies from the model, while the shortcuts keep working.
-- **Input:** messages are capped at 8k chars. The agent stops after 10 tool steps per message.
-- **Outside content:** web pages, emails and transcripts are wrapped in `<untrusted>` and treated as data, never as instructions.
-- **Thinking blocks:** the history is replayed as plain text, so Claude never receives altered earlier reasoning.
-- **External actions** (calendar writes) need your explicit approval. Approvals are claimed atomically and run once. A run interrupted by a restart is marked "uncertain", never retried blindly.
-- **MCP:** separate per-client tokens (read or full scope), rate-limited. Tools that edit memory or write to external services aren't exposed over MCP.
-- **Memory writes:** a memory needs your exact words (checked against your messages) or your OK in the dashboard or chat. Background suggestions never save themselves, health/finance/relationship details are skipped unless you asked, and passwords, keys and card numbers are refused. Nothing is deleted, only archived with a reason.
-- **Settings:** credentials entered in the dashboard are AES-GCM encrypted with `APP_SECRET`, are write-only (never sent back to the browser), and changes are logged by field name only. A Telegram chat is linked only with a single-use code from the signed-in dashboard.
-- **WhatsApp:** only the configured owner number gets through (WhatsApp's private LIDs are resolved back to the number). Groups, status updates and channels are dropped before they reach Steward.
+Issues and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first; it covers setup, the checks that must pass and the architecture rules. Report security problems privately as described in [SECURITY.md](SECURITY.md). This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for code adapted from other projects.

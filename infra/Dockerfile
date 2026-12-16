@@ -25,6 +25,8 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY packages ./packages
 COPY apps/server ./apps/server
 COPY --from=web /app/apps/web/dist ./apps/web/dist
+# Apache-2.0 §4: ship the license and attribution notices with the image.
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 
 USER node
 EXPOSE 8080

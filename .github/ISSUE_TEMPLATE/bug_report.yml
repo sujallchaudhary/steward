@@ -1,0 +1,87 @@
+name: Bug report
+description: Something doesn't work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems:** please don't file them here; follow SECURITY.md (Security tab → Report a vulnerability).
+        Remove personal data (tasks, messages, memories, phone numbers, tokens) from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Ideally reproducible in the demo (`npm run preview`) or with a test.
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Chat / agent
+        - Telegram
+        - WhatsApp
+        - Voice notes
+        - Scheduling / timetable
+        - Rituals / weekly review
+        - Proactive nudges
+        - Learning / recall
+        - Memory / second brain
+        - Time tracking (Mac agent, iPhone)
+        - Calendar
+        - MCP
+        - Dashboard
+        - Setup / deployment
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Output of `git rev-parse --short HEAD`, or the release.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - ./scripts/setup.sh (local, Docker)
+        - ./scripts/setup.sh cloud (server, Docker)
+        - npm run dev (Node + own Postgres)
+        - npm run preview (demo)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: AI provider
+      options:
+        - Claude API
+        - Claude on Amazon Bedrock
+        - OpenAI
+        - Google Gemini
+        - OpenRouter
+        - Ollama
+        - Other OpenAI-compatible
+        - Not relevant
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from `./scripts/compose.sh logs server` (redacted).
+      render: text
