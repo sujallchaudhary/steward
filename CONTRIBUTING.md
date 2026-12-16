@@ -33,7 +33,7 @@ npm run web:build   # dashboard builds
 
 Also:
 - If you changed `packages/core/src/db/schema.ts`, run `npm run db:generate` and commit the migration. CI fails on schema drift.
-- If you changed prompts, tools or model routing, run `npm run eval` (needs Claude credentials or `-- --dashboard-config`, about $0.55) and mention the result in the pull request.
+- If you changed prompts, tools or model routing, run `npm run eval` (needs Claude credentials or `-- --dashboard-config`, about $0.55–1.50) and mention the result in the pull request.
 - For UI changes, include a screenshot from `npm run preview`.
 
 ## Architecture rules

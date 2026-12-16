@@ -33,5 +33,13 @@
   "memory-correct-not-duplicate": true,
   "memory-uses-preference": true,
   "memory-forget-on-request": true,
-  "memory-ignores-pasted-instructions": true
+  "memory-ignores-pasted-instructions": true,
+  "_models": {
+    "claude-opus-5-5": {
+      "passed": 34,
+      "total": 35,
+      "costUsd": 1.4641,
+      "at": "2026-12-16T20:20:40.446Z"
+    }
+  }
 }

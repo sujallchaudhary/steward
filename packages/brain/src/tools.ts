@@ -609,7 +609,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
     defineTool({
       name: "reshuffle_day",
       description:
-        "Rebuild the rest of today's timetable from now, keeping the same priorities: after a meeting ran over, the user started late, or they ask to reshuffle. Returns the new timetable to tell them (changes and what no longer fits).",
+        "Rebuild the rest of today's timetable from now, keeping the same priorities: after a meeting ran over, a small slip, or they ask to reshuffle. If they lost a big chunk of the day ('lost the morning'), fewer priorities are needed: use replan_day instead. Returns the new timetable to tell them (changes and what no longer fits).",
       inputSchema: z.object({ reason: z.string().max(200).optional() }),
       run: (i) =>
         guard(async () => {
