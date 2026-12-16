@@ -8,6 +8,7 @@
  *   reminders-fire    every minute — sends due reminders on time (no model call for plain ones)
  */
 import {
+  BudgetExceededError,
   type ClaudeClient,
   weeklyDigest,
   weeklyReview,
@@ -36,6 +37,7 @@ import { syncFeeds } from "./integrations/feeds.ts";
 import { learningItems } from "@steward/core";
 import { inArray } from "drizzle-orm";
 import type { IntegrationStore } from "./integrations/store.ts";
+import { type Alerts, budgetProblem, jobProblem, trackFailures } from "./alerts.ts";
 
 export const QUEUES = {
   tick: "observer-tick",
@@ -78,6 +80,25 @@ export interface JobDeps {
   onChange?: () => void;
   /** Semantic memory embedder (absent = off). */
   embedder?: Embedder;
+  /** Failure alerts (tell the user once per 24h when a job keeps failing). */
+  alerts?: Pick<Alerts, "raise" | "resolve">;
+}
+
+/**
+ * A job handler with failure hygiene: 3 consecutive failures → one alert (then 24h quiet), the next
+ * success clears it. Running out of daily budget isn't the job's fault: it raises the budget alert instead.
+ */
+export function guardedJob(deps: Pick<JobDeps, "alerts" | "limits">, queue: string, handler: () => Promise<unknown>, threshold = 3) {
+  return trackFailures(queue, handler, {
+    threshold,
+    onFailing: async (q, n, err) => void (await deps.alerts?.raise(jobProblem(q, n, err))),
+    onRecovered: (q) => deps.alerts?.resolve(`job:${q}`),
+    classify: (err) => {
+      if (!(err instanceof BudgetExceededError)) return "count";
+      void deps.alerts?.raise(budgetProblem(deps.limits().dailyBudgetUsd))?.catch(() => {});
+      return "ignore";
+    },
+  });
 }
 
 export async function naceKey(deps: Pick<JobDeps, "env" | "store">): Promise<string | undefined> {
@@ -169,12 +190,13 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     await boss.schedule(QUEUES.digest, cronAt(p.settings.digestTime).replace(/\*$/, String(p.settings.digestDay)), null, { tz: p.timezone });
   };
   await applyRitualSchedules();
+  const work = (name: string, handler: () => Promise<unknown>) => boss.work(name, guardedJob(deps, name, handler));
   await boss.schedule(QUEUES.tick, "*/5 * * * *");
   await boss.schedule(QUEUES.schedules, "*/15 * * * *");
   // Always scheduled: connectors can be set up in the dashboard at any time, so each run checks its own settings.
   await boss.schedule(QUEUES.calendar, "*/10 * * * *");
 
-  await boss.work(QUEUES.tick, async () => {
+  await work(QUEUES.tick, async () => {
     const decider = createDecider(
       { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
       { naceApiKey: await naceKey(deps), onError: (d, err) => log.warn({ decider: d, err: String(err) }, "decider failed") },
@@ -191,48 +213,48 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     if (report.due || report.sent.length) log.info(report, "observer tick");
     if (report.due) deps.onChange?.();
   });
-  await boss.work(QUEUES.morning, async () => log.info({ result: await runRitual(deps, "morning") }, "morning ritual"));
-  await boss.work(QUEUES.evening, async () => log.info({ result: await runRitual(deps, "evening") }, "evening ritual"));
-  await boss.work(QUEUES.calendar, async () => {
+  await work(QUEUES.morning, async () => log.info({ result: await runRitual(deps, "morning") }, "morning ritual"));
+  await work(QUEUES.evening, async () => log.info({ result: await runRitual(deps, "evening") }, "evening ritual"));
+  await work(QUEUES.calendar, async () => {
     if (!googleConfigured(deps.google) || (await deps.store.get("google"))?.status !== "connected") return;
     const n = await syncGoogleCalendar(deps.google, deps.store, deps.db);
     log.debug({ events: n }, "calendar synced");
     deps.onChange?.();
   });
-  await boss.work(QUEUES.schedules, applyRitualSchedules);
+  await work(QUEUES.schedules, applyRitualSchedules);
   await boss.schedule(QUEUES.classify, "*/30 * * * *");
   await boss.schedule(QUEUES.maintenance, "30 3 * * *");
-  await boss.work(QUEUES.classify, async () => {
+  await work(QUEUES.classify, async () => {
     const n = await classifyUnknown({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd });
     if (n) log.info({ labelled: n }, "classified new apps/sites");
   });
   await boss.schedule(QUEUES.youtube, "*/30 * * * *");
-  await boss.work(QUEUES.youtube, async () => {
+  await work(QUEUES.youtube, async () => {
     if (!googleConfigured(deps.google) || (await deps.store.get("google"))?.status !== "connected") return;
     log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync");
   });
-  await boss.work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
+  await work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
   await boss.schedule(QUEUES.embeddings, "*/10 * * * *");
-  await boss.work(QUEUES.embeddings, async () => {
+  await work(QUEUES.embeddings, async () => {
     const embedder = deps.embedder; // read live: semantic memory can be switched on in the dashboard
     if (!embedder) return;
     const n = await indexMemory(deps.db, embedder);
     if (n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
   });
   await boss.schedule(QUEUES.reflect, "41 */3 * * *");
-  await boss.work(QUEUES.reflect, async () => {
+  await work(QUEUES.reflect, async () => {
     const { dailyBudgetUsd, proactiveBudgetUsd } = deps.limits();
     const r = await reflectOnMemory({ db: deps.db, client: deps.client, dailyBudgetUsd, proactiveBudgetUsd });
     if (r.read) log.info(r, "memory reflection");
     if (r.proposed) deps.onChange?.();
   });
   await boss.schedule(QUEUES.feeds, "17 */3 * * *");
-  await boss.work(QUEUES.feeds, async () => {
+  await work(QUEUES.feeds, async () => {
     const r = await syncFeeds(deps.db);
     if (r.added || r.failed) log.info(r, "feeds synced");
   });
-  await boss.work(QUEUES.digest, async () => log.info({ result: await runDigest(deps) }, "discovery digest"));
-  await boss.work(QUEUES.maintenance, async () => {
+  await work(QUEUES.digest, async () => log.info({ result: await runDigest(deps) }, "discovery digest"));
+  await work(QUEUES.maintenance, async () => {
     const now = new Date();
     const tz = (await getProfile(deps.db)).timezone;
     await storeDayReview(deps.db, localDate(new Date(now.getTime() - 86_400_000), tz), now);

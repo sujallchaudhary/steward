@@ -164,7 +164,7 @@ export async function computeWeekMetrics(db: DB, weekStart: string, now: Date): 
 
   const nudgeTypes = new Map<string, WeekMetrics["nudges"][number]>();
   for (const n of nudgeRows) {
-    if (n.type === "ritual") continue;
+    if (n.type === "ritual" || n.type === "alert") continue; // failure alerts aren't nudges
     const row = nudgeTypes.get(n.type) ?? { type: n.type, sent: 0, accepted: 0, snoozed: 0, dismissed: 0, ignored: 0 };
     row.sent++;
     if (n.response === "accepted") row.accepted++;

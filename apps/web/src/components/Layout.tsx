@@ -1,7 +1,7 @@
-import { useMutation } from "@tanstack/react-query";
-import { BarChart3, BookUser, Brain, CalendarCheck, CalendarRange, Clock, GraduationCap, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, BarChart3, BookUser, Brain, CalendarCheck, CalendarRange, Clock, GraduationCap, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { api } from "../lib/api.ts";
+import { type Problem, api } from "../lib/api.ts";
 import { useLiveUpdates } from "../lib/live.ts";
 import { Link, usePath } from "../lib/router.tsx";
 import { Monogram, cn } from "./ui.tsx";
@@ -71,6 +71,58 @@ function NavLink({ href, label, icon: Icon, active }: { href: string; label: str
   );
 }
 
+/** Where to fix each kind of problem. */
+const FIX_AT: Record<Problem["kind"], { href: string; label: string }> = {
+  job: { href: "/usage", label: "Usage & audit" },
+  telegram: { href: "/connectors", label: "Connectors" },
+  whatsapp: { href: "/connectors", label: "Connectors" },
+  google: { href: "/connectors", label: "Connectors" },
+  budget: { href: "/settings", label: "Settings" },
+};
+
+/** Active failure alerts (job failing, channel down, Google revoked, spend cap). Each can be dismissed until it clears. */
+function AlertsBanner() {
+  const qc = useQueryClient();
+  const { data: problems = [] } = useQuery({ queryKey: ["alerts"], queryFn: () => api.get<Problem[]>("/api/alerts"), refetchInterval: 60_000 });
+  const dismiss = useMutation({
+    mutationFn: (key: string) => api.post(`/api/alerts/${encodeURIComponent(key)}/dismiss`),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["alerts"] }),
+  });
+  if (!problems.length) return null;
+  return (
+    <div role="status" aria-live="polite" className="mb-5 space-y-2">
+      {problems.map((p) => (
+        <div
+          key={p.key}
+          className="flex items-start gap-3 rounded-[14px] bg-red-50/80 px-4 py-3 text-sm text-red-900 ring-1 ring-inset ring-red-200/80 dark:bg-red-950/40 dark:text-red-200 dark:ring-red-900"
+        >
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">{p.title}</p>
+            <p className="mt-0.5 text-[12.5px] opacity-90">
+              {p.detail}{" "}
+              <Link href={FIX_AT[p.kind].href} className="underline underline-offset-2">
+                Open {FIX_AT[p.kind].label}
+              </Link>
+            </p>
+            <p className="mt-1 text-[11px] opacity-70">
+              Since {new Date(p.since).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+              {p.notified ? " · you were messaged about this" : " · couldn't reach you on a chat app"}
+            </p>
+          </div>
+          <button
+            onClick={() => dismiss.mutate(p.key)}
+            className="rounded-md p-1 opacity-70 transition hover:bg-red-100 hover:opacity-100 dark:hover:bg-red-900/40"
+            aria-label={`Dismiss: ${p.title}`}
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   const path = usePath();
   const [dark, setDark] = useTheme();
@@ -112,6 +164,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <main key={path} className="mx-auto w-full max-w-6xl animate-enter px-4 py-7 md:px-10 md:py-10">
+        <AlertsBanner />
         {children}
       </main>
     </div>

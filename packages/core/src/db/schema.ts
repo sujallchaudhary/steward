@@ -837,3 +837,42 @@ export const loginTokens = pgTable("login_tokens", {
   usedAt: ts("used_at"),
   createdAt: createdAt(),
 });
+
+// ---------- Traces (one per agent turn: what happened, what it cost, how the user rated it) ----------
+export const TRACE_CHANNELS = ["telegram", "whatsapp", "dashboard", "job"] as const;
+export type TraceChannel = (typeof TRACE_CHANNELS)[number];
+export const TRACE_FEEDBACK = ["up", "down"] as const;
+export type TraceFeedback = (typeof TRACE_FEEDBACK)[number];
+export interface TraceTool {
+  name: string;
+  ok: boolean;
+}
+
+export const traces = pgTable(
+  "traces",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    createdAt: createdAt(),
+    channel: text("channel", { enum: TRACE_CHANNELS }).notNull().default("dashboard"),
+    route: text("route").notNull(),
+    model: text("model"),
+    userMessageId: bigint("user_message_id", { mode: "number" }).references(() => messages.id, { onDelete: "set null" }),
+    assistantMessageId: bigint("assistant_message_id", { mode: "number" }).references(() => messages.id, { onDelete: "set null" }),
+    /** Tool names in call order, with whether each succeeded. */
+    tools: jsonb("tools").$type<TraceTool[]>().notNull().default([]),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+    costUsd: real("cost_usd").notNull().default(0),
+    durationMs: integer("duration_ms").notNull().default(0),
+    stopReason: text("stop_reason"),
+    /** Ids of memories/notes retrieved into the prompt (filled by retrieval, when present). */
+    retrieved: jsonb("retrieved").$type<string[]>().notNull().default([]),
+    error: text("error"),
+    feedback: text("feedback", { enum: TRACE_FEEDBACK }),
+    feedbackNote: text("feedback_note"),
+    feedbackAt: ts("feedback_at"),
+  },
+  (t) => [index("traces_created_idx").on(t.createdAt), index("traces_assistant_msg_idx").on(t.assistantMessageId)],
+);

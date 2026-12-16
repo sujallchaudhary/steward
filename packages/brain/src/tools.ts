@@ -116,6 +116,8 @@ export interface ToolContext {
   ops?: OpsContext;
   /** Google Calendar access for the calendar tools (sync, write scope, Steward-tag check). */
   calendar?: CalendarAccess;
+  /** Called after every tool call (name, succeeded): the agent's per-turn trace. */
+  onToolCall?: (name: string, ok: boolean) => void;
 }
 
 /** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
@@ -194,15 +196,17 @@ const taskFields = {
 };
 
 /** Guardrail: every tool call is written to the audit log (tool_calls), success or failure. */
-function withAudit<T extends { name: string; run: (input: never, ...rest: never[]) => unknown }>(db: DB, tools: T[]): T[] {
+function withAudit<T extends { name: string; run: (input: never, ...rest: never[]) => unknown }>(db: DB, tools: T[], onCall?: ToolContext["onToolCall"]): T[] {
   for (const t of tools) {
     const run = t.run.bind(t) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
     (t as { run: unknown }).run = async (input: unknown, ...rest: unknown[]) => {
       try {
         const result = await run(input, ...rest);
+        onCall?.(t.name, true);
         await logToolCall(db, t.name, input, true, typeof result === "string" ? result : JSON.stringify(result));
         return result;
       } catch (err) {
+        onCall?.(t.name, false);
         await logToolCall(db, t.name, input, false, err instanceof Error ? err.message : String(err)).catch(() => {});
         throw err;
       }
@@ -212,7 +216,7 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx)]);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx)], ctx.onToolCall);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {

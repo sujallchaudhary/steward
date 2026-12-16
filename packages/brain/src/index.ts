@@ -19,3 +19,4 @@ export * from "./continuity.ts";
 export * from "./retrieval.ts";
 export * from "./reminders.ts";
 export * from "./tools-reminders.ts";
+export * from "./trace.ts";

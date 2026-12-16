@@ -98,6 +98,11 @@ import {
   reschedule,
   unpinBlock,
   appendMessage,
+  TRACE_FEEDBACK,
+  listTraces,
+  setTraceFeedback,
+  traceStatsByDay,
+  tracesForMessages,
 } from "@steward/core";
 import { ReminderError, cancelReminder, reminderOverview } from "@steward/core";
 import { type LlmDeps, startLearningSession } from "@steward/brain";
@@ -128,6 +133,7 @@ import { createIngestApp } from "./ingest.ts";
 import { createMcpApp } from "./mcp.ts";
 import { helpText, parseHelp } from "./help.ts";
 import { assertSafeUrl } from "./integrations/web.ts";
+import type { Problem } from "./alerts.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
@@ -178,6 +184,8 @@ export interface HttpDeps {
   bus?: EventBus;
   /** Directory of the built web app (apps/web/dist). */
   webDist?: string;
+  /** Active failure alerts (dashboard banner). */
+  alerts?: { active(): Problem[]; dismiss(key: string): boolean };
   now?: () => Date;
 }
 
@@ -438,7 +446,33 @@ export function createHttpApp(deps: HttpDeps) {
 
   api.get("/messages", async (c) => {
     const rows = await recentMessages(deps.db, Math.min(Number(c.req.query("limit")) || 60, 200));
-    return c.json(rows.map(({ id, role, content, source, createdAt }) => ({ id, role, content, source, createdAt })));
+    // Agent replies carry their trace, so the chat can show 👍/👎.
+    const traced = await tracesForMessages(deps.db, rows.filter((r) => r.role === "assistant").map((r) => r.id));
+    return c.json(
+      rows.map(({ id, role, content, source, createdAt }) => {
+        const t = traced.get(id);
+        return { id, role, content, source, createdAt, ...(t && { traceId: t.id, feedback: t.feedback, feedbackNote: t.feedbackNote }) };
+      }),
+    );
+  });
+
+  // ---------- Traces, feedback, alerts ----------
+  api.get("/traces", async (c) => c.json(await listTraces(deps.db, Math.min(Number(c.req.query("limit")) || 50, 500))));
+  api.get("/traces/stats", async (c) => {
+    const days = Math.min(Number(c.req.query("days")) || 14, 90);
+    const tz = (await getProfile(deps.db)).timezone;
+    const since = localToDate(localDate(new Date(now().getTime() - (days - 1) * 86_400_000), tz), "00:00", tz);
+    return c.json({ rows: await traceStatsByDay(deps.db, since, tz) });
+  });
+  api.post("/traces/:id/feedback", async (c) => {
+    const b = await body(c, z.object({ feedback: z.enum(TRACE_FEEDBACK).nullable(), note: z.string().max(1000).nullish() }));
+    const t = await setTraceFeedback(deps.db, c.req.param("id"), b, now());
+    return c.json({ id: t.id, feedback: t.feedback, feedbackNote: t.feedbackNote });
+  });
+  api.get("/alerts", (c) => c.json(deps.alerts?.active() ?? []));
+  api.post("/alerts/:key/dismiss", (c) => {
+    if (!deps.alerts?.dismiss(c.req.param("key"))) throw new HttpError(404, "no such alert");
+    return c.json({ ok: true });
   });
 
   /** Server-sent events: topics that changed. The UI refetches what it shows. */
