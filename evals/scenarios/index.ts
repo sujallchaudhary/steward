@@ -1,5 +1,5 @@
 /**
- * The scenario set. Each one encodes a behaviour we promised (see docs/PLAN.md and prompts.ts).
+ * The scenario set. Each one encodes a behaviour we promised (see docs/design/original-plan.md and prompts.ts).
  * Code checks look at what actually happened in the database/audit log; the judge grades wording.
  */
 import {

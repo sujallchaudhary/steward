@@ -60,7 +60,6 @@ The source of truth is `SECTIONS` in [`apps/server/src/config.ts`](../apps/serve
 | AWS secret access key | `AWS_SECRET_ACCESS_KEY` | Bedrock | Secret. |
 | AWS profile | `AWS_PROFILE` | Bedrock | Optional. |
 
-> **Known issue:** the server's startup validation (`apps/server/src/env.ts`) currently accepts only `anthropic` or `bedrock` for the `STEWARD_PROVIDER` environment variable. Choose the other providers in the dashboard instead of `.env` until this is fixed.
 
 ### Semantic memory (Connectors → Semantic memory)
 

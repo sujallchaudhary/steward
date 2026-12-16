@@ -207,3 +207,11 @@ describe("env: dashboard-managed settings", () => {
     expect(env.DAILY_LLM_BUDGET_USD).toBeUndefined();
   });
 });
+
+describe("env: any provider", () => {
+  it("accepts every provider in STEWARD_PROVIDER", () => {
+    const base = { DATABASE_URL: "postgres://u:p@localhost:5432/s", APP_SECRET: "x".repeat(32) };
+    for (const p of ["anthropic", "bedrock", "openai", "google", "openrouter", "ollama", "openai-compatible"]) expect(loadEnv({ ...base, STEWARD_PROVIDER: p }).STEWARD_PROVIDER).toBe(p);
+    expect(() => loadEnv({ ...base, STEWARD_PROVIDER: "nope" })).toThrow(/STEWARD_PROVIDER/);
+  });
+});

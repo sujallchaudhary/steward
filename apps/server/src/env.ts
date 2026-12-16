@@ -21,7 +21,7 @@ const schema = z.object({
   PROACTIVE_DAILY_BUDGET_USD: z.coerce.number().min(0).optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
-  STEWARD_PROVIDER: z.enum(["anthropic", "bedrock"]).optional(),
+  STEWARD_PROVIDER: z.enum(["anthropic", "bedrock", "openai", "google", "openrouter", "ollama", "openai-compatible"]).optional(),
   AWS_REGION: z.string().optional(),
   AWS_PROFILE: z.string().optional(),
   EMBEDDINGS_PROVIDER: z.enum(["auto", "bedrock", "voyage", "off"]).optional(),

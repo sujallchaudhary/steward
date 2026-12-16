@@ -48,7 +48,7 @@ For a local install the URL is `http://localhost:8080/mcp`.
 | Symptom | Fix |
 |---|---|
 | `./scripts/setup.sh` says Docker isn't running | Start Docker Desktop (or the docker service) and re-run. |
-| Server exits with "Invalid environment" | `.env` is missing `APP_SECRET` (32+ characters) or `DATABASE_URL`, or an override has an invalid value. The message names the variable. Note that `STEWARD_PROVIDER` in `.env` currently accepts only `anthropic` or `bedrock`; choose other providers in the dashboard. |
+| Server exits with "Invalid environment" | `.env` is missing `APP_SECRET` (32+ characters) or `DATABASE_URL`, or an override has an invalid value. The message names the variable. |
 | The sign-in link says expired or invalid | Links are single-use: 1 hour from setup or the CLI, 10 minutes from `/login`. Get a new one with `/login` in chat or `./scripts/compose.sh exec server node --import tsx apps/server/src/cli/login-link.ts`. |
 | Sign-in links point to the wrong address | Set `PUBLIC_URL` in `.env` to the address you actually open, then re-run `./scripts/setup.sh`. |
 | Can't open the dashboard from my phone | Locally it binds to this computer only. Set `STEWARD_BIND=0.0.0.0` and `PUBLIC_URL=http://<LAN-IP>:8080`, or use a private network such as Tailscale. See [DEPLOY.md](DEPLOY.md). |
