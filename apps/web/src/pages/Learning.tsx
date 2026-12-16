@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, Textarea, cn } from "../components/ui.tsx";
 import { type LearningItem, type LearningResponse, type Track, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
+import { Sources } from "../components/Sources.tsx";
 
 const TYPE_ICON: Record<LearningItem["type"], string> = { video: "🎬", article: "📄", course: "🎓", book: "📘", paper: "📑", project: "🛠", podcast: "🎧", other: "📌" };
 
@@ -254,6 +255,8 @@ export function Learning() {
           {active.map((t) => <TrackCard key={t.id} t={t} items={data.items} />)}
         </div>
       )}
+
+      <div className="mb-5"><Sources tracks={data.tracks} /></div>
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>

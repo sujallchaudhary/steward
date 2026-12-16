@@ -10,6 +10,8 @@ import { isoDurationMinutes } from "./web.ts";
 import type { IntegrationStore } from "./store.ts";
 
 export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
+/** Opt-in (time-blocking): create/edit events only, no access to calendar settings or sharing. */
+export const CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.readonly", YOUTUBE_SCOPE];
 
 export interface GoogleConfig {
@@ -30,11 +32,11 @@ function client(c: GoogleConfig): OAuth2Client {
   return new OAuth2Client({ clientId: c.clientId, clientSecret: c.clientSecret, redirectUri: redirectUri(c) });
 }
 
-export function googleAuthUrl(c: GoogleConfig, state: string): string {
+export function googleAuthUrl(c: GoogleConfig, state: string, opts: { write?: boolean } = {}): string {
   return client(c).generateAuthUrl({
     access_type: "offline",
     prompt: "consent", // always return a refresh token
-    scope: GOOGLE_SCOPES,
+    scope: opts.write ? [...GOOGLE_SCOPES, CALENDAR_WRITE_SCOPE] : GOOGLE_SCOPES,
     state,
     include_granted_scopes: true,
   });
@@ -183,4 +185,37 @@ export async function learnLaterVideoIds(c: GoogleConfig, store: IntegrationStor
     pageToken = page.data.nextPageToken ?? undefined;
   } while (pageToken && ids.length < 500);
   return ids;
+}
+
+// ---------- Time-blocking (writes; only ever called by an approved request) ----------
+export async function canWriteCalendar(c: GoogleConfig, store: IntegrationStore): Promise<boolean> {
+  const integ = await store.get("google");
+  return integ?.status === "connected" && ((integ.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE);
+}
+
+export async function insertFocusBlocks(
+  c: GoogleConfig,
+  store: IntegrationStore,
+  blocks: Array<{ title: string; start: string; end: string }>,
+  approvalId: string,
+): Promise<string> {
+  if (!(await canWriteCalendar(c, store))) throw new Error("Time-blocking isn't enabled: Connectors → Google → Enable time-blocking.");
+  const cal = await authedCalendar(c, store);
+  if (!cal) throw new Error("Google Calendar isn't connected.");
+  const created: string[] = [];
+  for (const b of blocks) {
+    const res = await cal.events.insert({
+      calendarId: "primary",
+      requestBody: {
+        summary: `🎯 ${b.title}`,
+        description: "Focus block added by Steward after you approved it.",
+        start: { dateTime: b.start },
+        end: { dateTime: b.end },
+        transparency: "opaque",
+        extendedProperties: { private: { steward: "focus", approval: approvalId } },
+      },
+    });
+    created.push(res.data.id ?? "?");
+  }
+  return `Added ${created.length} block${created.length > 1 ? "s" : ""} to Google Calendar.`;
 }

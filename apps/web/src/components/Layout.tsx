@@ -4,21 +4,40 @@ import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
 import { useLiveUpdates } from "../lib/live.ts";
 import { Link, usePath } from "../lib/router.tsx";
-import { cn } from "./ui.tsx";
+import { Monogram, cn } from "./ui.tsx";
 
-export const NAV = [
-  { href: "/", label: "Today", icon: CalendarCheck },
-  { href: "/tasks", label: "Tasks", icon: ListChecks },
-  { href: "/goals", label: "Goals", icon: Target },
-  { href: "/learning", label: "Learning", icon: GraduationCap },
-  { href: "/time", label: "Time", icon: Clock },
-  { href: "/review", label: "Weekly review", icon: CalendarRange },
-  { href: "/brain", label: "Second brain", icon: Brain },
-  { href: "/inbox", label: "Proactive inbox", icon: Inbox },
-  { href: "/usage", label: "Usage & audit", icon: BarChart3 },
-  { href: "/connectors", label: "Connectors", icon: Plug },
-  { href: "/settings", label: "Settings", icon: Settings },
+type NavItem = { href: string; label: string; icon: typeof Clock };
+
+/** Navigation grouped by intent rather than by data type. */
+export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
+  { label: null, items: [{ href: "/", label: "Today", icon: CalendarCheck }] },
+  {
+    label: "Plan",
+    items: [
+      { href: "/tasks", label: "Tasks", icon: ListChecks },
+      { href: "/goals", label: "Goals", icon: Target },
+      { href: "/review", label: "Weekly review", icon: CalendarRange },
+    ],
+  },
+  {
+    label: "Grow",
+    items: [
+      { href: "/learning", label: "Learning", icon: GraduationCap },
+      { href: "/brain", label: "Second brain", icon: Brain },
+    ],
+  },
+  { label: "Track", items: [{ href: "/time", label: "Time", icon: Clock }] },
+  {
+    label: "System",
+    items: [
+      { href: "/inbox", label: "Proactive inbox", icon: Inbox },
+      { href: "/usage", label: "Usage & audit", icon: BarChart3 },
+      { href: "/connectors", label: "Connectors", icon: Plug },
+      { href: "/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ];
+export const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 function useTheme() {
   const [dark, setDark] = useState(() => {
@@ -32,6 +51,25 @@ function useTheme() {
   return [dark, setDark] as const;
 }
 
+function NavLink({ href, label, icon: Icon, active }: { href: string; label: string; icon: typeof Clock; active: boolean }) {
+  return (
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "group relative flex shrink-0 items-center gap-2.5 rounded-[10px] px-3 py-[7px] text-[13.5px] transition duration-150",
+        active
+          ? "bg-[var(--surface)] font-medium text-stone-900 shadow-[0_1px_2px_rgba(20,22,27,0.06)] ring-1 ring-[var(--hairline)] dark:bg-stone-800 dark:text-stone-50 dark:ring-white/5"
+          : "text-stone-600 hover:bg-stone-100/80 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-white/5 dark:hover:text-stone-100",
+      )}
+    >
+      {active && <span className="absolute left-0 top-1/2 hidden h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-accent md:block" />}
+      <Icon className={cn("size-4", active ? "text-accent" : "text-stone-400 group-hover:text-stone-600 dark:group-hover:text-stone-300")} />
+      {label}
+    </Link>
+  );
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   const path = usePath();
   const [dark, setDark] = useTheme();
@@ -40,48 +78,41 @@ export function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div className="min-h-screen md:flex">
-      <aside className="border-b border-stone-200 bg-white/70 backdrop-blur md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-b-0 md:border-r dark:border-stone-800 dark:bg-[#161616]/80">
-        <div className="flex items-center gap-2.5 px-5 py-4">
-          <img src="/favicon.svg" alt="" className="size-7" />
-          <span className="text-[15px] font-semibold tracking-tight">Steward</span>
+      <aside className="border-b border-[var(--hairline)] bg-stone-50/80 backdrop-blur md:sticky md:top-0 md:flex md:h-screen md:w-64 md:shrink-0 md:flex-col md:border-b-0 md:border-r dark:bg-[#0d0f13]/80">
+        <div className="flex items-center gap-2.5 px-5 pb-3 pt-5">
+          <Monogram />
+          <span className="font-display text-[18px] font-semibold text-stone-900 dark:text-stone-50">Steward</span>
           <span
-            className={cn("ml-auto flex items-center gap-1.5 text-[11px]", live ? "text-emerald-600 dark:text-emerald-400" : "text-stone-400")}
-            title={live ? "Live: updates appear instantly" : "Reconnecting…"}
+            className={cn("ml-auto flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium", live ? "text-emerald-700 dark:text-emerald-400" : "text-stone-400")}
+            title={live ? "Live: changes appear instantly" : "Reconnecting…"}
           >
             <span className={cn("size-1.5 rounded-full", live ? "animate-pulse bg-emerald-500" : "bg-stone-300")} />
             {live ? "Live" : "Offline"}
           </span>
         </div>
-        <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
-          {NAV.map(({ href, label, icon: Icon }) => {
-            const active = href === "/" ? path === "/" : path.startsWith(href);
-            return (
-              <Link
-                key={href}
-                href={href}
-                className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition",
-                  active
-                    ? "bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900"
-                    : "text-stone-600 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-stone-800",
-                )}
-              >
-                <Icon className="size-4" />
-                {label}
-              </Link>
-            );
-          })}
+        <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:gap-0 md:overflow-y-auto md:pb-6">
+          {NAV_GROUPS.map((g, gi) => (
+            <div key={gi} className="flex gap-1 md:mt-4 md:flex-col md:gap-0.5 md:first:mt-1">
+              {g.label && <p className="label hidden px-3 pb-1 md:block">{g.label}</p>}
+              {g.items.map((item) => (
+                <NavLink key={item.href} {...item} active={item.href === "/" ? path === "/" : path.startsWith(item.href)} />
+              ))}
+            </div>
+          ))}
         </nav>
-        <div className="hidden gap-1 px-3 md:absolute md:bottom-4 md:flex">
-          <button onClick={() => setDark(!dark)} className="rounded-lg p-2 text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800" aria-label="Toggle theme">
+        <div className="hidden items-center gap-1 border-t border-[var(--hairline)] px-3 py-3 md:flex">
+          <button onClick={() => setDark(!dark)} className="rounded-lg p-2 text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 dark:hover:bg-white/5 dark:hover:text-stone-200" aria-label="Toggle theme">
             {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
           </button>
-          <button onClick={() => logout.mutate()} className="rounded-lg p-2 text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800" aria-label="Sign out">
+          <button onClick={() => logout.mutate()} className="rounded-lg p-2 text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 dark:hover:bg-white/5 dark:hover:text-stone-200" aria-label="Sign out">
             <LogOut className="size-4" />
           </button>
+          <span className="ml-auto pr-2 text-[11px] text-stone-400">Your chief of staff</span>
         </div>
       </aside>
-      <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 md:py-8">{children}</main>
+      <main key={path} className="mx-auto w-full max-w-6xl animate-enter px-4 py-7 md:px-10 md:py-10">
+        {children}
+      </main>
     </div>
   );
 }
@@ -89,11 +120,14 @@ export function Layout({ children }: { children: ReactNode }) {
 export function SignIn() {
   return (
     <div className="grid min-h-screen place-items-center px-6">
-      <div className="max-w-sm text-center">
-        <img src="/favicon.svg" alt="" className="mx-auto mb-5 size-12" />
-        <h1 className="text-2xl font-semibold tracking-tight">Steward</h1>
-        <p className="mt-3 text-sm text-stone-600 dark:text-stone-400">
-          Your dashboard is private. Send <code className="rounded bg-stone-200 px-1.5 py-0.5 dark:bg-stone-800">/login</code> to your Steward bot on Telegram and open the one-time link it sends.
+      <div className="max-w-sm animate-enter text-center">
+        <Monogram className="mx-auto mb-6 size-14" />
+        <h1 className="font-display text-[34px] font-medium text-stone-900 dark:text-stone-50">Steward</h1>
+        <p className="mt-1 text-[13px] text-stone-500">Your calm chief of staff.</p>
+        <p className="mt-6 text-sm leading-relaxed text-stone-600 dark:text-stone-400">
+          Your dashboard is private. Send{" "}
+          <code className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[13px] text-stone-800 ring-1 ring-[var(--hairline)] dark:bg-stone-800 dark:text-stone-200">/login</code>{" "}
+          to your Steward bot on Telegram and open the one-time link it sends.
         </p>
       </div>
     </div>

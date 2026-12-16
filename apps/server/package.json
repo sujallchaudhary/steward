@@ -4,10 +4,13 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1191.0",
+    "@aws-sdk/credential-providers": "^3.1191.0",
     "@date-fns/tz": "^1.5.0",
     "@googleapis/calendar": "^20.2.0",
     "@googleapis/youtube": "^42.0.0",
     "@hono/node-server": "^2.1.13",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "^0.6.0",
     "@steward/brain": "*",
     "@steward/core": "*",

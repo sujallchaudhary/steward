@@ -24,3 +24,7 @@ export * from "./services/activity.ts";
 export * from "./services/devices.ts";
 export * from "./services/learning.ts";
 export * from "./services/review.ts";
+export * from "./services/approvals.ts";
+export * from "./services/timeblocks.ts";
+export * from "./services/feeds.ts";
+export * from "./services/semantic.ts";

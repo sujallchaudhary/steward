@@ -37,7 +37,18 @@ Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
 - **Where it shows up:** the Review page on the dashboard and `/review` in Telegram. Accepted weekly priorities steer every morning brief that week.
 - **Live dashboard:** updates instantly over a server event stream. The conversation panel shows everything, including messages Steward sent on its own.
 
-Next: Phase 5 (expansion, driven by real use).
+**Phase 5 (expansion) is done:**
+- **Calendar time-blocking:** Steward proposes focus blocks for today's priorities in free calendar time. Nothing is written until you approve it (Telegram buttons or the dashboard). Each approval runs once. Calendar write access is opt-in from Connectors.
+- **Weekly discovery digest:** add RSS/Atom feeds or YouTube channels. Once a week you get at most 4 picks for your tracks plus 1 serendipity pick, chosen only from real feed items. One tap saves a pick to your queue (`/digest` in Telegram).
+- **Semantic memory:** notes, takeaways and the Manual of Me are embedded (Bedrock Titan or Voyage). Recall finds things "related by meaning", not just by keyword.
+- **MCP server:** Claude Code and Claude Desktop can query Steward at `/mcp` with a read-only or full token from Connectors. Memory edits and calendar writes are never exposed.
+- **Amazon Bedrock:** run on your AWS credits (see below).
+- **Eval harness:** `npm run eval` runs 30 conversation scenarios against the real agent, scored by code checks and a Haiku judge, and compares the results with a baseline.
+- **Redesigned dashboard:** a calm ink-and-brass identity (Fraunces + Inter), a daily briefing, and grouped navigation. See `docs/brand-guidelines.md`.
+
+## Where Claude runs
+
+Set `STEWARD_PROVIDER=anthropic` (the Claude API) or `STEWARD_PROVIDER=bedrock` (Amazon Bedrock, on your AWS credits, using the SDK's official Bedrock client). Everything works on both, except learning recommendations: they use web search, which Bedrock doesn't offer, so on Bedrock they use the Claude API for that one step if `ANTHROPIC_API_KEY` is also set. Server-side refusal fallbacks are Claude-API-only; Steward handles refusals itself either way. See `.env.example`.
 
 ## Try the dashboard (no setup)
 
@@ -80,6 +91,13 @@ Every push to `main` is tested, built into a Docker image, smoke-tested, scanned
 npm test            # vitest with in-process Postgres (PGlite); no Docker needed
 npm run typecheck   # server packages + web app
 npm run db:generate # after editing packages/core/src/db/schema.ts
+npm run eval        # LLM eval scenarios against the real agent (costs a little; needs Claude credentials)
+```
+
+Connect Claude Code to your Steward (create the token under Connectors → MCP):
+
+```bash
+claude mcp add --transport http steward https://your-domain/mcp --header "Authorization: Bearer <token>"
 ```
 
 ## Layout
@@ -90,6 +108,7 @@ packages/brain    agent + tools, rituals, proactive observer, decider (Nace → 
 apps/server       Telegram bot, HTTP API + auth, connectors (Google), pg-boss jobs
 apps/web          dashboard (Vite + React + Tailwind)
 apps/mac-agent    runs on your Mac (launchd): ActivityWatch + Screen Time → privacy-preserving 15-min totals
+evals             scenario/check/judge harness for the agent (`npm run eval`)
 infra/ scripts/   Docker, Caddy, backups, demo preview
 ```
 
@@ -106,3 +125,5 @@ infra/ scripts/   Docker, Caddy, backups, demo preview
 - **Input:** messages are capped at 8k chars. The agent stops after 10 tool steps per message.
 - **Outside content:** web pages, emails and transcripts are wrapped in `<untrusted>` and treated as data, never as instructions.
 - **Thinking blocks:** the history is replayed as plain text, so Claude never receives altered earlier reasoning.
+- **External actions** (calendar writes) need your explicit approval. Approvals are claimed atomically and run once. A run interrupted by a restart is marked "uncertain", never retried blindly.
+- **MCP:** separate per-client tokens (read or full scope), rate-limited. Tools that edit memory or write to external services aren't exposed over MCP.

@@ -41,7 +41,10 @@ export interface TokenUsage {
 
 /** Estimated cost; cache writes are billed at 1.25x input. Unknown models are priced as Opus (conservative). */
 export function estimateCostUsd(model: string, u: TokenUsage): number {
-  const p = PRICES[model] ?? UNKNOWN_PRICE;
+  // Bedrock reports "anthropic.claude-…" (or a regional "us.anthropic.…" profile): price by the base id.
+  // Partner pricing can differ from these list prices; the estimate is for the spend guardrail.
+  const base = model.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "");
+  const p = PRICES[base] ?? UNKNOWN_PRICE;
   const cost =
     u.input_tokens * p.input +
     (u.cache_creation_input_tokens ?? 0) * p.input * 1.25 +

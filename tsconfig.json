@@ -26,7 +26,8 @@
     "apps/*/test",
     "drizzle.config.ts",
     "vitest.config.ts",
-    "scripts"
+    "scripts",
+    "evals"
   ],
   "exclude": [
     "apps/web"

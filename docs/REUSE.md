@@ -16,6 +16,10 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
 | Link capture | `@mozilla/readability` (reading time) + `linkedom` (HTML parsing) + `undici` (DNS-checked fetch dispatcher). metascraper wasn't needed: OG/meta tags are read directly |
 | Discovery feeds (Phase 3) | RSSHub container (run unmodified) |
 | Fast decisions (Phase 1+) | Nace Drex (`nace-sdk`) behind a `Decider` interface, with Claude Haiku as fallback |
+| Amazon Bedrock (Phase 5) | `@anthropic-ai/bedrock-sdk` (official), `@aws-sdk/client-bedrock-runtime` + `@aws-sdk/credential-providers` (Titan embeddings) |
+| MCP server (Phase 5) | `@modelcontextprotocol/sdk` (Streamable HTTP, stateless) |
+| Semantic memory (Phase 5) | pgvector (`pgvector/pgvector:pg16` image), `@electric-sql/pglite-pgvector` in tests |
+| Fonts (Phase 5 redesign) | `@fontsource-variable/fraunces`, `@fontsource-variable/inter` (SIL OFL 1.1) |
 
 ## Ported code (with attribution in file headers + THIRD_PARTY_NOTICES.md)
 | From | What | Where | Status |
@@ -35,8 +39,8 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
   - Memory writes need a verbatim user quote. Done: `update_manual`.
   - One spend ledger, with a separate allowance for proactive work that reserves its cost before each call (Phase 1).
   - One record per nudge topic, re-sent only after a material change; "fewer of these" feedback (Phase 1).
-  - An approval gate tied to the specific message, with a check on who pressed the button and run-once semantics. Arrives with the first external or sensitive tool (Phase 5).
-  - A scenario / check / judge eval harness, rewritten lean (Phase 1).
+  - An approval gate tied to the specific message, with a check on who pressed the button and run-once semantics. Done: `core/services/approvals.ts` (calendar time-blocking).
+  - A scenario / check / judge eval harness, rewritten lean. Done: `evals/`.
 - **NanoClaw:** check cheaply before waking the LLM; after repeated failures a recurring job backs off and then pauses; a size-limited memory index.
 - **OpenClaw / Graphiti:** tiered memory and facts that record when they were true.
 - **Dex:**

@@ -181,3 +181,12 @@ describe("env", () => {
     expect(env.PORT).toBe(8080);
   });
 });
+
+describe("env: provider", () => {
+  it("requires AWS_REGION for Bedrock", () => {
+    const base = { TELEGRAM_BOT_TOKEN: "123456:abcdefghijklmnopqrstuv", DATABASE_URL: "postgres://u:p@localhost:5432/s", APP_SECRET: "x".repeat(32) };
+    expect(() => loadEnv({ ...base, STEWARD_PROVIDER: "bedrock" })).toThrow(/AWS_REGION/);
+    expect(loadEnv({ ...base, STEWARD_PROVIDER: "bedrock", AWS_REGION: "us-east-1" }).STEWARD_PROVIDER).toBe("bedrock");
+    expect(loadEnv(base).STEWARD_PROVIDER).toBe("anthropic");
+  });
+});

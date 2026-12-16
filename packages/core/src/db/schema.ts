@@ -9,6 +9,7 @@
  */
 import { type SQL, sql } from "drizzle-orm";
 import {
+  vector,
   bigserial,
   customType,
   boolean,
@@ -80,6 +81,9 @@ export interface ProfileSettings {
   weeklyReviewTime: string;
   /** Proactive matter types the user has switched off ("fewer of these" → "none of these"). */
   mutedNudgeTypes: string[];
+  /** Weekly discovery digest: day of week (0 = Sunday) and local time. */
+  digestDay: number;
+  digestTime: string;
 }
 
 export const DEFAULT_SETTINGS: ProfileSettings = {
@@ -93,6 +97,8 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   weeklyReviewDay: 0,
   weeklyReviewTime: "18:00",
   mutedNudgeTypes: [],
+  digestDay: 6,
+  digestTime: "10:00",
 };
 
 // ---------- Profile (single row, id = 1) ----------
@@ -385,6 +391,37 @@ export const learningItems = pgTable(
   (t) => [index("learning_items_status_idx").on(t.status), uniqueIndex("learning_items_url_uq").on(t.url)],
 );
 
+// ---------- Discovery (feeds → weekly digest) ----------
+export const feeds = pgTable("feeds", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  url: text("url").notNull().unique(),
+  title: text("title").notNull(),
+  /** Optional: items from this feed are judged against this track. */
+  trackId: uuid("track_id").references(() => learningTracks.id, { onDelete: "set null" }),
+  enabled: boolean("enabled").notNull().default(true),
+  lastFetchedAt: ts("last_fetched_at"),
+  lastError: text("last_error"),
+  createdAt: createdAt(),
+});
+
+export const feedItems = pgTable(
+  "feed_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    feedId: uuid("feed_id")
+      .notNull()
+      .references(() => feeds.id, { onDelete: "cascade" }),
+    url: text("url").notNull().unique(),
+    title: text("title").notNull(),
+    /** Feed-provided summary: external, untrusted text. */
+    summary: text("summary"),
+    publishedAt: ts("published_at"),
+    status: text("status", { enum: ["new", "picked", "passed"] }).notNull().default("new"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("feed_items_created_idx").on(t.createdAt)],
+);
+
 // ---------- Activity ----------
 export const activityBlocks = pgTable(
   "activity_blocks",
@@ -413,7 +450,8 @@ export const activityBlocks = pgTable(
 );
 
 // ---------- Devices (Mac agent, iPhone Shortcuts) ----------
-export const DEVICE_KINDS = ["mac", "ios"] as const;
+/** mac = Mac agent, ios = iPhone Shortcuts, mcp = an MCP client (Claude Code / Desktop). */
+export const DEVICE_KINDS = ["mac", "ios", "mcp"] as const;
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
 export interface DeviceHealth {
   /** Per data source: ok | stale | error | missing, with a human hint. */
@@ -425,6 +463,8 @@ export const devices = pgTable("devices", {
   name: text("name").notNull(),
   kind: text("kind", { enum: DEVICE_KINDS }).notNull(),
   tokenHash: text("token_hash").notNull(),
+  /** MCP tokens: "read" (look only) or "full" (can also change things). */
+  scope: text("scope", { enum: ["read", "full"] }).notNull().default("full"),
   lastSeenAt: ts("last_seen_at"),
   health: jsonb("health").$type<DeviceHealth>().notNull().default({}),
   revokedAt: ts("revoked_at"),
@@ -505,6 +545,48 @@ export const insights = pgTable("insights", {
   validTo: ts("valid_to"),
   createdAt: createdAt(),
 });
+
+// ---------- Approvals (gate for actions outside Steward, e.g. writing to Google Calendar) ----------
+export const APPROVAL_STATUSES = ["pending", "declined", "executing", "executed", "failed", "expired", "uncertain"] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+/**
+ * Pattern from nod: the exact arguments are stored and shown; one approval runs once; anything left
+ * "executing" after a restart becomes "uncertain" and is never re-run automatically.
+ */
+export const approvals = pgTable(
+  "approvals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind").notNull(),
+    summary: text("summary").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: text("status", { enum: APPROVAL_STATUSES }).notNull().default("pending"),
+    result: text("result"),
+    telegramMessageId: integer("telegram_message_id"),
+    expiresAt: ts("expires_at").notNull(),
+    decidedAt: ts("decided_at"),
+    executedAt: ts("executed_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("approvals_status_idx").on(t.status)],
+);
+
+// ---------- Semantic memory (pgvector) ----------
+export const EMBEDDING_DIMS = 512;
+/** One vector per piece of memory, tagged with the model that made it (switching models is safe). */
+export const embeddings = pgTable(
+  "embeddings",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    kind: text("kind", { enum: ["note", "learning", "message"] }).notNull(),
+    refId: text("ref_id").notNull(),
+    model: text("model").notNull(),
+    contentHash: text("content_hash").notNull(),
+    embedding: vector("embedding", { dimensions: EMBEDDING_DIMS }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("embeddings_ref_uq").on(t.kind, t.refId, t.model)],
+);
 
 // ---------- Integrations & auth ----------
 export const integrations = pgTable("integrations", {

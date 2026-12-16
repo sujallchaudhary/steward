@@ -115,6 +115,8 @@ export interface Settings {
   weeklyReviewDay: number;
   weeklyReviewTime: string;
   mutedNudgeTypes: string[];
+  digestDay: number;
+  digestTime: string;
 }
 
 export interface Overview {
@@ -178,7 +180,7 @@ export interface Connector {
   name: string;
   status: "connected" | "disconnected" | "needs_setup" | "needs_reconnect" | "unavailable" | "coming_soon";
   detail: string;
-  meta?: { calendars?: string[]; lastSyncAt?: string | null; lastError?: string | null };
+  meta?: { calendars?: string[]; lastSyncAt?: string | null; lastError?: string | null; timeBlocking?: boolean };
 }
 
 export interface SettingsResponse {
@@ -207,7 +209,8 @@ export interface ActivitySummary {
 export interface Device {
   id: string;
   name: string;
-  kind: "mac" | "ios";
+  kind: "mac" | "ios" | "mcp";
+  scope: "read" | "full";
   lastSeenAt: string | null;
   status: "ok" | "stale" | "never" | "degraded";
   health: { sources?: Record<string, { status: "ok" | "stale" | "error" | "missing"; detail?: string; lastEventAt?: string | null }>; agentVersion?: string };
@@ -311,4 +314,23 @@ export interface ChatMessage {
   content: string;
   source: "chat" | "proactive";
   createdAt: string;
+}
+
+export interface Approval {
+  id: string;
+  kind: string;
+  summary: string;
+  status: "pending" | "declined" | "executing" | "executed" | "failed" | "expired" | "uncertain";
+  result: string | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface Feed {
+  id: string;
+  url: string;
+  title: string;
+  trackId: string | null;
+  lastFetchedAt: string | null;
+  lastError: string | null;
 }

@@ -43,6 +43,34 @@
       "when": 1797367179769,
       "tag": "0005_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797428192806,
+      "tag": "0006_mcp",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797428322299,
+      "tag": "0007_approvals",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797428497799,
+      "tag": "0008_feeds",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797428786708,
+      "tag": "0009_semantic",
+      "breakpoints": true
     }
   ]
 }

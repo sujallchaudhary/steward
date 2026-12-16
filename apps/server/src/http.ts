@@ -16,6 +16,13 @@ import {
   TASK_STATUSES,
   CATEGORY_IDS,
   DETECTOR_TYPES,
+  addFeed,
+  listFeeds,
+  removeFeed,
+  formatLocalShort,
+  listApprovals,
+  proposeApproval,
+  proposeBlocksForPlan,
   computeWeekMetrics,
   getReview,
   listInsights,
@@ -82,11 +89,14 @@ import {
   googleAuthUrl,
   googleConfigured,
   YOUTUBE_SCOPE,
+  CALENDAR_WRITE_SCOPE,
   listGoogleCalendars,
   syncGoogleCalendar,
 } from "./integrations/google.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { createIngestApp } from "./ingest.ts";
+import { createMcpApp } from "./mcp.ts";
+import { assertSafeUrl } from "./integrations/web.ts";
 
 export interface HttpDeps {
   db: DB;
@@ -96,11 +106,14 @@ export interface HttpDeps {
   log: Logger;
   /** Talk to the agent from the dashboard. */
   chat?: (text: string) => Promise<string>;
-  ritual?: (kind: "morning" | "evening" | "weekly") => Promise<string>;
+  ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   /** Save a link to the learning queue. */
   capture?: (url: string, note: string | null) => Promise<{ item: unknown; duplicate: boolean }>;
   /** Research suggestions for a track (isolated web-search pipeline). */
   recommend?: (trackId: string) => Promise<unknown[]>;
+  /** Gated actions: send an approval request, and decide one. */
+  requestApproval?: (approvalId: string, summary: string) => Promise<void>;
+  decideApproval?: (id: string, decision: "approve" | "decline") => Promise<unknown>;
   /** A wake signal from a device (may trigger the morning brief). */
   onWake?: () => Promise<unknown>;
   /** Change notifications for the dashboard's live updates. */
@@ -109,6 +122,10 @@ export interface HttpDeps {
   webDist?: string;
   now?: () => Date;
   anthropicConfigured?: boolean;
+  /** "Claude API" or "Amazon Bedrock (region)". */
+  providerLabel?: string;
+  /** Embedding model for semantic memory, or null when off. */
+  embeddingsLabel?: string | null;
 }
 
 const SESSION = "steward_session";
@@ -383,6 +400,8 @@ export function createHttpApp(deps: HttpDeps) {
             weekStartsOn: z.union([z.literal(0), z.literal(1)]),
             weeklyReviewDay: z.number().int().min(0).max(6),
             weeklyReviewTime: hhmm,
+            digestDay: z.number().int().min(0).max(6),
+            digestTime: hhmm,
             mutedNudgeTypes: z.array(z.enum(DETECTOR_TYPES)),
           })
           .partial()
@@ -400,8 +419,8 @@ export function createHttpApp(deps: HttpDeps) {
   });
   api.post("/rituals/:kind/run", async (c) => {
     const kind = c.req.param("kind");
-    if (!deps.ritual || (kind !== "morning" && kind !== "evening" && kind !== "weekly")) throw new HttpError(400, "unknown ritual");
-    return c.json({ result: await deps.ritual(kind) });
+    if (!deps.ritual || !["morning", "evening", "weekly", "digest"].includes(kind)) throw new HttpError(400, "unknown ritual");
+    return c.json({ result: await deps.ritual(kind as "morning" | "evening" | "weekly" | "digest") });
   });
 
   // ---------- Devices & time ----------
@@ -410,8 +429,11 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json((await listDevices(deps.db)).map(({ tokenHash: _h, ...d }) => ({ ...d, status: deviceStatus(d, at) })));
   });
   api.post("/devices", async (c) => {
-    const { name, kind } = await body(c, z.object({ name: z.string().min(1).max(60), kind: z.enum(["mac", "ios"]) }));
-    const { device, token } = await createDevice(deps.db, name, kind);
+    const { name, kind, scope } = await body(
+      c,
+      z.object({ name: z.string().min(1).max(60), kind: z.enum(["mac", "ios", "mcp"]), scope: z.enum(["read", "full"]).default("full") }),
+    );
+    const { device, token } = await createDevice(deps.db, name, kind, kind === "mcp" ? scope : "full");
     const base = deps.env.PUBLIC_URL.replace(/\/$/, "");
     return c.json(
       {
@@ -419,7 +441,8 @@ export function createHttpApp(deps: HttpDeps) {
         name: device.name,
         kind: device.kind,
         token, // shown once
-        endpoints: { activity: `${base}/ingest/activity`, event: `${base}/ingest/event` },
+        scope: device.scope,
+        endpoints: { activity: `${base}/ingest/activity`, event: `${base}/ingest/event`, mcp: `${base}/mcp` },
       },
       201,
     );
@@ -442,6 +465,31 @@ export function createHttpApp(deps: HttpDeps) {
     );
     const updated = await setCategory(deps.db, { field: b.field, value: b.value }, b.category as (typeof CATEGORY_IDS)[number]);
     return c.json({ updated });
+  });
+
+  // ---------- Approvals & time-blocking ----------
+  api.get("/approvals", async (c) =>
+    c.json(await listApprovals(deps.db, ["pending", "executed", "failed", "declined", "expired", "uncertain"], 20)),
+  );
+  api.post("/approvals/:id", async (c) => {
+    if (!deps.decideApproval) throw new HttpError(503, "approvals unavailable");
+    const { decision } = await body(c, z.object({ decision: z.enum(["approve", "decline"]) }));
+    try {
+      return c.json(await deps.decideApproval(c.req.param("id"), decision));
+    } catch (err) {
+      throw new HttpError(409, (err as Error).message);
+    }
+  });
+  api.post("/time-blocks/propose", async (c) => {
+    const ctx = await buildDayContext(deps.db, now());
+    const blocks = proposeBlocksForPlan(ctx);
+    if (!blocks.length) throw new HttpError(409, "Nothing to block: no unfinished priorities, or no free time left today.");
+    const summary = `Add ${blocks.length} focus block${blocks.length > 1 ? "s" : ""} for today's priorities:\n${blocks
+      .map((b) => `• ${formatLocalShort(new Date(b.start), ctx.tz)}–${formatLocalShort(new Date(b.end), ctx.tz).slice(-5)} ${b.title}`)
+      .join("\n")}`;
+    const a = await proposeApproval(deps.db, { kind: "calendar_blocks", summary, payload: { blocks } }, now());
+    await deps.requestApproval?.(a.id, summary);
+    return c.json(a, 201);
   });
 
   // ---------- Reviews & insights ----------
@@ -484,6 +532,22 @@ export function createHttpApp(deps: HttpDeps) {
     );
     const prev = await weeklyPlanFor(deps.db, ws);
     return c.json(await saveWeeklyPlan(deps.db, ws, { ...b, reviewId: prev?.reviewId }));
+  });
+
+  // ---------- Discovery sources ----------
+  api.get("/feeds", async (c) => c.json(await listFeeds(deps.db)));
+  api.post("/feeds", async (c) => {
+    const b = await body(c, z.object({ url: z.string().url(), title: z.string().max(120).optional(), trackId: z.string().nullable().optional() }));
+    try {
+      assertSafeUrl(b.url);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    return c.json(await addFeed(deps.db, b), 201);
+  });
+  api.delete("/feeds/:id", async (c) => {
+    await removeFeed(deps.db, c.req.param("id"));
+    return c.json({ ok: true });
   });
 
   // ---------- Learning ----------
@@ -557,9 +621,13 @@ export function createHttpApp(deps: HttpDeps) {
       },
       {
         id: "claude",
-        name: "Claude (Anthropic)",
+        name: "Claude · " + (deps.providerLabel ?? "Claude API"),
         status: deps.anthropicConfigured ? "connected" : "needs_setup",
-        detail: deps.anthropicConfigured ? "API key configured on the server" : "Set ANTHROPIC_API_KEY in .env",
+        detail: !deps.anthropicConfigured
+          ? "Set ANTHROPIC_API_KEY, or STEWARD_PROVIDER=bedrock with AWS credentials"
+          : deps.providerLabel?.startsWith("Amazon Bedrock")
+            ? "Runs on your AWS account. Learning recommendations need web search, which Bedrock lacks: add ANTHROPIC_API_KEY for that step."
+            : "API key configured on the server",
       },
       {
         id: "google",
@@ -570,7 +638,22 @@ export function createHttpApp(deps: HttpDeps) {
           : google?.meta.email
             ? `Signed in as ${String(google.meta.email)}`
             : "Read-only access to your calendar",
-        meta: google ? { calendars: google.meta.calendars ?? ["primary"], lastSyncAt: google.lastSyncAt, lastError: google.meta.lastError ?? null } : undefined,
+        meta: google
+          ? {
+              calendars: google.meta.calendars ?? ["primary"],
+              lastSyncAt: google.lastSyncAt,
+              lastError: google.meta.lastError ?? null,
+              timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
+            }
+          : undefined,
+      },
+      {
+        id: "memory",
+        name: "Semantic memory",
+        status: deps.embeddingsLabel ? "connected" : "disconnected",
+        detail: deps.embeddingsLabel
+          ? `Finds related ideas by meaning (${deps.embeddingsLabel.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
+          : "Off: recall uses keywords only. Set EMBEDDINGS_PROVIDER=bedrock (uses your AWS account) or VOYAGE_API_KEY.",
       },
       {
         id: "nace",
@@ -591,7 +674,16 @@ export function createHttpApp(deps: HttpDeps) {
             detail: mine.length ? `${mine.length} device${mine.length > 1 ? "s" : ""}: ${mine.map((d) => d.name).join(", ")}` : detail,
           };
         };
+        const mcpClients = devs.filter((d) => d.kind === "mcp");
         return [
+          {
+            id: "mcp",
+            name: "Claude Code & Claude Desktop (MCP)",
+            status: mcpClients.length ? "connected" : "disconnected",
+            detail: mcpClients.length
+              ? `${mcpClients.length} client${mcpClients.length > 1 ? "s" : ""}: ${mcpClients.map((d) => `${d.name} (${d.scope === "read" ? "read-only" : "read & write"})`).join(", ")}`
+              : "Ask Claude about your tasks, plan, learning and notes from your editor or desktop.",
+          },
           entry("mac", "mac", "Mac activity (ActivityWatch + Screen Time)", "Apps, sites and iPhone Screen Time, summarised on your Mac. No titles or URLs leave it."),
           entry("ios", "iphone", "iPhone Shortcuts", "Wake-up, Focus changes and distracting-app opens, in real time."),
         ];
@@ -635,11 +727,26 @@ export function createHttpApp(deps: HttpDeps) {
   );
 
   app.route("/api", api);
+  app.route(
+    "/mcp",
+    createMcpApp({
+      db: deps.db,
+      log: deps.log,
+      now,
+      capture: deps.capture
+        ? async (url, o) => {
+            const r = (await deps.capture!(url, o.note ?? null)) as { duplicate: boolean; item: { title?: string; status?: string } };
+            return `${r.duplicate ? "Already saved" : "Saved"}: "${r.item.title ?? url}" → ${r.item.status ?? "saved"}`;
+          }
+        : undefined,
+      onChange: () => deps.bus?.emit("all"),
+    }),
+  );
   app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake, onChange: () => deps.bus?.emit("activity") }));
 
   // Google OAuth redirect flow (browser navigation, so cookies authenticate it).
   app.get("/connectors/google/start", requireAuth, (c) =>
-    c.redirect(googleAuthUrl(deps.google, sign(secret, "google", LOGIN_TTL, now().getTime()))),
+    c.redirect(googleAuthUrl(deps.google, sign(secret, "google", LOGIN_TTL, now().getTime()), { write: c.req.query("write") === "1" })),
   );
   app.get("/connectors/google/callback", requireAuth, async (c) => {
     if (verify(secret, c.req.query("state") ?? "", now().getTime()) !== "google") return c.text("Invalid or expired sign-in state.", 400);

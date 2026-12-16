@@ -329,3 +329,13 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - **Fix: proactive messages now enter the conversation.** Briefs, nudges and reviews previously went only to Telegram, so the agent lacked context when the user replied.
 - **Live updates:** server-sent events from an in-process bus. Every mutation, Telegram update, ingest and job announces changes.
 - **Preview** runs in a live mode (real Claude on demo data) or a scripted mode.
+
+### Phase 5 notes (2026-12-16)
+- **Picked from the reserve:** eval harness, MCP server, calendar time-blocking, discovery digest and semantic memory. Readwise, Gmail follow-ups and monthly reviews wait for real use.
+- **Approval gate** (nod pattern): `core/services/approvals.ts`. External actions are proposed first, claimed atomically (pending → executing) and run at most once. Restarts turn interrupted runs into "uncertain".
+- **Time-blocking** writes only Steward-tagged events, and only with the opt-in `calendar.events` scope. Proposals are validated against free slots in code.
+- **Discovery digest** uses plain RSS/Atom (YouTube channels included) fetched through `safeFetch`. RSSHub stays optional. Picks may only reference real candidate items.
+- **Semantic memory:** pgvector (`vector(512)`) with Bedrock Titan v2 or Voyage embeddings, indexed in the background by content hash. Recall is hybrid (keyword + meaning). A local transformers.js model was rejected: onnxruntime-node is about 300 MB and runs an install script.
+- **Providers:** `STEWARD_PROVIDER=bedrock` runs everything on Amazon Bedrock. Web research needs the Claude API (Bedrock has no web search), so it's skipped there unless a key is set.
+- **MCP:** a stateless Streamable HTTP endpoint exposing the existing tools, minus memory edits and external writes.
+- **Design:** "The quiet hand" identity. Tailwind's neutral and accent ramps are remapped to brand ramps, so every page follows it; chart palette slots are unchanged.

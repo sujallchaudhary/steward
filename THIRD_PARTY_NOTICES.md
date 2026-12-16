@@ -54,3 +54,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## screentime (used as-is, not vendored)
 - Source: https://github.com/nichtlegacy/screentime (pinned commit c25696a). License: MIT.
 - Users install it separately; `apps/mac-agent/src/screentime.ts` only reads its SQLite output (read-only).
+
+## Fraunces and Inter (fonts, used as-is)
+- Sources: https://github.com/undercasetype/Fraunces and https://github.com/rsms/inter, installed via Fontsource packages.
+- License: SIL Open Font License 1.1. The fonts are bundled unmodified into the dashboard build.

@@ -20,7 +20,8 @@
     "web:dev": "npm run dev -w @steward/web",
     "web:build": "npm run build -w @steward/web",
     "preview": "tsx scripts/preview.ts",
-    "agent": "tsx apps/mac-agent/src/index.ts"
+    "agent": "tsx apps/mac-agent/src/index.ts",
+    "eval": "tsx evals/src/cli.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

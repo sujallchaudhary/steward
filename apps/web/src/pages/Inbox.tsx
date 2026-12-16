@@ -3,6 +3,7 @@ import { BellRing, ChevronDown, Clock3, ThumbsDown, ThumbsUp } from "lucide-reac
 import { useState } from "react";
 import { Badge, Button, Card, Empty, ErrorNote, PageHeader, Spinner, cn } from "../components/ui.tsx";
 import { type Matter, type Overview, api } from "../lib/api.ts";
+import { PendingApprovals } from "../components/Approvals.tsx";
 import { dayTime, relative } from "../lib/format.ts";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -90,6 +91,7 @@ export function Inbox() {
         <ErrorNote error={error} />
       ) : (
         <div className="space-y-3">
+          <PendingApprovals showRecent />
           {live.length === 0 && <Card><Empty>Nothing needs you right now.</Empty></Card>}
           {live.map((m) => <MatterCard key={m.id} m={m} tz={tz} />)}
           {closed.length > 0 && <h2 className="pt-4 text-sm font-semibold text-stone-500">Recently closed</h2>}

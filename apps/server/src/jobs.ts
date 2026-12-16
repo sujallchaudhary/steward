@@ -6,8 +6,9 @@
  *   calendar-sync     every 10 min when Google is connected
  *   schedules-sync    every 15 min — re-applies ritual times after the user changes them
  */
-import type Anthropic from "@anthropic-ai/sdk";
 import {
+  type ClaudeClient,
+  weeklyDigest,
   weeklyReview,
   classifyUnknown,
   type Notifier,
@@ -17,13 +18,14 @@ import {
   morningBrief,
   observerTick,
 } from "@steward/brain";
-import { type DB, currentMode, getProfile, localDate, logNudge, nudgeSent, pruneActivity, shortId, storeDayReview } from "@steward/core";
+import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, nudgeSent, pruneActivity, shortId, storeDayReview } from "@steward/core";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
 import type { Env } from "./env.ts";
 import { type GoogleConfig, googleConfigured, learnLaterVideoIds, syncGoogleCalendar } from "./integrations/google.ts";
 import { captureLink } from "./capture.ts";
+import { syncFeeds } from "./integrations/feeds.ts";
 import { learningItems } from "@steward/core";
 import { inArray } from "drizzle-orm";
 import type { IntegrationStore } from "./integrations/store.ts";
@@ -37,6 +39,9 @@ export const QUEUES = {
   classify: "activity-classify",
   youtube: "youtube-sync",
   weekly: "ritual-weekly",
+  feeds: "feeds-sync",
+  embeddings: "memory-index",
+  digest: "discovery-digest",
   maintenance: "maintenance",
 } as const;
 
@@ -48,13 +53,15 @@ export const cronAt = (hhmm: string) => {
 export interface JobDeps {
   env: Env;
   db: DB;
-  client: Anthropic;
+  client: ClaudeClient;
   notifier: Notifier;
   store: IntegrationStore;
   google: GoogleConfig;
   log: Logger;
   /** Data changed in the background (live dashboard updates). */
   onChange?: () => void;
+  /** Semantic memory embedder (absent = off). */
+  embedder?: Embedder;
 }
 
 export async function naceKey(deps: Pick<JobDeps, "env" | "store">): Promise<string | undefined> {
@@ -98,6 +105,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     await boss.schedule(QUEUES.morning, cronAt(p.settings.morningBriefTime), null, { tz: p.timezone });
     await boss.schedule(QUEUES.evening, cronAt(p.settings.eveningCheckoutTime), null, { tz: p.timezone });
     await boss.schedule(QUEUES.weekly, cronAt(p.settings.weeklyReviewTime).replace(/\*$/, String(p.settings.weeklyReviewDay)), null, { tz: p.timezone });
+    await boss.schedule(QUEUES.digest, cronAt(p.settings.digestTime).replace(/\*$/, String(p.settings.digestDay)), null, { tz: p.timezone });
   };
   await applyRitualSchedules();
   await boss.schedule(QUEUES.tick, "*/5 * * * *");
@@ -138,6 +146,20 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   if (googleConfigured(deps.google)) await boss.schedule(QUEUES.youtube, "*/30 * * * *");
   await boss.work(QUEUES.youtube, async () => log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync"));
   await boss.work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
+  if (deps.embedder) {
+    const embedder = deps.embedder;
+    await boss.schedule(QUEUES.embeddings, "*/10 * * * *");
+    await boss.work(QUEUES.embeddings, async () => {
+      const n = await indexMemory(deps.db, embedder);
+      if (n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
+    });
+  }
+  await boss.schedule(QUEUES.feeds, "17 */3 * * *");
+  await boss.work(QUEUES.feeds, async () => {
+    const r = await syncFeeds(deps.db);
+    if (r.added || r.failed) log.info(r, "feeds synced");
+  });
+  await boss.work(QUEUES.digest, async () => log.info({ result: await runDigest(deps) }, "discovery digest"));
   await boss.work(QUEUES.maintenance, async () => {
     const now = new Date();
     const tz = (await getProfile(deps.db)).timezone;
@@ -203,4 +225,18 @@ export async function runWeeklyReview(deps: JobDeps, now = new Date()): Promise<
     ]);
   }
   return r.fallback ? "sent (fallback)" : "sent";
+}
+
+/** Weekly discovery digest: fresh feeds → ≤4 track picks + 1 serendipity → one-tap accept buttons. */
+export async function runDigest(deps: JobDeps, now = new Date()): Promise<string> {
+  const mode = await currentMode(deps.db, now);
+  if (mode?.kind === "paused") return "skipped (paused)";
+  await syncFeeds(deps.db, now);
+  const { items, considered } = await weeklyDigest({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.env.DAILY_LLM_BUDGET_USD }, now);
+  if (!items.length) return considered ? `nothing worth it out of ${considered}` : "no new items (add sources on the Learning page)";
+  const lines = items.map((i, n) => `${n + 1}. ${i.title}${i.estMin ? ` (${i.estMin}m)` : ""}\n   ${i.reason ?? ""}${i.url ? `\n   ${i.url}` : ""}`);
+  await deps.notifier.send(`📬 This week's picks (${items.length} of ${considered} new items):\n\n${lines.join("\n\n")}`, [
+    items.map((i, n) => ({ text: `✅ ${n + 1}`, data: `l:${shortId(i.id)}:ok` })),
+  ]);
+  return `sent ${items.length}`;
 }

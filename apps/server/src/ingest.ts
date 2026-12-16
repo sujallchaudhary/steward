@@ -72,7 +72,7 @@ export function createIngestApp(deps: IngestDeps) {
   app.use("*", async (c, next) => {
     const token = c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
     const device = await authenticateDevice(deps.db, token, now());
-    if (!device) return c.json({ error: "invalid or revoked device token" }, 401);
+    if (!device || device.kind === "mcp") return c.json({ error: "invalid or revoked device token" }, 401);
     if (!allow(device.id, now().getTime())) return c.json({ error: "rate limited" }, 429);
     c.set("device", device);
     await next();

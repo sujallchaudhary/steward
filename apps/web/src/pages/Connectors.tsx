@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Calendar, CheckCircle2, CircleDashed, Gauge, Laptop, RefreshCw, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
+import { Bot, Calendar, Code2, CheckCircle2, CircleDashed, Gauge, Laptop, RefreshCw, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
 import { useState } from "react";
-import { Badge, Button, Card, ErrorNote, Input, PageHeader, Spinner } from "../components/ui.tsx";
+import { Badge, Button, Card, ErrorNote, Input, PageHeader, Select, Spinner } from "../components/ui.tsx";
 import { type Connector, type Device, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { useQueryParam } from "../lib/router.tsx";
 
 const ICONS: Record<string, typeof Bot> = {
   telegram: Bot,
+  mcp: Code2,
   claude: Sparkles,
   google: Calendar,
   nace: Gauge,
@@ -63,12 +64,13 @@ function GoogleCalendars({ selected }: { selected: string[] }) {
   );
 }
 
-function Devices({ kind }: { kind: "mac" | "ios" }) {
+function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["devices"], queryFn: () => api.get<Device[]>("/api/devices") });
-  const [name, setName] = useState(kind === "mac" ? "MacBook" : "iPhone");
+  const [name, setName] = useState(kind === "mac" ? "MacBook" : kind === "ios" ? "iPhone" : "Claude Code");
+  const [scope, setScope] = useState<"read" | "full">("read");
   const add = useMutation({
-    mutationFn: () => api.post<{ token: string; endpoints: { activity: string; event: string } }>("/api/devices", { name, kind }),
+    mutationFn: () => api.post<{ token: string; endpoints: { activity: string; event: string; mcp: string } }>("/api/devices", { name, kind, scope }),
     onSuccess: () => qc.invalidateQueries(),
   });
   const revoke = useMutation({ mutationFn: (id: string) => api.del(`/api/devices/${id}`), onSuccess: () => qc.invalidateQueries() });
@@ -95,7 +97,21 @@ function Devices({ kind }: { kind: "mac" | "ios" }) {
         <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40">
           <p className="font-medium">Token for {name} (shown once):</p>
           <code className="block break-all rounded bg-white px-2 py-1 text-xs dark:bg-stone-900">{add.data.token}</code>
-          {kind === "mac" ? (
+          {kind === "mcp" ? (
+            <>
+              <p>Claude Code (terminal):</p>
+              <code className="block break-all rounded bg-white px-2 py-1 text-xs dark:bg-stone-900">
+                claude mcp add --transport http steward {add.data.endpoints.mcp} --header "Authorization: Bearer {add.data.token}"
+              </code>
+              <p>Claude Desktop (claude_desktop_config.json → mcpServers):</p>
+              <code className="block whitespace-pre break-all rounded bg-white px-2 py-1 text-xs dark:bg-stone-900">
+                {JSON.stringify({ steward: { command: "npx", args: ["-y", "mcp-remote", add.data.endpoints.mcp, "--header", `Authorization: Bearer ${add.data.token}`] } }, null, 2)}
+              </code>
+              <p className="text-xs text-stone-600 dark:text-stone-400">
+                {scope === "read" ? "Read-only: it can look, not change." : "Read & write: it can add and update tasks, plans and learning (never your memory notes)."}
+              </p>
+            </>
+          ) : kind === "mac" ? (
             <>
               <p>On your Mac, in the Steward repo:</p>
               <code className="block break-all rounded bg-white px-2 py-1 text-xs dark:bg-stone-900">
@@ -124,7 +140,13 @@ function Devices({ kind }: { kind: "mac" | "ios" }) {
           }}
         >
           <Input value={name} onChange={(e) => setName(e.target.value)} aria-label="Device name" />
-          <Button type="submit" loading={add.isPending}>Add {kind === "mac" ? "Mac" : "iPhone"}</Button>
+          {kind === "mcp" && (
+            <Select className="w-40" value={scope} onChange={(e) => setScope(e.target.value as "read" | "full")} aria-label="Access">
+              <option value="read">Read-only</option>
+              <option value="full">Read & write</option>
+            </Select>
+          )}
+          <Button type="submit" loading={add.isPending}>Add {kind === "mac" ? "Mac" : kind === "ios" ? "iPhone" : "client"}</Button>
         </form>
       )}
       <ErrorNote error={add.error ?? revoke.error} />
@@ -160,6 +182,7 @@ function ConnectorCard({ c }: { c: Connector }) {
           </div>
           <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">{c.detail}</p>
           {c.meta?.lastSyncAt && <p className="mt-1 text-xs text-stone-500">Last sync {relative(c.meta.lastSyncAt)}</p>}
+          {c.id === "google" && c.meta?.timeBlocking && <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">Time-blocking on: focus blocks are added only after you approve them.</p>}
           {c.meta?.lastError && <p className="mt-1 text-xs text-red-600">Last error: {c.meta.lastError}</p>}
         </div>
       </div>
@@ -181,6 +204,11 @@ function ConnectorCard({ c }: { c: Connector }) {
               <RefreshCw className="size-3.5" /> Sync now
             </Button>
             <Button size="sm" onClick={() => setShowCals(!showCals)}>Choose calendars</Button>
+            {!c.meta?.timeBlocking && (
+              <Button size="sm" onClick={() => window.location.assign("/connectors/google/start?write=1")} title="Lets Steward add focus blocks, only after you approve each request">
+                Enable time-blocking
+              </Button>
+            )}
             <Button size="sm" variant="danger" onClick={() => disconnect.mutate()}>Disconnect</Button>
           </>
         )}
@@ -202,7 +230,7 @@ function ConnectorCard({ c }: { c: Connector }) {
       </div>
       {sync.data && <p className="mt-2 text-xs text-stone-500">Synced {sync.data.events} events.</p>}
       {showCals && c.id === "google" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
-      {(c.id === "mac" || c.id === "iphone") && <Devices kind={c.id === "mac" ? "mac" : "ios"} />}
+      {(c.id === "mac" || c.id === "iphone" || c.id === "mcp") && <Devices kind={c.id === "mac" ? "mac" : c.id === "iphone" ? "ios" : "mcp"} />}
       <ErrorNote error={disconnect.error ?? sync.error ?? saveNace.error} />
     </Card>
   );

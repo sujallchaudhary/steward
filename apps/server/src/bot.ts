@@ -44,14 +44,16 @@ export interface BotDeps {
   db: DB;
   /** Free-text handler (the LLM agent). Returns the reply text. */
   onText: (text: string, meta: { telegramMessageId: number }) => Promise<string>;
-  /** Run a ritual now (manual /plan, /checkout, /review). */
-  ritual?: (kind: "morning" | "evening" | "weekly") => Promise<string>;
+  /** Run a ritual now (manual /plan, /checkout, /review, /digest). */
+  ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   /** One-time dashboard login link. */
   loginLink?: () => Promise<string>;
   /** Save a link to learn from (no LLM chat call). */
   capture?: (url: string, note: string | null) => Promise<Captured>;
   log: Logger;
   now?: () => Date;
+  /** Approve/decline a gated action (e.g. adding focus blocks to the calendar). */
+  decideApproval?: (id: string, decision: "approve" | "decline") => Promise<{ status: string; result: string | null }>;
   /** Called after every handled update (live dashboard refresh). */
   onChange?: () => void;
   /** For tests: skip getMe. */
@@ -94,7 +96,7 @@ Shortcuts:
 /focus 90m · /break 2h · /back
 /pause: stop all proactive messages (/back resumes)
 /tasks: top open tasks
-/learn: your learning tracks and queue
+/learn: your learning tracks and queue · /digest: this week's picks
 Share any link to save it for learning.
 /login: open the dashboard`;
 
@@ -216,6 +218,13 @@ export function createBot(deps: BotDeps): Bot {
     await ctx.replyWithChatAction("typing").catch(() => {});
     const r = await deps.ritual("weekly");
     if (r === "already sent") await ctx.reply("This week's review is already out. Reply to it, or ask me for any week's numbers.");
+  });
+
+  bot.command("digest", async (ctx) => {
+    if (!deps.ritual) return ctx.reply("Rituals aren't running in this process.");
+    await ctx.replyWithChatAction("typing").catch(() => {});
+    const r = await deps.ritual("digest");
+    if (!r.startsWith("sent")) await ctx.reply(`Digest: ${r}.`);
   });
 
   bot.command("login", async (ctx) => {
@@ -345,6 +354,16 @@ export function createBot(deps: BotDeps): Bot {
         await updateLearningItem(deps.db, itemId, { trackId: arg }, at);
         await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
         toast = "📚 Filed";
+      }
+    } else if (kind === "a" && ref && action) {
+      if (!deps.decideApproval) return ctx.answerCallbackQuery({ text: "Approvals aren't available here." });
+      try {
+        const r = await deps.decideApproval(ref, action === "yes" ? "approve" : "decline");
+        toast = r.status === "executed" ? "✅ Done" : r.status === "declined" ? "❌ Declined" : `⚠️ ${r.status}`;
+        if (r.status === "executed" || r.status === "failed") follow = undefined;
+        if (r.result) await ctx.reply(r.status === "failed" ? `Couldn't do it: ${r.result}` : r.result);
+      } catch (err) {
+        toast = (err as Error).message.slice(0, 180);
       }
     } else if (kind === "w" && ref && action) {
       const plan = await weeklyPlanFor(deps.db, ref);

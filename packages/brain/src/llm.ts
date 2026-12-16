@@ -2,15 +2,15 @@
  * Shared single-call helper for pipelines (rituals, decisions): structured output, refusal fallback,
  * usage accounting and the daily budget check live here so every caller gets them for free.
  */
-import type Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { type DB, getProfile, localDate, localToDate, recordUsage, spendSince } from "@steward/core";
 import type { z } from "zod";
-import { FALLBACK_BETA, type Route, estimateCostUsd } from "./models.ts";
+import { type Route, estimateCostUsd } from "./models.ts";
+import { type ClaudeClient, extrasFor, modelFor } from "./provider.ts";
 
 export interface LlmDeps {
   db: DB;
-  client: Anthropic;
+  client: ClaudeClient;
   now?: () => Date;
   dailyBudgetUsd?: number;
 }
@@ -38,11 +38,10 @@ export async function structured<S extends z.ZodType>(
   if ((await budgetLeft(deps.db, now(), deps.dailyBudgetUsd)) <= 0) throw new BudgetExceededError("daily LLM budget spent");
 
   const res = await deps.client.beta.messages.parse({
-    model: opts.route.model,
+    model: modelFor(deps.client, opts.route.model),
     max_tokens: opts.route.maxTokens,
     output_config: { effort: opts.route.effort, format: betaZodOutputFormat(opts.schema) },
-    betas: [FALLBACK_BETA],
-    fallbacks: "default",
+    ...extrasFor(deps.client),
     system: [{ type: "text", text: opts.system, cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: opts.user }],
   });

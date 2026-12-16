@@ -27,6 +27,12 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **Live updates**: anything that changes data outside an `/api` mutation (jobs, ingest, bot) must call `bus.emit(...)` / `onChange`.
 - **Weekly review** numbers come only from `computeWeekMetrics`; the LLM never estimates numbers.
 - **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite).
+- **Providers** (`brain/src/provider.ts`): always create clients with `createClaudeClient` and pass models through `modelFor` / `extrasFor`. Bedrock gets prefixed ids and no `betas`/`fallbacks`. Features Bedrock lacks (web search) throw `FeatureUnavailableError`; don't silently degrade.
+- **External actions** (anything that writes outside Steward, such as calendar events) go through `proposeApproval` → user decision → executor in `apps/server/src/approvals.ts`. Never call an external write from a tool directly.
+- **MCP** (`apps/server/src/mcp.ts`): tools in `NOT_FOR_MCP` (memory edits, approvals) are never exposed; read tokens get only `READ_ONLY_TOOLS`. New tools must be classified in `tools.ts`.
+- **Semantic memory** (`core/services/semantic.ts`): embeddings are indexed in the background by content hash. Search must keep working with embeddings off (keyword fallback).
+- **Evals**: run `npm run eval` before changing prompts, tools or models, and compare with `evals/baseline.json`.
+- **Design system**: `docs/brand-guidelines.md` + `apps/web/design-tokens.json`. Tailwind's stone/amber/emerald/red/sky ramps are remapped to brand ramps in `index.css`; use them and the `--surface` / `--hairline` vars, not raw hex. Page titles use `font-display` via `PageHeader`.
 
 ## Deploy
 - CI/CD: `.github/workflows/ci-cd.yml` (checks → image → smoke + Trivy → deploy from main). The server side is `infra/deploy.sh` (backup → swap → health → rollback). See `docs/DEPLOY.md`.

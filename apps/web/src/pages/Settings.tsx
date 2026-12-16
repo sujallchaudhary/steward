@@ -77,6 +77,14 @@ export function Settings() {
             <Field label="Weekly review time">
               <Input type="time" value={s.weeklyReviewTime} onChange={(e) => setS({ ...s, weeklyReviewTime: e.target.value })} />
             </Field>
+            <Field label="Discovery digest day">
+              <select className="h-9 w-full rounded-lg bg-white px-3 text-sm ring-1 ring-stone-200 dark:bg-stone-900 dark:ring-stone-700" value={s.digestDay} onChange={(e) => setS({ ...s, digestDay: Number(e.target.value) })}>
+                {["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d, i) => <option key={d} value={i}>{d}</option>)}
+              </select>
+            </Field>
+            <Field label="Discovery digest time">
+              <Input type="time" value={s.digestTime} onChange={(e) => setS({ ...s, digestTime: e.target.value })} />
+            </Field>
           </div>
         </Card>
         <Card>

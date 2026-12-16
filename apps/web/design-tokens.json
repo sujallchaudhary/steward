@@ -1,0 +1,44 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Steward design tokens. Implemented in src/index.css (Tailwind v4 @theme + CSS variables). See docs/brand-guidelines.md.",
+  "color": {
+    "paper": { "light": "#FAF8F4", "dark": "#101216" },
+    "surface": { "light": "#FFFFFF", "dark": "#171A20" },
+    "surface-sunken": { "light": "#F2EFE8", "dark": "#1E2129" },
+    "hairline": { "light": "#E6E1D7", "dark": "rgba(255,255,255,0.07)" },
+    "text": { "light": "#1E2129", "dark": "#ECEAE4" },
+    "text-muted": { "light": "#5C5B58", "dark": "#A7A399" },
+    "ink-navy": { "light": "#1E2A44", "dark": "#ECEAE4" },
+    "brass": { "light": "#C08A2B", "dark": "#D09E45" },
+    "brass-soft": { "light": "#F5EAD3", "dark": "#45311A" },
+    "sage": { "light": "#3F7559", "dark": "#6FA88A" },
+    "clay": { "light": "#9C4336", "dark": "#D06F5C" },
+    "slate-blue": { "light": "#3B5D86", "dark": "#6690BD" },
+    "ramp": {
+      "neutral": { "50": "#FAF8F4", "100": "#F2EFE8", "200": "#E6E1D7", "300": "#D2CCC0", "400": "#A7A399", "500": "#7C7A74", "600": "#5C5B58", "700": "#43444A", "800": "#2B2E36", "900": "#1E2129", "950": "#14161B" },
+      "brass": { "50": "#FBF6EC", "100": "#F5EAD3", "200": "#EBD5A8", "300": "#DDB872", "400": "#D09E45", "500": "#C08A2B", "600": "#A07020", "700": "#7E571C", "800": "#5E421A", "900": "#45311A", "950": "#2A1D0F" },
+      "sage": { "50": "#F1F7F3", "100": "#DDEDE3", "200": "#BCDAC8", "300": "#9CC7AE", "400": "#6FA88A", "500": "#4E8C6C", "600": "#3F7559", "700": "#335E48", "800": "#284A39", "900": "#1E382B", "950": "#10211A" },
+      "clay": { "50": "#FBF1EF", "100": "#F6DED9", "200": "#EDBEB4", "300": "#E19686", "400": "#D06F5C", "500": "#B95443", "600": "#9C4336", "700": "#7E362C", "800": "#632C25", "900": "#4C231E", "950": "#2B1310" },
+      "slate-blue": { "50": "#F0F5FA", "100": "#DCE7F2", "200": "#BCD1E6", "300": "#90B2D4", "400": "#6690BD", "500": "#4A74A3", "600": "#3B5D86", "700": "#314C6C", "800": "#283D56", "900": "#1F2F42", "950": "#121C28" }
+    },
+    "viz": {
+      "series-1": { "light": "#257DE0", "dark": "#338CED" },
+      "series-2": { "light": "#F47230", "dark": "#E76624" },
+      "series-3": { "light": "#00B894", "dark": "#00A888" },
+      "series-4": { "light": "#F2A600", "dark": "#D28E05" },
+      "series-5": { "light": "#EE7FAC", "dark": "#E24D8B" }
+    }
+  },
+  "font": {
+    "display": "Fraunces Variable, ui-serif, Georgia, serif",
+    "sans": "Inter Variable, ui-sans-serif, system-ui, sans-serif",
+    "size": { "label": "11px", "secondary": "13px", "body": "14px", "lead": "16px", "title": "30px", "hero": "40px" }
+  },
+  "radius": { "control": "10px", "panel": "14px", "card": "18px", "pill": "9999px" },
+  "space": { "base": "4px", "card-padding": "20px", "section-gap": "20px", "page-gutter": "32px" },
+  "shadow": {
+    "card-light": "0 1px 2px rgba(20,22,27,0.04), 0 8px 24px -12px rgba(20,22,27,0.10)",
+    "card-dark": "none"
+  },
+  "motion": { "fast": "160ms", "base": "220ms", "easing": "cubic-bezier(0.2, 0.7, 0.2, 1)", "enter-offset": "4px" }
+}

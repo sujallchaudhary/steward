@@ -18,6 +18,14 @@ const schema = z.object({
   /** Google OAuth client (type "Web application"); redirect URI = PUBLIC_URL + /connectors/google/callback */
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
+  /** Where Claude runs: "anthropic" (Claude API, ANTHROPIC_API_KEY) or "bedrock" (Amazon Bedrock, AWS credentials). */
+  STEWARD_PROVIDER: z.enum(["anthropic", "bedrock"]).default("anthropic"),
+  /** Bedrock: region and optional named profile. Credentials come from the usual AWS chain or AWS_BEARER_TOKEN_BEDROCK. */
+  AWS_REGION: z.string().optional(),
+  AWS_PROFILE: z.string().optional(),
+  /** Semantic memory embeddings: bedrock (Titan v2, your AWS account), voyage (VOYAGE_API_KEY), or off. Default: bedrock on Bedrock, voyage if a key is set, else off. */
+  EMBEDDINGS_PROVIDER: z.enum(["bedrock", "voyage", "off"]).optional(),
+  VOYAGE_API_KEY: z.string().optional(),
   /** Optional: Nace Drex key for fast decisions (can also be set from the Connectors page). */
   NACE_API_KEY: z.string().optional(),
 });
@@ -26,7 +34,12 @@ export type Env = z.infer<typeof schema>;
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const cleaned = Object.fromEntries(Object.entries(source).filter(([, v]) => v !== ""));
-  const parsed = schema.safeParse(cleaned);
+  const parsed = schema
+    .refine((e) => e.STEWARD_PROVIDER !== "bedrock" || Boolean(e.AWS_REGION ?? cleaned.AWS_DEFAULT_REGION), {
+      path: ["AWS_REGION"],
+      message: "required when STEWARD_PROVIDER=bedrock (e.g. us-east-1)",
+    })
+    .safeParse(cleaned);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment:\n${issues}\nSee .env.example.`);

@@ -10,7 +10,6 @@
  * Guardrails here: input length cap, daily spend cap, iteration cap, refusal handling, usage logging.
  * (Per-tool guardrails, audit log included, live in tools.ts.)
  */
-import type Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages";
 import {
   type DB,
@@ -23,13 +22,14 @@ import {
   spendSince,
 } from "@steward/core";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
-import { FALLBACK_BETA, ROUTES, estimateCostUsd } from "./models.ts";
+import { ROUTES, estimateCostUsd } from "./models.ts";
+import { type ClaudeClient, extrasFor, modelFor } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
 
 export interface AgentDeps {
   db: DB;
-  client: Anthropic;
+  client: ClaudeClient;
   now?: () => Date;
   /** How many past messages to replay. */
   historyLimit?: number;
@@ -37,6 +37,8 @@ export interface AgentDeps {
   dailyBudgetUsd?: number;
   capture?: ToolContext["capture"];
   recommend?: ToolContext["recommend"];
+  requestApproval?: ToolContext["requestApproval"];
+  semantic?: ToolContext["semantic"];
 }
 
 export interface AgentReply {
@@ -103,17 +105,16 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
 
   const route = ROUTES.chat;
   const runner = client.beta.messages.toolRunner({
-    model: route.model,
+    model: modelFor(client, route.model),
     max_tokens: route.maxTokens,
     output_config: { effort: route.effort },
-    betas: [FALLBACK_BETA],
-    fallbacks: "default",
+    ...extrasFor(client),
     max_iterations: 10,
     system: [
       { type: "text", text: SYSTEM_PROMPT },
       { type: "text", text: await memoryBlock(db, profile), cache_control: { type: "ephemeral" } },
     ],
-    tools: buildTools({ db, now, capture: deps.capture, recommend: deps.recommend }),
+    tools: buildTools({ db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic }),
     messages: [
       ...toHistory(history),
       { role: "user", content: userText },

@@ -8,9 +8,8 @@
  * with a $1/day budget. SCRIPTED mode (no key): live demo events play out so the dashboard moves.
  * Proactive messages that would go to Telegram show up in the dashboard conversation instead.
  */
-import Anthropic from "@anthropic-ai/sdk";
 import { serve } from "@hono/node-server";
-import { type Notifier, classifyUnknown, createDecider, observerTick, recommendNext, respond } from "@steward/brain";
+import { type Notifier, classifyUnknown, createClaudeClient, createDecider, observerTick, providerOf, recommendNext, respond } from "@steward/brain";
 import {
   addLearningItem,
   appendMessage,
@@ -54,13 +53,14 @@ import type { Env } from "../apps/server/src/env.ts";
 import { EventBus, recordingNotifier } from "../apps/server/src/events.ts";
 import { createHttpApp, createLoginLink } from "../apps/server/src/http.ts";
 import { IntegrationStore } from "../apps/server/src/integrations/store.ts";
-import { type JobDeps, runRitual, runWeeklyReview } from "../apps/server/src/jobs.ts";
+import { type JobDeps, runDigest, runRitual, runWeeklyReview } from "../apps/server/src/jobs.ts";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const PUBLIC_URL = `http://localhost:${PORT}`;
 const TZ = process.env.PREVIEW_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 const SECRET = "preview-secret-preview-secret-0000";
-const LIVE = Boolean(process.env.ANTHROPIC_API_KEY) || process.env.PREVIEW_LIVE === "1";
+const BEDROCK = process.env.STEWARD_PROVIDER === "bedrock";
+const LIVE = Boolean(process.env.ANTHROPIC_API_KEY) || BEDROCK || process.env.PREVIEW_LIVE === "1";
 const BUDGET = Number(process.env.PREVIEW_BUDGET_USD ?? 1);
 const log = pino({ level: "warn" });
 
@@ -220,7 +220,10 @@ await logToolCall(db, "create_task", { title: "Send slides to Priya" }, true, "C
 await logToolCall(db, "save_note", { kind: "idea" }, true, "Saved idea: AI tutor that teaches maths through stories #ai #education");
 
 // ---------- Brains: live (real Claude) or scripted ----------
-const client = LIVE ? new Anthropic() : null;
+const client = LIVE
+  ? createClaudeClient({ kind: BEDROCK ? "bedrock" : "anthropic", awsRegion: process.env.AWS_REGION, awsProfile: process.env.AWS_PROFILE })
+  : null;
+const researchClient = BEDROCK && process.env.ANTHROPIC_API_KEY ? createClaudeClient({ kind: "anthropic" }) : undefined;
 const env = {
   TELEGRAM_BOT_TOKEN: "preview:preview-preview-preview",
   TELEGRAM_ALLOWED_CHAT_ID: 1,
@@ -232,9 +235,12 @@ const env = {
   APP_SECRET: SECRET,
   PUBLIC_URL,
   NACE_API_KEY: process.env.NACE_API_KEY,
+  STEWARD_PROVIDER: BEDROCK ? "bedrock" : "anthropic",
+  AWS_REGION: process.env.AWS_REGION,
+  AWS_PROFILE: process.env.AWS_PROFILE,
 } satisfies Env;
 const jobDeps: JobDeps | null = client ? { env, db, client, notifier, store, google: { publicUrl: PUBLIC_URL }, log, onChange: () => bus.emit("all") } : null;
-const llm = client ? { db, client, dailyBudgetUsd: BUDGET, now } : null;
+const llm = client ? { db, client, researchClient, dailyBudgetUsd: BUDGET, now } : null;
 
 const chat = async (text: string): Promise<string> => {
   if (!llm) {
@@ -272,14 +278,20 @@ const app = createHttpApp({
   recommend: llm ? (trackId) => recommendNext(llm, trackId, now()) : undefined,
   ritual: async (kind) => {
     if (!jobDeps) {
-      const text = { morning: "(demo) Your morning brief would arrive here.", evening: "(demo) Your evening check-out would arrive here.", weekly: "(demo) Your weekly review would arrive here." }[kind];
+      const text = {
+        morning: "(demo) Your morning brief would arrive here.",
+        evening: "(demo) Your evening check-out would arrive here.",
+        weekly: "(demo) Your weekly review would arrive here.",
+        digest: "(demo) This week's discovery picks would arrive here.",
+      }[kind];
       await notifier.send(`${text} Set ANTHROPIC_API_KEY to generate the real one.`);
       return "demo";
     }
-    return kind === "weekly" ? runWeeklyReview(jobDeps, now()) : runRitual(jobDeps, kind, now());
+    return kind === "weekly" ? runWeeklyReview(jobDeps, now()) : kind === "digest" ? runDigest(jobDeps, now()) : runRitual(jobDeps, kind, now());
   },
   webDist: fileURLToPath(new URL("../apps/web/dist", import.meta.url)),
   anthropicConfigured: LIVE,
+  providerLabel: client ? providerOf(client).label : undefined,
 });
 serve({ fetch: app.fetch, port: PORT });
 
@@ -351,6 +363,6 @@ const links = await Promise.all(
 );
 console.log(
   `Steward preview on ${PUBLIC_URL} (${TZ}${shiftMs ? `, clock shifted to the afternoon` : ""})\n` +
-    `Mode: ${LIVE ? `LIVE: real Claude on demo data, $${BUDGET}/day budget` : "SCRIPTED: no API key; demo events will play out. Set ANTHROPIC_API_KEY for the real thing."}\n` +
+    "Mode: " + (client ? "LIVE: real Claude via " + providerOf(client).label + " on demo data, $" + BUDGET + "/day budget" : "SCRIPTED: no credentials; demo events will play out. Set ANTHROPIC_API_KEY (or STEWARD_PROVIDER=bedrock + AWS_REGION) for the real thing.") + "\n" +
     `Sign in (one-time links):\n${links.join("\n")}`,
 );

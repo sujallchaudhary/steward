@@ -2,8 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
 import { Chat } from "../components/Chat.tsx";
 import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
+import { PendingApprovals } from "../components/Approvals.tsx";
 import { Link } from "../lib/router.tsx";
-import { Badge, Button, Card, CardTitle, Empty, ErrorNote, PageHeader, Spinner, cn } from "../components/ui.tsx";
+import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Spinner, cn } from "../components/ui.tsx";
 import { type Overview, type Task, api } from "../lib/api.ts";
 import { dayTime, hhmm, longDate, time, usd } from "../lib/format.ts";
 
@@ -67,6 +68,66 @@ function Agenda({ o }: { o: Overview }) {
   );
 }
 
+function greeting(minute: number) {
+  if (minute < 5 * 60) return "Still up";
+  if (minute < 12 * 60) return "Good morning";
+  if (minute < 17 * 60) return "Good afternoon";
+  return "Good evening";
+}
+
+/** The opening of the day: where things stand, in one calm sentence. */
+function Briefing({ o, children }: { o: Overview; children: React.ReactNode }) {
+  const tz = o.profile.timezone;
+  const minute = (iso: string) => {
+    const [h, m] = time(iso, tz).split(":").map(Number);
+    return (h ?? 0) * 60 + (m ?? 0);
+  };
+  const doneTitles = new Set(o.day.completedToday.map((c) => c.title));
+  const priorities = o.day.plan?.priorities ?? [];
+  const done = priorities.filter((p) => doneTitles.has(p.title)).length;
+  const next = o.day.events.filter((e) => e.busy && !e.allDay && minute(e.start) > o.day.minuteNow).sort((a, b) => minute(a.start) - minute(b.start))[0];
+  const free = Math.round(o.day.gaps.reduce((sum, g) => sum + Math.max(0, g.end - Math.max(g.start, o.day.minuteNow)), 0) / 15) * 15;
+  const freeLabel = free >= 60 ? `${+(free / 60).toFixed(1)}h free` : free >= 15 ? `${free} min free` : null;
+  const parts = [
+    priorities.length ? `${done} of ${priorities.length} priorities done` : "No plan yet",
+    next ? `next: ${next.summary ?? "busy"} at ${time(next.start, tz)}` : "nothing else on the calendar",
+    freeLabel,
+  ].filter(Boolean);
+  const spendShare = o.spend.budget > 0 ? Math.min(1, o.spend.today / o.spend.budget) : 0;
+
+  return (
+    <section className="relative mb-6 overflow-hidden rounded-[var(--radius-card)] bg-ink px-6 py-7 text-white shadow-[var(--shadow-card)] md:px-8 md:py-8 dark:bg-[#1a2238] dark:ring-1 dark:ring-white/5">
+      <div aria-hidden className="pointer-events-none absolute -right-24 -top-28 size-80 rounded-full bg-[radial-gradient(closest-side,rgba(208,158,69,0.28),transparent)]" />
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-[#D09E45]/40 to-transparent" />
+      <div className="relative flex flex-wrap items-end justify-between gap-6">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#D09E45]">{greeting(o.day.minuteNow)}</p>
+          <h1 className="mt-2 font-display text-[34px] font-medium leading-[1.1] md:text-[40px]">{longDate(o.day.date)}</h1>
+          <p className="mt-3 max-w-xl text-[14px] leading-relaxed text-white/75">{parts.join(" · ")}</p>
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-[12px] text-white/70">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 ring-1 ring-inset ring-white/10">
+              <span className={cn("size-1.5 rounded-full", o.day.mode ? "bg-[#D09E45]" : "bg-emerald-400")} />
+              {o.day.mode ? `${o.day.mode.kind}${o.day.mode.until ? ` until ${time(o.day.mode.until, tz)}` : ""}` : "Available"}
+            </span>
+            <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-2.5 py-1 ring-1 ring-inset ring-white/10" title="Estimated AI spend today vs. daily cap">
+              AI {usd(o.spend.today)} / {usd(o.spend.budget)}
+              <span className="h-1 w-12 overflow-hidden rounded-full bg-white/15">
+                <span className="block h-full rounded-full bg-[#D09E45]" style={{ width: `${Math.max(4, spendShare * 100)}%` }} />
+              </span>
+            </span>
+            {!o.profile.onboarded && (
+              <span className="rounded-full bg-[#D09E45]/20 px-2.5 py-1 text-[#F3D9A6] ring-1 ring-inset ring-[#D09E45]/30">Onboarding not finished: say hi to Steward</span>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {children}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function TaskLine({ t, tz }: { t: Task; tz: string }) {
   const qc = useQueryClient();
   const done = useMutation({
@@ -93,6 +154,7 @@ function TaskLine({ t, tz }: { t: Task; tz: string }) {
 export function Today() {
   const { data: o, isLoading, error } = useOverview();
   const qc = useQueryClient();
+  const block = useMutation({ mutationFn: () => api.post("/api/time-blocks/propose"), onSuccess: () => qc.invalidateQueries({ queryKey: ["approvals"] }) });
   const ritual = useMutation({
     mutationFn: (kind: "morning" | "evening") => api.post<{ result: string }>(`/api/rituals/${kind}/run`),
     onSuccess: () => qc.invalidateQueries(),
@@ -105,36 +167,20 @@ export function Today() {
 
   return (
     <>
-      <PageHeader
-        title={longDate(o.day.date)}
-        subtitle={
-          <span className="flex flex-wrap items-center gap-2">
-            {o.day.mode ? (
-              <Badge tone={o.day.mode.kind === "break" ? "info" : "accent"}>
-                {o.day.mode.kind}
-                {o.day.mode.until && ` until ${time(o.day.mode.until, tz)}`}
-              </Badge>
-            ) : (
-              <Badge tone="good">available</Badge>
-            )}
-            <span>
-              AI spend today {usd(o.spend.today)} of {usd(o.spend.budget)}
-            </span>
-            {!o.profile.onboarded && <Badge tone="warn">Onboarding not finished: say hi to Steward</Badge>}
-          </span>
-        }
-        actions={
-          <>
-            <Button size="sm" onClick={() => ritual.mutate("morning")} loading={ritual.isPending && ritual.variables === "morning"}>
-              <Sunrise className="size-3.5" /> Morning brief
-            </Button>
-            <Button size="sm" onClick={() => ritual.mutate("evening")} loading={ritual.isPending && ritual.variables === "evening"}>
-              <Sunset className="size-3.5" /> Check-out
-            </Button>
-          </>
-        }
-      />
+      <Briefing o={o}>
+        <Button size="sm" variant="brass" onClick={() => ritual.mutate("morning")} loading={ritual.isPending && ritual.variables === "morning"}>
+          <Sunrise className="size-3.5" /> Morning brief
+        </Button>
+        <Button size="sm" variant="glass" onClick={() => ritual.mutate("evening")} loading={ritual.isPending && ritual.variables === "evening"}>
+          <Sunset className="size-3.5" /> Check-out
+        </Button>
+        <Button size="sm" variant="glass" onClick={() => block.mutate()} loading={block.isPending} title="Propose calendar focus blocks for today's priorities (you approve first)">
+          <CalendarDays className="size-3.5" /> Block time
+        </Button>
+      </Briefing>
       {ritual.data && <p className="-mt-3 mb-4 text-xs text-stone-500">Ritual: {ritual.data.result} (see Telegram)</p>}
+      {block.error && <div className="-mt-3 mb-4"><ErrorNote error={block.error} /></div>}
+      <div className="mb-5"><PendingApprovals /></div>
 
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="space-y-5 lg:col-span-2">
@@ -150,7 +196,7 @@ export function Today() {
                     <li key={i} className="flex items-start gap-3">
                       <span
                         className={cn(
-                          "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold",
+                          "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full font-display text-[13px] font-semibold tabular-nums",
                           done ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-accent-soft text-amber-900 dark:bg-amber-950 dark:text-amber-200",
                         )}
                       >

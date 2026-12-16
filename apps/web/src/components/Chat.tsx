@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, SendHorizonal, Sparkles } from "lucide-react";
+import { BellRing, SendHorizonal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type ChatMessage, api } from "../lib/api.ts";
-import { Button, Card, CardTitle, cn } from "./ui.tsx";
+import { Button, Card, CardTitle, Monogram, cn } from "./ui.tsx";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -32,7 +32,7 @@ export function Chat({ className }: { className?: string }) {
 
   return (
     <Card className={cn("flex flex-col", className)}>
-      <CardTitle icon={<Sparkles className="size-4 text-accent" />}>Steward</CardTitle>
+      <CardTitle icon={<Monogram className="size-5 rounded-md" />}>Steward</CardTitle>
       <div className="min-h-32 flex-1 space-y-2.5 overflow-y-auto pr-1 text-sm">
         {history.length === 0 && !pendingText && (
           <p className="text-stone-500 dark:text-stone-400">
@@ -40,15 +40,16 @@ export function Chat({ className }: { className?: string }) {
           </p>
         )}
         {history.map((m) => (
-          <div key={m.id} className={cn("flex", m.role === "user" ? "justify-end" : "justify-start")}>
+          <div key={m.id} className={cn("flex items-end gap-2", m.role === "user" ? "justify-end" : "justify-start")}>
+            {m.role !== "user" && <Monogram className="mb-4 size-5 rounded-md" />}
             <div
               className={cn(
-                "max-w-[88%] whitespace-pre-wrap rounded-2xl px-3.5 py-2",
+                "max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 leading-relaxed",
                 m.role === "user"
                   ? "bg-ink text-white dark:bg-stone-100 dark:text-stone-900"
                   : m.source === "proactive"
                     ? "border-l-2 border-accent bg-accent-soft/60 dark:bg-amber-950/40"
-                    : "bg-stone-100 dark:bg-stone-800",
+                    : "bg-stone-100 ring-1 ring-inset ring-stone-200/60 dark:bg-stone-800 dark:ring-white/5",
               )}
             >
               {m.source === "proactive" && (
@@ -90,7 +91,7 @@ export function Chat({ className }: { className?: string }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="Message Steward…"
-          className="h-10 flex-1 rounded-xl bg-stone-100 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent dark:bg-stone-800"
+          className="h-10 flex-1 rounded-[10px] bg-stone-100 px-3.5 text-sm ring-1 ring-inset ring-transparent transition placeholder:text-stone-400 focus:bg-[var(--surface)] focus:outline-none focus:ring-accent/70 dark:bg-stone-800"
         />
         <Button variant="primary" type="submit" disabled={!text.trim()} loading={send.isPending} aria-label="Send">
           <SendHorizonal className="size-4" />

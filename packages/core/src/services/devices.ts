@@ -8,14 +8,19 @@ export type Device = typeof devices.$inferSelect;
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
 
 /** Create a device; the plaintext token is returned once and only its hash is stored. */
-export async function createDevice(db: DB, name: string, kind: DeviceKind): Promise<{ device: Device; token: string }> {
+export async function createDevice(
+  db: DB,
+  name: string,
+  kind: DeviceKind,
+  scope: Device["scope"] = "full",
+): Promise<{ device: Device; token: string }> {
   const token = `stw_${kind}_${randomBytes(24).toString("base64url")}`;
-  const [device] = await db.insert(devices).values({ name: name.slice(0, 60), kind, tokenHash: hash(token) }).returning();
+  const [device] = await db.insert(devices).values({ name: name.slice(0, 60), kind, scope, tokenHash: hash(token) }).returning();
   return { device: device!, token };
 }
 
 export async function authenticateDevice(db: DB, token: string, now = new Date()): Promise<Device | null> {
-  if (!/^stw_(mac|ios)_[A-Za-z0-9_-]{20,}$/.test(token)) return null;
+  if (!/^stw_(mac|ios|mcp)_[A-Za-z0-9_-]{20,}$/.test(token)) return null;
   const [device] = await db
     .select()
     .from(devices)
@@ -57,6 +62,7 @@ export function deviceStatus(d: Pick<Device, "lastSeenAt" | "kind" | "health">, 
   const ageMin = (now.getTime() - d.lastSeenAt.getTime()) / 60_000;
   // The Mac agent reports every 15 min; iPhone Shortcuts only fire on events, so they're never "stale".
   if (d.kind === "mac" && ageMin > 60) return "stale";
+  if (d.kind === "mcp") return "ok";
   if (Object.values(d.health.sources ?? {}).some((s) => s.status === "error" || s.status === "stale")) return "degraded";
   return "ok";
 }

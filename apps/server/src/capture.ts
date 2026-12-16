@@ -3,8 +3,7 @@
  * Metadata is fetched safely (see integrations/web.ts); the track is guessed cheaply; the WIP
  * limit decides queue vs backlog. No Opus call on this path.
  */
-import type Anthropic from "@anthropic-ai/sdk";
-import { assignTrack } from "@steward/brain";
+import { type ClaudeClient, assignTrack } from "@steward/brain";
 import { type AddResult, type DB, addLearningItem, learningItems, listTracks, normalizeUrl, youtubeId } from "@steward/core";
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
@@ -14,7 +13,7 @@ import { BlockedUrlError, type LinkMeta, extractMeta, inferType, safeFetch } fro
 
 export interface CaptureDeps {
   db: DB;
-  client?: Anthropic;
+  client?: ClaudeClient;
   google?: GoogleConfig;
   store?: IntegrationStore;
   log?: Logger;

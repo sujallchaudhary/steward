@@ -16,7 +16,13 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   NOTE_KINDS,
+  notes,
   DETECTOR_TYPES,
+  addFeed,
+  listFeeds,
+  removeFeed,
+  proposeApproval,
+  validateBlocks,
   computeWeekMetrics,
   listInsights,
   localDate,
@@ -73,6 +79,7 @@ import {
   resolveGoalId,
   resolveTaskId,
 } from "@steward/core";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 export interface ToolContext {
@@ -82,7 +89,31 @@ export interface ToolContext {
   capture?: (url: string, opts: { note?: string; trackId?: string }) => Promise<string>;
   /** Research and save up to 3 suggested resources for a track (isolated web-search pipeline). */
   recommend?: (trackId: string) => Promise<string>;
+  /** Semantic memory (pgvector), when an embedder is configured. */
+  semantic?: {
+    search: (query: string, kinds?: Array<"note" | "learning" | "message">) => Promise<Array<{ kind: string; refId: string; similarity: number; title: string; text: string; createdAt: Date }>>;
+    relatedToNote: (noteId: string) => Promise<Array<{ kind: string; refId: string; similarity: number; title: string; text: string; createdAt: Date }>>;
+  };
+  /** Ask the user to approve an action outside Steward (sends the approval request with buttons). */
+  requestApproval?: (approvalId: string, summary: string) => Promise<void>;
 }
+
+/** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
+function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZodTool<S>>[0]) {
+  return Object.assign(betaZodTool(def), { zodSchema: def.inputSchema });
+}
+
+/** Tools that only read. Everything else changes data. */
+export const READ_ONLY_TOOLS = new Set([
+  "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
+  "list_feeds", "find_related",
+]);
+
+/**
+ * Never served over MCP: memory writes must be grounded in the user's own words in *this*
+ * conversation, and an MCP client (a coding agent reading repos and web pages) can't vouch for that.
+ */
+export const NOT_FOR_MCP = new Set(["update_manual", "save_note", "update_note", "respond_insight", "update_profile", "propose_focus_blocks"]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
 async function guard(fn: () => Promise<string>): Promise<string> {
@@ -157,13 +188,13 @@ export function buildTools(ctx: ToolContext) {
   return withAudit(ctx.db, domainTools(ctx));
 }
 
-function domainTools({ db, now, capture, recommend }: ToolContext) {
+function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {
   const tz = async () => (await getProfile(db)).timezone;
   const toDate = async (v: string | null | undefined) =>
     v === undefined ? undefined : v === null ? null : parseUserDateTime(v, await tz());
 
   return [
-    betaZodTool({
+    defineTool({
       name: "create_task",
       description:
         "Create a task, commitment or follow-up. Use when the user asks to add/remind/track something, or confirms an inferred commitment.",
@@ -193,7 +224,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "update_task",
       description:
         "Update a task: edit fields, mark done (status=done), drop it, set waiting, or snooze it. Pass only fields that change; null clears a field.",
@@ -231,7 +262,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "list_tasks",
       description: "List tasks (open ones by default). Filter by status, kind, goal or a search string.",
       inputSchema: z.object({
@@ -255,7 +286,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "create_goal",
       description: "Create a goal the user wants to make progress on.",
       inputSchema: z.object({
@@ -280,7 +311,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "update_goal",
       description: "Update a goal (rename, change why/area/horizon, pause, complete or drop it).",
       inputSchema: z.object({
@@ -305,7 +336,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "list_goals",
       description: "List goals. Active only by default.",
       inputSchema: z.object({ include_inactive: z.boolean().optional() }),
@@ -316,7 +347,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "set_mode",
       description:
         "Set the user's current mode. focus = deep work; break = intentional rest (no judgement, no nudges); off = done for the day; paused = tracking paused; sleep; available = end the current mode.",
@@ -358,7 +389,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "update_profile",
       description: "Update the user's timezone, daily rhythm and nudge settings, or mark onboarding complete.",
       inputSchema: z.object({
@@ -390,7 +421,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "update_manual",
       description:
         "Edit the Manual of Me: durable notes about the user (routines, preferences, what derails them, how direct to be). Append a short note, or replace the whole manual when reorganising it (the replacement must keep everything still true).",
@@ -431,14 +462,14 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
     }),
 
     // ---------- Day planning ----------
-    betaZodTool({
+    defineTool({
       name: "get_day",
       description: "Today's calendar, free gaps, current plan, what's done, what's due, waiting-on items and neglected goals.",
       inputSchema: z.object({}),
       run: () => guard(async () => renderDay(await buildDayContext(db, now()))),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "replan_day",
       description:
         "Save a new version of today's plan (max 3 priorities, optional queue). Use when the user's day changes ('lost the morning', 'meeting got moved') or they ask to (re)plan.",
@@ -463,7 +494,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "free_options",
       description: "Options for a window of free time: best-fitting task, time on a neglected goal, and intentional rest.",
       inputSchema: z.object({ minutes: z.number().int().min(5).max(480), energy: z.enum(ENERGY_LEVELS).optional() }),
@@ -482,7 +513,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "save_check_in",
       description: "Record the morning or evening check-in: energy/mood 1-5 and a short summary (wins, blockers, carry-overs).",
       inputSchema: z.object({
@@ -500,7 +531,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
     }),
 
     // ---------- Time tracking ----------
-    betaZodTool({
+    defineTool({
       name: "time_report",
       description:
         "How the user's time actually went on a day (from their Mac and iPhone): minutes by category, top apps/sites, untracked periods, intentional vs unplanned leisure.",
@@ -519,7 +550,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "recategorize",
       description:
         "Change how an app or website is categorised in time tracking, when the user says so (e.g. 'count youtube.com as learning'). Applies to past and future activity.",
@@ -536,7 +567,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
     }),
 
     // ---------- Learning ----------
-    betaZodTool({
+    defineTool({
       name: "learning_status",
       description: "The user's learning tracks (roadmap milestones with indexes), active queue, backlog, suggestions awaiting approval, and items awaiting a takeaway.",
       inputSchema: z.object({}),
@@ -561,7 +592,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "create_track",
       description:
         "Create a learning track with a roadmap of 3-8 milestones. Propose the roadmap to the user in chat first and create it only after they agree. Max 3 active tracks.",
@@ -578,7 +609,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "update_track",
       description: "Edit a learning track: rename, change why/goal, pause/finish/reactivate, replace or add milestones, tick milestones done (0-based indexes from learning_status).",
       inputSchema: z.object({
@@ -608,7 +639,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "save_link",
       description: "Save a link (article, video, course, repo, paper…) to the learning queue. Fetches its title and length. Use for any URL the user wants to learn from later.",
       inputSchema: z.object({ url: z.string().url(), note: z.string().max(500).optional(), track_id: z.string().optional() }),
@@ -619,7 +650,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "add_learning_item",
       description: "Add something to learn that has no link (a book, a course name, a project idea).",
       inputSchema: z.object({
@@ -636,7 +667,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "update_learning_item",
       description:
         "Update a learning item: start it (in_progress), finish it (done), move it to the queue or backlog, drop it, accept/reject a suggestion (queued/rejected), change its track, or record the user's takeaway and 1-5 rating.",
@@ -667,7 +698,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "suggest_next",
       description:
         "Research (web search) and save up to 3 suggested resources for a learning track's next milestone. They wait for the user's approval. Use when the user asks what to learn next or the queue for a track is empty.",
@@ -680,7 +711,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
     }),
 
     // ---------- Reviews & insights ----------
-    betaZodTool({
+    defineTool({
       name: "week_review",
       description: "Exact numbers for a week: time by kind and category, plan follow-through, promises kept, goal focus time, learning, nudge effectiveness, leisure peaks. Defaults to the current week.",
       inputSchema: z.object({ week_start: localDay.optional().describe("Any date in the week; defaults to this week") }),
@@ -692,7 +723,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "set_week_priorities",
       description: "Save the user's agreed priorities (max 3) for this week or next week. Use after the user accepts or edits the weekly review's proposal.",
       inputSchema: z.object({
@@ -714,7 +745,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "respond_insight",
       description: "Confirm or reject a proposed pattern about the user, or retire a confirmed one that's no longer true. Only on the user's say-so.",
       inputSchema: z.object({ id: z.string(), action: z.enum(["confirm", "reject", "retire"]) }),
@@ -728,7 +759,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "list_insights",
       description: "Patterns about the user: proposed (awaiting confirmation) and confirmed.",
       inputSchema: z.object({}),
@@ -739,7 +770,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "mute_nudge_type",
       description: "Turn a kind of proactive nudge off or back on (due_soon, follow_up, free_gap, plan_slipping, goal_neglected, drift, learning_stalled). High-impact items still get through.",
       inputSchema: z.object({ type: z.enum(DETECTOR_TYPES), muted: z.boolean() }),
@@ -754,8 +785,69 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
+    // ---------- Calendar time-blocking (needs approval) ----------
+    defineTool({
+      name: "propose_focus_blocks",
+      description:
+        "Propose focus blocks to add to the user's Google Calendar (e.g. for today's priorities). Nothing is written until the user approves the request. Blocks must fit free time; use get_day first. Times are user-local YYYY-MM-DDTHH:mm.",
+      inputSchema: z.object({
+        blocks: z
+          .array(z.object({ title: z.string().min(1).max(120), start: dateLike, end: dateLike, task_id: z.string().optional() }))
+          .min(1)
+          .max(6),
+      }),
+      run: (i) =>
+        guard(async () => {
+          if (!requestApproval) throw new Error("time-blocking isn't available here");
+          const zone = await tz();
+          const blocks = i.blocks.map((b) => ({
+            title: b.title,
+            start: parseUserDateTime(b.start, zone).toISOString(),
+            end: parseUserDateTime(b.end, zone).toISOString(),
+            ...(b.task_id && { taskId: b.task_id }),
+          }));
+          const problem = validateBlocks(await buildDayContext(db, now()), blocks);
+          if (problem) throw new Error(problem);
+          const summary = `Add ${blocks.length} focus block${blocks.length > 1 ? "s" : ""} to your calendar:\n${blocks.map((b) => `• ${formatLocalShort(new Date(b.start), zone)}–${formatLocalShort(new Date(b.end), zone).slice(-5)} ${b.title}`).join("\n")}`;
+          const a = await proposeApproval(db, { kind: "calendar_blocks", summary, payload: { blocks } }, now());
+          await requestApproval(a.id, summary);
+          return `Approval requested (${shortId(a.id)}). Nothing is on the calendar until the user taps Approve.`;
+        }),
+    }),
+
+    // ---------- Discovery sources ----------
+    defineTool({
+      name: "add_feed",
+      description:
+        "Add a discovery source for the weekly digest: an RSS/Atom feed URL (blogs, arXiv lists, Hacker News, YouTube channel feeds like https://www.youtube.com/feeds/videos.xml?channel_id=…). Optionally tie it to a learning track.",
+      inputSchema: z.object({ url: z.string().url(), title: z.string().max(120).optional(), track_id: z.string().optional() }),
+      run: (i) =>
+        guard(async () => {
+          const f = await addFeed(db, { url: i.url, title: i.title, trackId: i.track_id });
+          return `Added source ${shortId(f.id)} "${f.title}". New items feed the weekly digest.`;
+        }),
+    }),
+    defineTool({
+      name: "list_feeds",
+      description: "The user's discovery sources for the weekly digest, with last fetch status.",
+      inputSchema: z.object({}),
+      run: () =>
+        guard(async () => {
+          const all = await listFeeds(db);
+          return all.length
+            ? all.map((f) => `• ${shortId(f.id)} ${f.title} (${f.url})${f.lastError ? ` ⚠ ${f.lastError}` : ""}`).join("\n")
+            : "No sources yet.";
+        }),
+    }),
+    defineTool({
+      name: "remove_feed",
+      description: "Remove a discovery source.",
+      inputSchema: z.object({ id: z.string() }),
+      run: (i) => guard(async () => (await removeFeed(db, i.id), "Source removed.")),
+    }),
+
     // ---------- Second brain ----------
-    betaZodTool({
+    defineTool({
       name: "save_note",
       description:
         "Save a thought, idea, decision (with its rationale: why it was made), learning, question or reference to the user's second brain. Use when the user shares something worth remembering that isn't a task.",
@@ -787,7 +879,7 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
         }),
     }),
 
-    betaZodTool({
+    defineTool({
       name: "recall",
       description:
         "Search the second brain (notes, ideas, decisions with rationale) AND past conversations. Use for 'what did I think about X', 'why did I decide Y', 'that idea from last month'. Supports words, \"quoted phrases\", OR and -exclusions.",
@@ -803,22 +895,48 @@ function domainTools({ db, now, capture, recommend }: ToolContext) {
           const zone = await tz();
           const from = i.from ? localToDate(i.from, "00:00", zone) : undefined;
           const to = i.to ? localToDate(i.to, "23:59", zone) : undefined;
-          const [found, convo] = await Promise.all([
+          const [found, convo, meaning] = await Promise.all([
             searchNotes(db, i.query, { kinds: i.kinds, tag: i.tag, from, to }),
             searchConversation(db, i.query, { from, to }),
+            // Hybrid: also search by meaning (finds "that tutoring idea" even if you wrote "teach kids maths").
+            semantic && i.query.trim() && !i.tag ? semantic.search(i.query).catch(() => []) : Promise.resolve([]),
           ]);
           const lines: string[] = [];
+          const seen = new Set(found.map((f) => f.note.id));
           for (const { note } of found) {
             lines.push(
               `• ${note.kind} ${shortId(note.id)} [${formatLocalShort(note.createdAt, zone)}] ${note.title}${note.body ? `: ${note.body.slice(0, 300)}` : ""}${note.rationale ? ` | why: ${note.rationale.slice(0, 300)}` : ""}${note.tags.length ? ` #${note.tags.join(" #")}` : ""}`,
             );
           }
           for (const m of convo) lines.push(`• chat (${m.role}) [${formatLocalShort(m.createdAt, zone)}]: ${m.snippet}`);
+          for (const h of meaning) {
+            if ((h.kind === "note" && seen.has(h.refId)) || (from && h.createdAt < from) || (to && h.createdAt > to)) continue;
+            lines.push(`• related by meaning (${Math.round(h.similarity * 100)}%) [${formatLocalShort(h.createdAt, zone)}] ${h.title}${h.text ? `: ${h.text.slice(0, 240)}` : ""}`);
+          }
           return lines.length ? lines.join("\n") : "Nothing found. Try other words or a wider date range.";
         }),
     }),
 
-    betaZodTool({
+    defineTool({
+      name: "find_related",
+      description:
+        "Find ideas, decisions, takeaways and past thoughts related by meaning to a note (by id) or to a piece of text. Use to connect ideas across projects, or when the user asks what else they've thought about something.",
+      inputSchema: z.object({ note_id: z.string().optional(), text: z.string().max(2000).optional() }),
+      run: (i) =>
+        guard(async () => {
+          if (!semantic) throw new Error("Semantic memory isn't enabled (set EMBEDDINGS_PROVIDER). Use recall for keyword search.");
+          if (!i.note_id && !i.text) throw new Error("Give a note_id or some text.");
+          const zone = await tz();
+          const hits = i.note_id
+            ? await semantic.relatedToNote((await db.select({ id: notes.id }).from(notes).where(sql`${notes.id}::text like ${i.note_id.toLowerCase() + "%"}`).limit(1))[0]?.id ?? i.note_id)
+            : await semantic.search(i.text!);
+          return hits.length
+            ? hits.map((h) => `• ${Math.round(h.similarity * 100)}% ${h.title} [${formatLocalShort(h.createdAt, zone)}]${h.text ? `: ${h.text.slice(0, 200)}` : ""} (${h.kind} ${h.refId.slice(0, 8)})`).join("\n")
+            : "Nothing clearly related yet.";
+        }),
+    }),
+
+    defineTool({
       name: "update_note",
       description: "Edit a note, link it to a goal or a task created from it, or archive it.",
       inputSchema: z.object({
