@@ -165,6 +165,35 @@ export function Settings() {
           })()}
         </Card>
         <Card>
+          <CardTitle>Spaced recall</CardTitle>
+          <p className="mb-3 text-sm text-stone-500 dark:text-stone-400">
+            Recall cards from your takeaways. The weakest cards come first; the rest wait for the next day.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Reviews per day" hint="Across /quiz, the evening offer and the Learning page">
+              <Input
+                type="number"
+                min={1}
+                max={100}
+                value={s.recallDailyCap ?? 10}
+                onChange={(e) => setS({ ...s, recallDailyCap: Number(e.target.value) })}
+                onBlur={() => setS({ ...s, recallDailyCap: Math.min(100, Math.max(1, Math.round(s.recallDailyCap || 10))) })}
+              />
+            </Field>
+            <Field label="Target recall (%)" hint="80-97. Higher means more reviews; 90 suits most people">
+              <Input
+                type="number"
+                min={80}
+                max={97}
+                step={1}
+                value={Math.round((s.recallRetention ?? 0.9) * 100)}
+                onChange={(e) => setS({ ...s, recallRetention: Number(e.target.value) / 100 })}
+                onBlur={() => setS({ ...s, recallRetention: Math.min(97, Math.max(80, Math.round((s.recallRetention || 0.9) * 100))) / 100 })}
+              />
+            </Field>
+          </div>
+        </Card>
+        <Card>
           <CardTitle>AI spending limits</CardTitle>
           <p className="text-sm text-stone-500 dark:text-stone-400">
             Caps on estimated Claude spend per day. Saved separately, and applied immediately.

@@ -13,7 +13,20 @@ import {
   retireMemory,
 } from "@steward/core";
 import { attachSchedule, buildSchedule, hhmmToMinute, minuteToHHmm, parseClockRange, pinBlock, renderSchedule, reschedule, unpinBlock } from "@steward/core";
-import { RECALL_RATINGS, dueRecallCards, formatInterval, getRecallCard, recallStatus, reviewRecallCard } from "@steward/core";
+import {
+  RECALL_RATINGS,
+  dropRecallCard,
+  dueRecallCards,
+  formatInterval,
+  getRecallCard,
+  leechRecallCards,
+  learningItems,
+  recallStatus,
+  reviewRecallCard,
+  rewriteRecallCard,
+  splitRecallCard,
+} from "@steward/core";
+import { answerSupported, givesAnswerAway, validateCards } from "./recall-cards.ts";
 import { ToolError } from "@anthropic-ai/sdk/lib/tools/ToolError";
 import {
   type DB,
@@ -91,7 +104,7 @@ import {
   resolveGoalId,
   resolveTaskId,
 } from "@steward/core";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type OpsContext, opsTools } from "./tools-ops.ts";
 import { CALENDAR_PROPOSAL_TOOLS, CALENDAR_READ_TOOLS, type CalendarAccess, calendarTools } from "./tools-calendar.ts";
@@ -870,8 +883,10 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       inputSchema: z.object({ skip: z.array(z.string()).max(20).optional().describe("Card ids already asked in this quiz") }),
       run: (i) =>
         guard(async () => {
-          const due = (await dueRecallCards(db, now(), 20)).filter((c) => !(i.skip ?? []).some((s) => c.id.startsWith(s.toLowerCase())));
-          if (!due.length) return "No cards are due right now. Nice work.";
+          const skip = (i.skip ?? []).map((s) => s.toLowerCase());
+          const last = skip.length ? await getRecallCard(db, skip.at(-1)!).catch(() => null) : null;
+          const due = (await dueRecallCards(db, now(), 20 + skip.length, { avoidItemId: last?.learningItemId })).filter((c) => !skip.some((s) => c.id.startsWith(s)));
+          if (!due.length) return "No cards are due right now (or today's review cap is reached). Nice work.";
           const c = due[0]!;
           return `Card ${shortId(c.id)} (${due.length} due${c.trackTitle ? `, track ${c.trackTitle}` : ""}): ${c.prompt}`;
         }),
@@ -896,7 +911,45 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       run: (i) =>
         guard(async () => {
           const r = await reviewRecallCard(db, i.card_id, i.rating, now());
-          return `Graded ${i.rating}. Next review in ${formatInterval(r.intervalDays)}.`;
+          return r.leech
+            ? `Graded ${i.rating}. This card has now slipped ${Number(r.card.fsrs.lapses ?? 0)} times, so it is paused as a leech. Offer the user: rewrite it (one clearer, focused question), split it into 2 smaller cards, or drop it (quiz_fix).`
+            : `Graded ${i.rating}. Next review in ${formatInterval(r.intervalDays)}.`;
+        }),
+    }),
+
+    defineTool({
+      name: "quiz_fix",
+      description:
+        "Fix a recall card that keeps slipping (a leech, listed by recall_status) or that the user wants changed: rewrite (new question, optionally a new answer; restarts its schedule), split (2-3 smaller cards, each one idea; the original is retired) or drop (retire it for good). Answers must come from the user's own takeaway. Agree the wording with the user first.",
+      inputSchema: z.object({
+        card_id: z.string(),
+        action: z.enum(["rewrite", "split", "drop"]),
+        prompt: z.string().max(300).optional().describe("rewrite: the new question"),
+        answer: z.string().max(400).optional().describe("rewrite: a new short answer (optional; defaults to the current one)"),
+        parts: z.array(z.object({ prompt: z.string().max(300), answer: z.string().max(400) })).max(3).optional().describe("split: the smaller cards"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const at = now();
+          const card = await getRecallCard(db, i.card_id);
+          if (i.action === "drop") {
+            await dropRecallCard(db, card.id, at);
+            return `Dropped card ${shortId(card.id)}. It won't be asked again.`;
+          }
+          const [item] = await db.select().from(learningItems).where(eq(learningItems.id, card.learningItemId));
+          const source = `${item?.takeaway ?? ""}\n${card.answer}`;
+          if (i.action === "rewrite") {
+            if (!i.prompt?.trim()) throw new Error("rewrite needs the new question in prompt.");
+            const answer = i.answer?.trim() || card.answer;
+            if (i.answer?.trim() && !answerSupported(answer, source)) throw new Error("The answer must come from the user's takeaway (no new names, numbers or facts).");
+            if (givesAnswerAway(i.prompt, answer)) throw new Error("The question gives the answer away; make it something to recall.");
+            const row = await rewriteRecallCard(db, card.id, { prompt: i.prompt, answer }, at);
+            return `Rewrote card ${shortId(row.id)}: "${row.prompt}". First asked again tomorrow.`;
+          }
+          const parts = validateCards((i.parts ?? []).map((p, n) => ({ lens: `part${n}`, ...p })), source, [card.prompt]);
+          if (parts.length < 2) throw new Error("A split needs at least 2 cards whose answers come from the takeaway and whose questions don't give the answer away.");
+          const made = await splitRecallCard(db, card.id, parts, at);
+          return `Split card ${shortId(card.id)} into ${made.length}: ${made.map((c) => `${shortId(c.id)} "${c.prompt}"`).join("; ")}. First asked tomorrow.`;
         }),
     }),
 
@@ -911,12 +964,20 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           const s = await recallStatus(db, at);
           if (!s.total) return "No recall cards yet. Each saved takeaway becomes one.";
           const pct = (r: number | null) => (r === null ? "not reviewed yet" : `${Math.round(r * 100)}% estimated recall`);
+          const truly = (r: number | null, n: number) => (r === null ? "" : `, ${Math.round(r * 100)}% of ${n} reviews remembered (30 days)`);
           const lines = [
             `${s.due} of ${s.total} cards due now${s.suspended ? ` (${s.suspended} suspended)` : ""}.${!s.due && s.nextDueAt ? ` Next due in ${formatInterval((s.nextDueAt.getTime() - at.getTime()) / 86_400_000)}.` : ""}`,
-            `Overall: ${pct(s.retention)}.`,
-            ...s.tracks.map((t) => `Track ${t.trackTitle ? `"${t.trackTitle}"` : "(no track)"}: ${t.cards} cards, ${t.due} due, ${pct(t.retention)}`),
+            `Today: ${s.reviewedToday} reviewed, ${s.leftToday} more allowed by the daily cap of ${s.dailyCap}. Target retention ${Math.round(s.desiredRetention * 100)}%.`,
+            `Overall: ${pct(s.retention)}, about ${s.retained.toFixed(1)} cards' worth retained${truly(s.trueRetention, s.reviews30)}.`,
+            ...s.tracks.map(
+              (t) => `Track ${t.trackTitle ? `"${t.trackTitle}"` : "(no track)"}: ${t.cards} cards, ${t.due} due, ${pct(t.retention)}, ${t.retained.toFixed(1)} retained${truly(t.trueRetention, t.reviews30)}`,
+            ),
           ];
           if (s.weakest.length) lines.push(`Weakest: ${s.weakest.map((w) => `"${w.itemTitle}" ${Math.round(w.retention * 100)}%${w.lapses ? ` (${w.lapses} lapses)` : ""}`).join("; ")}`);
+          if (s.leeches) {
+            const leeches = await leechRecallCards(db);
+            lines.push(`Paused leeches (offer rewrite / split / drop with quiz_fix): ${leeches.map((l) => `${shortId(l.id)} "${l.prompt}" (${l.lapses} lapses, from "${l.itemTitle}")`).join("; ")}`);
+          }
           return lines.join("\n");
         }),
     }),

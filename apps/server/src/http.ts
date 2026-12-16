@@ -36,11 +36,19 @@ import {
   LEARNING_ITEM_STATUSES,
   LEARNING_ITEM_TYPES,
   RECALL_RATINGS,
+  RETENTION_RANGE,
+  dropRecallCard,
   dueRecallCards,
   getRecallCard,
+  leechRecallCards,
+  learningItems,
+  missedCardContext,
   previewRecallIntervals,
+  recallSettings,
   recallStatus,
   reviewRecallCard,
+  rewriteRecallCard,
+  splitRecallCard,
   suspendRecallCard,
   addLearningItem,
   createTrack,
@@ -99,7 +107,7 @@ import {
   unpinBlock,
   appendMessage,
 } from "@steward/core";
-import { type LlmDeps, startLearningSession } from "@steward/brain";
+import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -177,6 +185,8 @@ export interface HttpDeps {
   bus?: EventBus;
   /** Directory of the built web app (apps/web/dist). */
   webDist?: string;
+  /** Semantic memory model id when embeddings are on (related note after a missed recall card; no model call). */
+  semanticModel?: () => string | undefined;
   now?: () => Date;
 }
 
@@ -640,6 +650,9 @@ export function createHttpApp(deps: HttpDeps) {
             lunchStart: hhmm.nullable(),
             lunchMinutes: z.number().int().min(10).max(180).nullable(),
             workEndTime: hhmm.nullable(),
+            // Spaced recall: reviews per day and the recall probability FSRS aims for.
+            recallDailyCap: z.number().int().min(1).max(100),
+            recallRetention: z.number().min(RETENTION_RANGE.min).max(RETENTION_RANGE.max),
           })
           .partial()
           .optional(),
@@ -923,22 +936,49 @@ export function createHttpApp(deps: HttpDeps) {
   // ---------- Spaced recall ----------
   api.get("/recall", async (c) => {
     const at = now();
-    const [due, status] = await Promise.all([dueRecallCards(deps.db, at, 50), recallStatus(deps.db, at)]);
-    return c.json({ due, status });
+    const [due, status, leeches] = await Promise.all([
+      dueRecallCards(deps.db, at, 50, { avoidItemId: c.req.query("avoid") || null }),
+      recallStatus(deps.db, at),
+      leechRecallCards(deps.db),
+    ]);
+    return c.json({ due, status, leeches });
   });
   api.post("/recall/:id/reveal", async (c) => {
     const card = await getRecallCard(deps.db, c.req.param("id"));
-    return c.json({ id: card.id, answer: card.answer, intervals: await previewRecallIntervals(card, now()) });
+    return c.json({ id: card.id, answer: card.answer, intervals: await previewRecallIntervals(card, now(), (await recallSettings(deps.db)).retention) });
   });
   api.post("/recall/:id/rate", async (c) => {
     const { rating } = await body(c, z.object({ rating: z.enum(RECALL_RATINGS) }));
     const r = await reviewRecallCard(deps.db, c.req.param("id"), rating, now());
-    return c.json({ id: r.card.id, dueAt: r.card.dueAt, intervalDays: r.intervalDays, lapsed: r.lapsed });
+    // After a miss: the whole takeaway, its source and one related note (stored vectors only, no model call).
+    const missed = rating === "again" ? await missedCardContext(deps.db, r.card.id, deps.semanticModel?.()) : null;
+    return c.json({ id: r.card.id, itemId: r.card.learningItemId, dueAt: r.card.dueAt, intervalDays: r.intervalDays, lapsed: r.lapsed, leech: r.leech, missed });
   });
   api.post("/recall/:id/suspend", async (c) => {
     const { suspended } = await body(c, z.object({ suspended: z.boolean().default(true) }));
     const card = await suspendRecallCard(deps.db, c.req.param("id"), suspended, now());
     return c.json({ id: card.id, suspendedAt: card.suspendedAt });
+  });
+  // Leeches: Rewrite (the user's own wording), Split (cheap model, validated), Drop.
+  api.post("/recall/:id/rewrite", async (c) => {
+    const b = await body(c, z.object({ prompt: z.string().min(3).max(300), answer: z.string().min(1).max(400).optional() }));
+    const card = await getRecallCard(deps.db, c.req.param("id"));
+    const answer = b.answer?.trim() || card.answer;
+    if (givesAnswerAway(b.prompt, answer)) throw new HttpError(400, "The question gives the answer away; make it something to recall.");
+    const row = await rewriteRecallCard(deps.db, card.id, { prompt: b.prompt, answer }, now());
+    return c.json({ id: row.id, prompt: row.prompt, dueAt: row.dueAt });
+  });
+  api.post("/recall/:id/split", async (c) => {
+    const card = await getRecallCard(deps.db, c.req.param("id"));
+    const [item] = await deps.db.select().from(learningItems).where(eq(learningItems.id, card.learningItemId));
+    const parts = item ? await suggestRecallSplit(deps.llm?.(), card, item) : null;
+    if (!parts) throw new HttpError(422, "Couldn't find two smaller cards that stay true to your takeaway. Rewrite it in your own words instead.");
+    const made = await splitRecallCard(deps.db, card.id, parts, now());
+    return c.json({ cards: made.map((m) => ({ id: m.id, prompt: m.prompt, dueAt: m.dueAt })) });
+  });
+  api.post("/recall/:id/drop", async (c) => {
+    const card = await dropRecallCard(deps.db, c.req.param("id"), now());
+    return c.json({ id: card.id, droppedAt: card.droppedAt });
   });
 
   // ---------- Connectors ----------

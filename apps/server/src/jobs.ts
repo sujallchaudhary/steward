@@ -5,6 +5,7 @@
  *   ritual-evening    user's evening check-out time
  *   calendar-sync     every 10 min when Google is connected
  *   schedules-sync    every 15 min — re-applies ritual times after the user changes them
+ *   recall-lenses     every 10 min — extra recall cards (cause/contrast/example/application) for new takeaways
  */
 import {
   type ClaudeClient,
@@ -21,7 +22,7 @@ import {
 import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
 import { dueRecallCards, recallOffersOn, syncRecallCards } from "@steward/core";
 import { recallQuestion } from "./buttons.ts";
-import { reflectOnMemory } from "@steward/brain";
+import { generatePendingLenses, reflectOnMemory } from "@steward/brain";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
@@ -47,6 +48,7 @@ export const QUEUES = {
   reflect: "memory-reflect",
   digest: "discovery-digest",
   maintenance: "maintenance",
+  lenses: "recall-lenses",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -124,8 +126,9 @@ export async function offerMemories(deps: Pick<JobDeps, "db" | "notifier">, now 
 }
 
 /**
- * Spaced recall rides along with the evening check-out too: at most 2 due cards a day (most overdue
- * first), each card at most once a day, question + "Show answer". No model call.
+ * Spaced recall rides along with the evening check-out too: at most 2 due cards a day (weakest first,
+ * within the daily review cap, never two of the same item), each card at most once a day,
+ * question + "Show answer". No model call.
  */
 export async function offerRecall(deps: Pick<JobDeps, "db" | "notifier">, now = new Date(), max = 2): Promise<number> {
   const day = localDate(now, (await getProfile(deps.db)).timezone);
@@ -133,10 +136,12 @@ export async function offerRecall(deps: Pick<JobDeps, "db" | "notifier">, now = 
   if (room <= 0) return 0;
   await syncRecallCards(deps.db, now);
   let offered = 0;
+  const items = new Set<string>();
   for (const card of await dueRecallCards(deps.db, now, 20)) {
     if (offered >= room) break;
     const key = `recall:${card.id}:${day}`;
-    if (await nudgeSent(deps.db, key)) continue;
+    if (items.has(card.itemId) || (await nudgeSent(deps.db, key))) continue;
+    items.add(card.itemId);
     const q = recallQuestion(card);
     const id = await deps.notifier.send(q.text, q.buttons);
     await logNudge(deps.db, { type: "recall", key, message: q.text, sentAt: now, telegramMessageId: id });
@@ -225,6 +230,13 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await boss.work(QUEUES.feeds, async () => {
     const r = await syncFeeds(deps.db);
     if (r.added || r.failed) log.info(r, "feeds synced");
+  });
+  await boss.schedule(QUEUES.lenses, "*/10 * * * *");
+  await boss.work(QUEUES.lenses, async () => {
+    // Off the hot path: the main card exists as soon as the takeaway is saved; lens cards follow here.
+    const r = await generatePendingLenses({ db: deps.db, llm: { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd } }, new Date());
+    if (r.items) log.info(r, "recall lens cards");
+    if (r.cards) deps.onChange?.();
   });
   await boss.work(QUEUES.digest, async () => log.info({ result: await runDigest(deps) }, "discovery digest"));
   await boss.work(QUEUES.maintenance, async () => {
