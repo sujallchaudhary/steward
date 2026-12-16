@@ -20,7 +20,12 @@ export function ConfigForm({ section, submitLabel = "Save", onSaved }: { section
   const { data, error, isLoading } = useConfig();
   const fields = useMemo(() => data?.sections[section] ?? [], [data, section]);
   const [values, setValues] = useState<Record<string, string>>({});
-  useEffect(() => setValues(initial(fields)), [fields]);
+  /** Fields with suggestions where the user picked "Other…" (a free-text value). */
+  const [custom, setCustom] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setValues(initial(fields));
+    setCustom({});
+  }, [fields]);
 
   const save = useMutation({
     mutationFn: (patch: Record<string, string | number | null>) => api.put<ConfigResponse>(`/api/config/${section}`, { values: patch }),
@@ -72,7 +77,44 @@ export function ConfigForm({ section, submitLabel = "Save", onSaved }: { section
               )}
               {f.type === "secret" && f.isSet && !locked && <span className="text-[11px] font-normal text-emerald-700 dark:text-emerald-400">saved</span>}
             </label>
-            {f.type === "select" ? (
+            {(() => {
+              const suggested = f.choices?.byValue[values[f.choices.key] ?? ""];
+              if (!suggested?.length || locked) return null;
+              const v = values[f.key] ?? "";
+              const isOther = custom[f.key] || (v !== "" && !suggested.some((o) => o.value === v));
+              return (
+                <>
+                  <Select
+                    id={id}
+                    value={isOther ? "__other__" : v}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setCustom({ ...custom, [f.key]: next === "__other__" });
+                      setValues({ ...values, [f.key]: next === "__other__" ? "" : next });
+                    }}
+                  >
+                    <option value="">Provider default</option>
+                    {suggested.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                    <option value="__other__">Other model…</option>
+                  </Select>
+                  {isOther && (
+                    <Input
+                      className="mt-2"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="model id"
+                      value={v}
+                      onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                    />
+                  )}
+                </>
+              );
+            })() ??
+            (f.type === "select" ? (
               <Select id={id} disabled={locked} value={values[f.key] ?? ""} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}>
                 {f.options?.map((o) => (
                   <option key={o.value} value={o.value}>
@@ -100,7 +142,7 @@ export function ConfigForm({ section, submitLabel = "Save", onSaved }: { section
                   </Button>
                 )}
               </div>
-            )}
+            ))}
             {f.help && <p className="mt-1 text-[11.5px] leading-relaxed text-stone-500 dark:text-stone-400">{f.help}</p>}
           </div>
         );

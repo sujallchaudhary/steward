@@ -141,7 +141,15 @@ export async function restoreMemory(db: DB, idOrPrefix: string, now = new Date()
   const id = await resolveMemoryId(db, idOrPrefix);
   const [row] = await db
     .update(insights)
-    .set({ status: "confirmed", validTo: null, retiredReason: null, supersededBy: null, validFrom: now })
+    .set({
+      status: "confirmed",
+      validTo: null,
+      retiredReason: null,
+      supersededBy: null,
+      validFrom: now,
+      // A restored plan whose end date has passed would stay hidden; restoring means "still true".
+      expiresAt: sql`case when ${insights.expiresAt} <= ${now} then null else ${insights.expiresAt} end`,
+    })
     .where(eq(insights.id, id))
     .returning();
   if (!row) throw new MemoryError("memory not found");
@@ -189,13 +197,23 @@ export async function pendingMemories(db: DB): Promise<Memory[]> {
   return db.select().from(insights).where(eq(insights.status, "proposed")).orderBy(asc(insights.createdAt));
 }
 
-export async function memoryArchive(db: DB, limit = 200): Promise<Memory[]> {
-  return db
+/**
+ * Retired and rejected memories, newest first. Memories past their end date count as archived
+ * right away (shown as expired), even before the nightly upkeep marks them.
+ */
+export async function memoryArchive(db: DB, now = new Date(), limit = 200): Promise<Memory[]> {
+  const pastEnd = and(eq(insights.status, "confirmed"), or(lte(insights.expiresAt, now), lte(insights.validTo, now)));
+  const rows = await db
     .select()
     .from(insights)
-    .where(inArray(insights.status, ["expired", "rejected"]))
-    .orderBy(desc(sql`coalesce(${insights.validTo}, ${insights.createdAt})`))
+    .where(or(inArray(insights.status, ["expired", "rejected"]), pastEnd))
+    .orderBy(desc(sql`coalesce(${insights.validTo}, ${insights.expiresAt}, ${insights.createdAt})`))
     .limit(limit);
+  return rows.map((m) =>
+    m.status === "confirmed"
+      ? { ...m, status: "expired" as const, retiredReason: m.retiredReason ?? ("expired" as const), validTo: m.validTo ?? m.expiresAt }
+      : m,
+  );
 }
 
 /**

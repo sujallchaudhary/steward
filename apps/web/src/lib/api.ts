@@ -215,8 +215,10 @@ export interface ConfigField {
   placeholder?: string;
   help?: string;
   showIf?: { key: string; in: string[] };
+  /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
+  choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "embeddings" | "google" | "nace" | "limits" | "whatsapp";
+export type ConfigSection = "telegram" | "claude" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice";
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }
@@ -396,5 +398,6 @@ export interface MemoryResponse {
   pending: Memory[];
   current: Memory[];
   archive: Memory[];
-  manualChars: number;
+  /** The longer Manual of Me (edited in Settings). */
+  manualMd: string;
 }

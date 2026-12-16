@@ -164,7 +164,7 @@ export async function spendSince(db: DB, since: Date, routes?: string[]): Promis
 
 /** Spend per local day and route, for the Usage page. */
 export async function usageByDay(db: DB, since: Date, tz: string) {
-  const day = sql<string>`to_char(${llmUsage.createdAt} at time zone ${tz}, 'YYYY-MM-DD')`;
+  const day = sql<string>`to_char(${llmUsage.createdAt} at time zone ${tz}::text, 'YYYY-MM-DD')`;
   return db
     .select({
       day,

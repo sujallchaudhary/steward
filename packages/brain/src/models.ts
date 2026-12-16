@@ -8,6 +8,8 @@ export interface Route {
   model: string;
   effort: Effort;
   maxTokens: number;
+  /** For non-Claude providers: "fast" routes use the configured fast model, the rest the main model. */
+  tier?: "main" | "fast";
 }
 
 const env = (key: string, fallback: string) => process.env[key] ?? fallback;
@@ -18,7 +20,7 @@ export const ROUTES = {
   review: { model: env("STEWARD_REVIEW_MODEL", "claude-opus-5-5"), effort: "high", maxTokens: 32_000 },
   /** Proactive observer: prepares drafts for matters. Low effort keeps background work cheap. */
   observe: { model: env("STEWARD_OBSERVE_MODEL", "claude-opus-5-5"), effort: "low", maxTokens: 4_000 },
-  classify: { model: env("STEWARD_CLASSIFY_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 4_000 },
+  classify: { model: env("STEWARD_CLASSIFY_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 4_000, tier: "fast" },
 } satisfies Record<string, Route>;
 
 /** Server-side refusal fallback: on a policy decline the API re-runs the turn on a suitable model. */

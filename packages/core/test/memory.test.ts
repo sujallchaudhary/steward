@@ -124,3 +124,31 @@ describe("secret filter", () => {
     expect(containsSecret("order 4111 1111 1111 1112")).toBe(false); // fails Luhn
   });
 });
+
+describe("timezones", () => {
+  it("stores and returns current IANA names, so Postgres accepts them", async () => {
+    const { canonicalTimezone } = await import("../src/time.ts");
+    const { getProfile, updateProfile } = await import("../src/services/profile.ts");
+    expect(canonicalTimezone("Asia/Calcutta")).toBe("Asia/Kolkata");
+    expect(canonicalTimezone("Europe/London")).toBe("Europe/London");
+    await updateProfile(db, { timezone: "Asia/Calcutta" });
+    expect((await getProfile(db)).timezone).toBe("Asia/Kolkata");
+    // A row saved before this fix is fixed on read too.
+    await db.execute((await import("drizzle-orm")).sql`update profile set timezone = 'Asia/Calcutta' where id = 1`);
+    expect((await getProfile(db)).timezone).toBe("Asia/Kolkata");
+  });
+});
+
+describe("memory archive", () => {
+  it("shows a plan as archived the moment its date passes, and restoring brings it back", async () => {
+    const r = await remember(db, { text: "Dentist on 20 Dec", kind: "plan", source: "stated", expiresAt: later(4) }, NOW);
+    const after = later(5); // before any nightly upkeep has run
+    expect((await currentMemories(db, after)).map((m) => m.id)).not.toContain(r.memory.id);
+    const archived = (await memoryArchive(db, after)).find((m) => m.id === r.memory.id);
+    expect(archived).toMatchObject({ status: "expired", retiredReason: "expired" });
+
+    await restoreMemory(db, r.memory.id, after);
+    expect((await currentMemories(db, after)).map((m) => m.id)).toContain(r.memory.id);
+    expect((await memoryArchive(db, after)).map((m) => m.id)).not.toContain(r.memory.id);
+  });
+});

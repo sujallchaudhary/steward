@@ -39,6 +39,10 @@ services:
       # Local default: only this computer. Set STEWARD_BIND=0.0.0.0 to reach it from your phone on
       # the same Wi-Fi. In the cloud profile, Caddy is the only public entry point.
       - "${STEWARD_BIND:-127.0.0.1}:${STEWARD_PORT:-8080}:8080"
+    # Lets the server reach services on the host, e.g. Ollama at http://host.docker.internal:11434/v1
+    # (Docker Desktop has this built in; this line adds it on Linux).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import { DEFAULT_SETTINGS, type ProfileSettings, profile } from "../db/schema.ts";
-import { isValidTimezone } from "../time.ts";
+import { canonicalTimezone, isValidTimezone } from "../time.ts";
 
 export type Profile = typeof profile.$inferSelect;
 
@@ -10,7 +10,7 @@ const withDefaults = (p: Profile): Profile => ({ ...p, settings: { ...DEFAULT_SE
 
 export async function getProfile(db: DB): Promise<Profile> {
   const [row] = await db.select().from(profile).where(eq(profile.id, 1));
-  if (row) return withDefaults(row);
+  if (row) return withDefaults({ ...row, timezone: canonicalTimezone(row.timezone) });
   await db.insert(profile).values({ id: 1 }).onConflictDoNothing();
   const [created] = await db.select().from(profile).where(eq(profile.id, 1));
   return withDefaults(created!);
@@ -34,7 +34,7 @@ export async function updateProfile(db: DB, patch: ProfilePatch): Promise<Profil
   const [row] = await db
     .update(profile)
     .set({
-      ...(patch.timezone !== undefined && { timezone: patch.timezone }),
+      ...(patch.timezone !== undefined && { timezone: canonicalTimezone(patch.timezone) }),
       ...(patch.manualMd !== undefined && { manualMd: patch.manualMd }),
       ...(settings && { settings }),
       ...(patch.onboardedAt !== undefined && { onboardedAt: patch.onboardedAt }),

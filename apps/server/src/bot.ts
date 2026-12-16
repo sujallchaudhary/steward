@@ -38,6 +38,7 @@ import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { type Captured, URL_RE } from "./capture.ts";
 import { handleButton } from "./buttons.ts";
+import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
 import { keyboard } from "./notifier.ts";
 
 export interface BotDeps {
@@ -61,6 +62,10 @@ export interface BotDeps {
   decideApproval?: (id: string, decision: "approve" | "decline") => Promise<{ status: string; result: string | null }>;
   /** Called after every handled update (live dashboard refresh). */
   onChange?: () => void;
+  /** Voice notes: audio → transcript (throws VoiceError with a user-facing message). Absent = off. */
+  transcribe?: (audio: Uint8Array, seconds: number) => Promise<string>;
+  /** For tests: fetch a Telegram file. */
+  download?: (url: string) => Promise<Uint8Array>;
   /** For tests: skip getMe. */
   botInfo?: BotConfig<Context>["botInfo"];
   client?: BotConfig<Context>["client"];
@@ -143,11 +148,39 @@ export function createBot(deps: BotDeps): Bot {
   });
 
   const tz = async () => (await getProfile(deps.db)).timezone;
-  const agentReply = async (ctx: Context, text: string) => {
+  const agentReply = async (ctx: Context, text: string, prefix?: string) => {
     await ctx.replyWithChatAction("typing").catch(() => {});
     const reply = await deps.onText(text, { telegramMessageId: ctx.msg?.message_id ?? 0 });
-    for (const chunk of chunkText(reply)) await ctx.reply(chunk);
+    for (const chunk of chunkText(prefix ? `${prefix}\n\n${reply}` : reply)) await ctx.reply(chunk);
   };
+
+  // ---------- Voice notes ----------
+  const download =
+    deps.download ??
+    (async (url: string) => {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`download failed (${res.status})`);
+      return new Uint8Array(await res.arrayBuffer());
+    });
+  bot.on(["message:voice", "message:audio"], async (ctx) => {
+    const media = ctx.message.voice ?? ctx.message.audio;
+    if (!media) return;
+    if (!deps.transcribe) {
+      await ctx.reply("Voice notes are off. Turn them on in the dashboard: Connectors → Voice notes.");
+      return;
+    }
+    await ctx.replyWithChatAction("typing").catch(() => {});
+    try {
+      const file = await ctx.api.getFile(media.file_id);
+      // The file URL contains the bot token: never log or show it.
+      const audio = await download(`https://api.telegram.org/file/bot${deps.token}/${file.file_path}`);
+      const transcript = await deps.transcribe(audio, media.duration ?? 0);
+      await agentReply(ctx, voiceText(transcript), heardLine(transcript));
+    } catch (err) {
+      deps.log.warn({ err: err instanceof VoiceError ? err.message : "voice note failed" }, "voice note");
+      await ctx.reply(err instanceof VoiceError ? err.message : "I couldn't get that voice note. Could you send it again, or type it?");
+    }
+  });
 
   bot.command(["start", "help"], (ctx) => ctx.reply(HELP));
 

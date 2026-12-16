@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Check, Download, Pencil, Plus, RotateCcw, X } from "lucide-react";
+import { Archive, BookOpen, Check, Download, Pencil, Plus, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, cn } from "../components/ui.tsx";
 import { type Memory, type MemoryKind, type MemoryResponse, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
+import { Link } from "../lib/router.tsx";
 
 const KINDS: Array<{ value: MemoryKind; label: string }> = [
   { value: "fact", label: "Facts" },
@@ -229,6 +230,43 @@ function ArchiveList({ items }: { items: Memory[] }) {
   );
 }
 
+/** The Manual of Me, read-only here so everything Steward knows about you is on one page. */
+function Manual({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const body = text.trim();
+  const long = body.length > 600;
+  return (
+    <Card className="mb-5">
+      <CardTitle
+        icon={<BookOpen className="size-4 text-stone-500" />}
+        action={
+          <Link href="/settings" className="text-xs text-stone-500 underline-offset-2 hover:underline">
+            Edit in Settings
+          </Link>
+        }
+      >
+        Manual of Me
+      </CardTitle>
+      {body ? (
+        <>
+          <div className={cn("relative whitespace-pre-wrap text-[13.5px] leading-relaxed text-stone-700 dark:text-stone-300", long && !open && "max-h-40 overflow-hidden")}>
+            {body}
+            {long && !open && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[var(--surface)] to-transparent" />}
+          </div>
+          {long && (
+            <Button size="sm" variant="ghost" className="mt-2" onClick={() => setOpen(!open)}>
+              {open ? "Show less" : "Show all"}
+            </Button>
+          )}
+        </>
+      ) : (
+        <Empty>Empty for now. Onboarding fills it in: say hi to Steward.</Empty>
+      )}
+      <p className="mt-3 text-[11.5px] text-stone-500">The longer picture of how you work, written during onboarding and in conversation. It's in every conversation, alongside the memories below.</p>
+    </Card>
+  );
+}
+
 export function MemoryPage() {
   const { data, isLoading, error } = useMemory();
   if (isLoading) return <Spinner />;
@@ -247,6 +285,7 @@ export function MemoryPage() {
         }
       />
       <Pending items={data.pending} />
+      <Manual text={data.manualMd} />
       <Card className="mb-5">
         <CardTitle action={<Badge>{data.current.length}</Badge>}>What Steward knows</CardTitle>
         <AddMemory />
@@ -266,9 +305,6 @@ export function MemoryPage() {
         ) : (
           <Empty>Nothing yet. Tell Steward about yourself in chat (“remember that I…”), or add something above.</Empty>
         )}
-        <p className="mt-4 text-[11.5px] text-stone-500">
-          The longer “Manual of Me” ({data.manualChars.toLocaleString()} characters) lives in Settings.
-        </p>
       </Card>
       <ArchiveList items={data.archive} />
     </>

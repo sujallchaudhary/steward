@@ -569,10 +569,10 @@ export function createHttpApp(deps: HttpDeps) {
     const [pending, current, archive, profile] = await Promise.all([
       pendingMemories(deps.db),
       currentMemories(deps.db, now(), 1000),
-      memoryArchive(deps.db),
+      memoryArchive(deps.db, now()),
       getProfile(deps.db),
     ]);
-    return c.json({ pending, current, archive, manualChars: profile.manualMd.length });
+    return c.json({ pending, current, archive, manualMd: profile.manualMd });
   });
   api.post("/memory", async (c) => {
     const b = await body(c, z.object({ text: z.string().min(3).max(300), kind: z.enum(MEMORY_KINDS), until: day.nullable().optional() }));
@@ -719,15 +719,17 @@ export function createHttpApp(deps: HttpDeps) {
       },
       {
         id: "claude",
-        name: "Claude · " + (claude?.label ?? "Claude API"),
+        name: "AI model · " + (claude?.label ?? "Claude API"),
         status: !claude ? "connected" : claude.ready ? "connected" : "needs_setup",
         detail: !claude
           ? "Configured on the server"
           : !claude.ready
             ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
             : claude.label.startsWith("Amazon Bedrock")
-              ? `Runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
-              : "Ready.",
+              ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
+              : claude.label.startsWith("Claude API")
+                ? "Ready."
+                : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need Claude's web search: add a Claude API key for that step."}`,
       },
       {
         id: "google",
@@ -783,6 +785,31 @@ export function createHttpApp(deps: HttpDeps) {
                       : (sys.whatsapp.error ?? "Link the spare number to finish setup."),
               meta: { whatsapp: sys.whatsapp },
             },
+          ]
+        : []),
+      ...(deps.config
+        ? [
+            (() => {
+              const v = deps.config.get("voice");
+              const name = { off: "", openai: "OpenAI", groq: "Groq", "openai-compatible": "your own server" }[v.provider];
+              return {
+                id: "voice",
+                name: "Voice notes",
+                // OpenAI's client also reads OPENAI_API_KEY from the server environment; Groq needs a key here.
+                ...(() => {
+                  const missingKey = (v.provider === "groq" && !v.apiKey) || (v.provider === "openai" && !v.apiKey && !process.env.OPENAI_API_KEY);
+                  return {
+                    status: v.provider === "off" ? "disconnected" : missingKey ? "needs_setup" : "connected",
+                    detail:
+                      v.provider === "off"
+                        ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq or a local server."
+                        : missingKey
+                          ? `Add your ${name} API key to start transcribing.`
+                          : `Transcribed by ${name}${v.model ? ` (${v.model})` : ""}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
+                  };
+                })(),
+              };
+            })(),
           ]
         : []),
       {

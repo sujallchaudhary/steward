@@ -78,7 +78,8 @@ export function voyageEmbedder(apiKey: string): Embedder {
 /** Build the embedder from resolved settings (dashboard or env). Throws with a readable reason when misconfigured. */
 export function createEmbedder(cfg: {
   provider: EmbeddingsProvider;
-  claudeProvider: "anthropic" | "bedrock";
+  /** The chat provider: "auto" embeddings use Titan only when it is Bedrock. */
+  claudeProvider: string;
   voyageApiKey?: string;
   aws: Omit<AwsAuth, "region"> & { region?: string };
 }): Embedder | null {

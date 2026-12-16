@@ -16,6 +16,7 @@ Research and code reviews were done on 2026-12-16 by cloning each repo into a sc
 | Link capture | `@mozilla/readability` (reading time) + `linkedom` (HTML parsing) + `undici` (DNS-checked fetch dispatcher). metascraper wasn't needed: OG/meta tags are read directly |
 | Discovery feeds (Phase 3) | RSSHub container (run unmodified) |
 | Fast decisions (Phase 1+) | Nace Drex (`nace-sdk`) behind a `Decider` interface, with Claude Haiku as fallback |
+| Any AI provider | Vercel AI SDK: `ai`, `@ai-sdk/openai`, `@ai-sdk/google`, `@ai-sdk/openai-compatible` (Apache-2.0), used as-is for non-Claude providers. LiteLLM / Portkey were considered: they're separate gateway services (LiteLLM is Python), heavier than a library for a single-user app |
 | Amazon Bedrock (Phase 5) | `@anthropic-ai/bedrock-sdk` (official), `@aws-sdk/client-bedrock-runtime` + `@aws-sdk/credential-providers` (Titan embeddings) |
 | MCP server (Phase 5) | `@modelcontextprotocol/sdk` (Streamable HTTP, stateless) |
 | Semantic memory (Phase 5) | pgvector (`pgvector/pgvector:pg16` image), `@electric-sql/pglite-pgvector` in tests |

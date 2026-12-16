@@ -155,7 +155,9 @@ function TaskLine({ t, tz }: { t: Task; tz: string }) {
 /** A fresh install starts in UTC: offer the browser's time zone once, so days, rituals and quiet hours line up. */
 function TimezoneHint({ current }: { current: string }) {
   const qc = useQueryClient();
-  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // The server stores the current IANA name (browsers may report old aliases like Asia/Calcutta).
+  const reported = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const browser = reported === "Asia/Calcutta" ? "Asia/Kolkata" : reported;
   const [dismissed, setDismissed] = useState(() => localStorage.getItem("tz-hint-dismissed") === current);
   const set = useMutation({ mutationFn: () => api.patch("/api/settings", { timezone: browser }), onSuccess: () => qc.invalidateQueries() });
   if (!browser || browser === current || current !== "UTC" || dismissed) return null;

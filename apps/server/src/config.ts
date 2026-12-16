@@ -29,6 +29,11 @@ export interface FieldDef {
   help?: string;
   /** Only relevant when another field in the section has one of these values. */
   showIf?: { key: string; in: string[] };
+  /**
+   * Suggested values that depend on another field (e.g. models per provider). The dashboard shows a
+   * dropdown plus "Other…" for any value; without suggestions for the current choice, a text box.
+   */
+  choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
   /** Managed by a dedicated flow (e.g. the Telegram chat link), not the generic form. */
   internal?: boolean;
   /** Validation for values entered in the dashboard. */
@@ -37,6 +42,9 @@ export interface FieldDef {
 
 const str = (max = 400) => z.string().trim().min(1).max(max);
 const BEDROCK = { key: "provider", in: ["bedrock"] };
+/** Providers that run through the Vercel AI SDK (brain/src/provider.ts AI_SDK_KINDS). */
+const OTHER = ["openai", "google", "openrouter", "ollama", "openai-compatible"];
+const OTHER_IF = { key: "provider", in: OTHER };
 
 export const SECTIONS = {
   telegram: [
@@ -54,15 +62,79 @@ export const SECTIONS = {
   claude: [
     {
       key: "provider",
-      label: "Where Claude runs",
+      label: "AI provider",
       type: "select",
       env: "STEWARD_PROVIDER",
       default: "anthropic",
       options: [
-        { value: "anthropic", label: "Claude API (Anthropic)" },
-        { value: "bedrock", label: "Amazon Bedrock (your AWS account)" },
+        { value: "anthropic", label: "Claude API (Anthropic) · recommended" },
+        { value: "bedrock", label: "Claude on Amazon Bedrock (your AWS account)" },
+        { value: "openai", label: "OpenAI" },
+        { value: "google", label: "Google Gemini" },
+        { value: "openrouter", label: "OpenRouter (hundreds of models, one key)" },
+        { value: "ollama", label: "Ollama (models on your own computer)" },
+        { value: "openai-compatible", label: "Other OpenAI-compatible API (Groq, DeepSeek, Mistral, LM Studio, vLLM…)" },
       ],
-      schema: z.enum(["anthropic", "bedrock"]),
+      help: "Steward is built and tested on Claude. Other providers work through the Vercel AI SDK, without Claude's prompt caching and web research, and with quality that depends on the model.",
+      schema: z.enum(["anthropic", "bedrock", "openai", "google", "openrouter", "ollama", "openai-compatible"]),
+    },
+    {
+      key: "model",
+      label: "Main model",
+      type: "text",
+      env: "STEWARD_MODEL",
+      placeholder: "the provider's model id",
+      help: "Used for chat, plans and reviews. Pick a capable model with tool calling.",
+      showIf: OTHER_IF,
+      schema: str(200),
+    },
+    {
+      key: "fastModel",
+      label: "Fast model (optional)",
+      type: "text",
+      env: "STEWARD_FAST_MODEL",
+      placeholder: "same as main if empty",
+      help: "Used for cheap background work: classifying activity, memory suggestions.",
+      showIf: OTHER_IF,
+      schema: str(200),
+    },
+    {
+      key: "providerApiKey",
+      label: "API key",
+      type: "secret",
+      env: "STEWARD_PROVIDER_API_KEY",
+      help: "Not needed for Ollama. OpenAI and Gemini also read OPENAI_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY from the server environment.",
+      showIf: { key: "provider", in: ["openai", "google", "openrouter", "openai-compatible"] },
+      schema: str(500),
+    },
+    {
+      key: "baseUrl",
+      label: "Base URL",
+      type: "text",
+      env: "STEWARD_PROVIDER_BASE_URL",
+      placeholder: "http://localhost:11434/v1",
+      help: "Ollama: http://localhost:11434/v1 (from Docker: http://host.docker.internal:11434/v1). Other APIs: their OpenAI-compatible endpoint.",
+      showIf: { key: "provider", in: ["ollama", "openai-compatible"] },
+      schema: z.string().trim().url("enter a full URL like http://localhost:11434/v1"),
+    },
+    {
+      key: "inputPricePerM",
+      label: "Input price (USD per million tokens)",
+      type: "number",
+      env: "STEWARD_INPUT_PRICE_PER_M",
+      default: 0,
+      help: "From your provider's pricing page, so the daily spending cap works. Leave 0 for local models.",
+      showIf: OTHER_IF,
+      schema: z.number().min(0).max(1000),
+    },
+    {
+      key: "outputPricePerM",
+      label: "Output price (USD per million tokens)",
+      type: "number",
+      env: "STEWARD_OUTPUT_PRICE_PER_M",
+      default: 0,
+      showIf: OTHER_IF,
+      schema: z.number().min(0).max(1000),
     },
     {
       key: "anthropicApiKey",
@@ -70,7 +142,7 @@ export const SECTIONS = {
       type: "secret",
       env: "ANTHROPIC_API_KEY",
       placeholder: "sk-ant-…",
-      help: "From the Claude Console. On Bedrock it's optional: only learning recommendations use it (web search).",
+      help: "From the Claude Console. With any other provider it's optional: only learning recommendations use it (web search).",
       schema: z.string().trim().regex(/^sk-ant-[A-Za-z0-9_-]{20,}$/, "expected a key starting with sk-ant-"),
     },
     {
@@ -167,6 +239,87 @@ export const SECTIONS = {
       schema: z.enum(["auto", "whatsapp", "telegram", "both"]),
     },
   ],
+  voice: [
+    {
+      key: "provider",
+      label: "Voice notes",
+      type: "select",
+      env: "STEWARD_VOICE_PROVIDER",
+      default: "off",
+      options: [
+        { value: "off", label: "Off" },
+        { value: "openai", label: "OpenAI (Whisper / GPT transcription)" },
+        { value: "groq", label: "Groq (fast Whisper)" },
+        { value: "openai-compatible", label: "Your own server (Speaches, whisper.cpp…): audio stays local" },
+      ],
+      help: "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers like a typed message. The audio is discarded after transcription.",
+      schema: z.enum(["off", "openai", "groq", "openai-compatible"]),
+    },
+    {
+      key: "apiKey",
+      label: "API key",
+      type: "secret",
+      env: "STEWARD_VOICE_API_KEY",
+      help: "OpenAI or Groq key. Local servers usually don't need one.",
+      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      schema: str(500),
+    },
+    {
+      key: "baseUrl",
+      label: "Server URL",
+      type: "text",
+      env: "STEWARD_VOICE_BASE_URL",
+      placeholder: "http://host.docker.internal:8000/v1",
+      help: "Its OpenAI-compatible endpoint (it must serve /audio/transcriptions).",
+      showIf: { key: "provider", in: ["openai-compatible"] },
+      schema: z.string().trim().url("enter a full URL like http://localhost:8000/v1"),
+    },
+    {
+      key: "model",
+      label: "Transcription model",
+      type: "text",
+      env: "STEWARD_VOICE_MODEL",
+      placeholder: "your server's model id",
+      help: "Leave as is for the provider's default (whisper-1 on OpenAI, whisper-large-v3-turbo on Groq).",
+      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      choices: {
+        key: "provider",
+        byValue: {
+          openai: [
+            { value: "whisper-1", label: "whisper-1 · Whisper, the classic (default)" },
+            { value: "gpt-4o-mini-transcribe", label: "gpt-4o-mini-transcribe · newer, low cost" },
+            { value: "gpt-4o-transcribe", label: "gpt-4o-transcribe · most accurate" },
+            { value: "gpt-4o-transcribe-diarize", label: "gpt-4o-transcribe-diarize · tells speakers apart" },
+          ],
+          groq: [
+            { value: "whisper-large-v3-turbo", label: "whisper-large-v3-turbo · fastest, cheapest (default)" },
+            { value: "whisper-large-v3", label: "whisper-large-v3 · more accurate" },
+          ],
+        },
+      },
+      schema: str(200),
+    },
+    {
+      key: "language",
+      label: "Language (optional)",
+      type: "text",
+      env: "STEWARD_VOICE_LANGUAGE",
+      placeholder: "auto-detect; or a code like en, hi",
+      help: "Setting it helps accuracy if you always speak one language.",
+      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      schema: z.string().trim().regex(/^[a-z]{2,3}$/, "a 2-3 letter language code like en"),
+    },
+    {
+      key: "pricePerMinute",
+      label: "Price (USD per audio minute)",
+      type: "number",
+      env: "STEWARD_VOICE_PRICE_PER_MIN",
+      default: 0,
+      help: "From your provider's pricing page, so voice counts toward the daily spending cap. 0 for a local server.",
+      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      schema: z.number().min(0).max(10),
+    },
+  ],
   nace: [
     { key: "apiKey", label: "Nace API key", type: "secret", env: "NACE_API_KEY", placeholder: "nace_sk_…", schema: z.string().trim().regex(/^nace_sk_[A-Za-z0-9_-]{8,}$/, "expected a key starting with nace_sk_") },
   ],
@@ -198,7 +351,13 @@ export const SECTION_IDS = Object.keys(SECTIONS) as Section[];
 export interface SectionValues {
   telegram: { botToken?: string; chatId?: number };
   claude: {
-    provider: "anthropic" | "bedrock";
+    provider: "anthropic" | "bedrock" | "openai" | "google" | "openrouter" | "ollama" | "openai-compatible";
+    model?: string;
+    fastModel?: string;
+    providerApiKey?: string;
+    baseUrl?: string;
+    inputPricePerM: number;
+    outputPricePerM: number;
     anthropicApiKey?: string;
     awsRegion?: string;
     bedrockApiKey?: string;
@@ -209,6 +368,7 @@ export interface SectionValues {
   embeddings: { provider: "auto" | "bedrock" | "voyage" | "off"; voyageApiKey?: string };
   google: { clientId?: string; clientSecret?: string };
   whatsapp: { enabled: "off" | "on"; ownerNumber?: string; proactiveChannel: "auto" | "whatsapp" | "telegram" | "both" };
+  voice: { provider: "off" | "openai" | "groq" | "openai-compatible"; apiKey?: string; baseUrl?: string; model?: string; language?: string; pricePerMinute: number };
   nace: { apiKey?: string };
   limits: { dailyBudgetUsd: number; proactiveBudgetUsd: number };
 }
@@ -228,6 +388,7 @@ export interface FieldView {
   placeholder?: string;
   help?: string;
   showIf?: FieldDef["showIf"];
+  choices?: FieldDef["choices"];
 }
 
 export class ConfigError extends Error {}
@@ -313,6 +474,7 @@ export class RuntimeConfig {
             placeholder: d.placeholder,
             help: d.help,
             showIf: d.showIf,
+            choices: d.choices,
           };
         });
     }
@@ -356,6 +518,8 @@ export class RuntimeConfig {
     if (section === "claude") {
       const c = this.get("claude");
       if (c.provider === "bedrock" && !c.awsRegion) throw new ConfigError("Amazon Bedrock needs an AWS region");
+      if (OTHER.includes(c.provider) && !c.model) throw new ConfigError("Enter the model id to use with this provider");
+      if (c.provider === "openai-compatible" && !c.baseUrl) throw new ConfigError("Enter the provider's base URL");
       if ((c.awsAccessKeyId === undefined) !== (c.awsSecretAccessKey === undefined)) {
         throw new ConfigError("Enter both the AWS access key ID and the secret access key (or neither)");
       }
@@ -363,6 +527,10 @@ export class RuntimeConfig {
     if (section === "whatsapp") {
       const w = this.get("whatsapp");
       if (w.enabled === "on" && !w.ownerNumber) throw new ConfigError("Add your own number so Steward knows whose messages to answer");
+    }
+    if (section === "voice") {
+      const v = this.get("voice");
+      if (v.provider === "openai-compatible" && !v.baseUrl) throw new ConfigError("Enter your transcription server's URL");
     }
     if (section === "limits") {
       const l = this.get("limits");

@@ -57,6 +57,27 @@ describe("runtime config", () => {
     await cfg.update("claude", { provider: "anthropic", awsRegion: null });
   });
 
+  it("other providers need a model id (and a base URL for OpenAI-compatible APIs)", async () => {
+    const cfg = await RuntimeConfig.load(store, {});
+    await expect(cfg.update("claude", { provider: "openai" })).rejects.toThrow(/model id/);
+    await expect(cfg.update("claude", { provider: "openai-compatible", model: "deepseek-chat" })).rejects.toThrow(/base URL/);
+    await cfg.update("claude", { provider: "ollama", model: "llama3.3", baseUrl: "http://localhost:11434/v1" });
+    expect(cfg.get("claude")).toMatchObject({ provider: "ollama", model: "llama3.3", inputPricePerM: 0 });
+    expect(cfg.view().claude.find((f) => f.key === "model")?.showIf?.in).toContain("ollama");
+    await cfg.update("claude", { provider: "anthropic", model: null, baseUrl: null });
+  });
+
+  it("offers transcription models per voice provider, and any other model id is accepted", async () => {
+    const cfg = await RuntimeConfig.load(store, {});
+    const model = cfg.view().voice.find((f) => f.key === "model")!;
+    expect(model.choices?.byValue.openai?.map((o) => o.value)).toContain("gpt-4o-transcribe");
+    expect(model.choices?.byValue.groq?.map((o) => o.value)).toEqual(["whisper-large-v3-turbo", "whisper-large-v3"]);
+    await cfg.update("voice", { provider: "groq", model: "whisper-large-v3" });
+    await cfg.update("voice", { provider: "openai-compatible", baseUrl: "http://localhost:8000/v1", model: "my-local-whisper" });
+    expect(cfg.get("voice")).toMatchObject({ provider: "openai-compatible", model: "my-local-whisper" });
+    await cfg.update("voice", { provider: "off", model: null, baseUrl: null });
+  });
+
   it("notifies listeners so clients can be rebuilt live", async () => {
     const cfg = await RuntimeConfig.load(store, {});
     const seen: string[] = [];

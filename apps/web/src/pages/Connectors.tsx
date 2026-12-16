@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Brain, Calendar, Code2, CheckCircle2, CircleDashed, ExternalLink, Gauge, Laptop, MessageCircle, RefreshCw, Settings2, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
+import { Bot, Brain, Calendar, Code2, CheckCircle2, CircleDashed, ExternalLink, Gauge, Laptop, MessageCircle, Mic, RefreshCw, Settings2, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorNote, Input, PageHeader, Select, Spinner } from "../components/ui.tsx";
 import { ConfigForm } from "../components/ConfigForm.tsx";
@@ -15,6 +15,7 @@ const ICONS: Record<string, typeof Bot> = {
   nace: Gauge,
   memory: Brain,
   whatsapp: MessageCircle,
+  voice: Mic,
   mac: Laptop,
   iphone: Smartphone,
   youtube: MonitorPlay,
@@ -158,7 +159,7 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
 }
 
 /** Which settings section each connector card edits. */
-const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp" };
+const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice" };
 
 function TelegramLink({ c }: { c: Connector }) {
   const qc = useQueryClient();

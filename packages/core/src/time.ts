@@ -10,6 +10,72 @@ export function isValidTimezone(tz: string): boolean {
   }
 }
 
+/**
+ * Old IANA names that browsers and Node (ICU) still report, mapped to the current names.
+ * Postgres builds that use newer system tzdata (e.g. Debian's, where these moved to the optional
+ * tzdata-legacy package) reject the old ones ("time zone "Asia/Calcutta" not recognized").
+ */
+const LEGACY_TIMEZONES: Record<string, string> = {
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Asia/Dacca": "Asia/Dhaka",
+  "Asia/Thimbu": "Asia/Thimphu",
+  "Asia/Ujung_Pandang": "Asia/Makassar",
+  "Asia/Ulan_Bator": "Asia/Ulaanbaatar",
+  "Asia/Chongqing": "Asia/Shanghai",
+  "Asia/Chungking": "Asia/Shanghai",
+  "Asia/Harbin": "Asia/Shanghai",
+  "Asia/Kashgar": "Asia/Urumqi",
+  "Asia/Tel_Aviv": "Asia/Jerusalem",
+  "Asia/Istanbul": "Europe/Istanbul",
+  "Europe/Kiev": "Europe/Kyiv",
+  "Europe/Uzhgorod": "Europe/Kyiv",
+  "Europe/Zaporozhye": "Europe/Kyiv",
+  "Atlantic/Faeroe": "Atlantic/Faroe",
+  "Africa/Asmera": "Africa/Asmara",
+  "America/Godthab": "America/Nuuk",
+  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+  "America/Catamarca": "America/Argentina/Catamarca",
+  "America/Cordoba": "America/Argentina/Cordoba",
+  "America/Jujuy": "America/Argentina/Jujuy",
+  "America/Mendoza": "America/Argentina/Mendoza",
+  "America/Indianapolis": "America/Indiana/Indianapolis",
+  "America/Louisville": "America/Kentucky/Louisville",
+  "America/Coral_Harbour": "America/Atikokan",
+  "Pacific/Enderbury": "Pacific/Kanton",
+  "Pacific/Ponape": "Pacific/Pohnpei",
+  "Pacific/Truk": "Pacific/Chuuk",
+  "US/Eastern": "America/New_York",
+  "US/Central": "America/Chicago",
+  "US/Mountain": "America/Denver",
+  "US/Pacific": "America/Los_Angeles",
+  "US/Alaska": "America/Anchorage",
+  "US/Hawaii": "Pacific/Honolulu",
+  "US/Arizona": "America/Phoenix",
+  "Canada/Eastern": "America/Toronto",
+  "Canada/Pacific": "America/Vancouver",
+  "Australia/ACT": "Australia/Sydney",
+  "Australia/NSW": "Australia/Sydney",
+  "GB": "Europe/London",
+  "Japan": "Asia/Tokyo",
+  "Singapore": "Asia/Singapore",
+  "Hongkong": "Asia/Hong_Kong",
+  "PRC": "Asia/Shanghai",
+  "ROK": "Asia/Seoul",
+  "Etc/UTC": "UTC",
+  "Etc/GMT": "UTC",
+  "GMT": "UTC",
+  "Universal": "UTC",
+  "Zulu": "UTC",
+};
+
+/** The current IANA name for a timezone (old aliases like "Asia/Calcutta" → "Asia/Kolkata"). */
+export function canonicalTimezone(tz: string): string {
+  return LEGACY_TIMEZONES[tz.trim()] ?? tz.trim();
+}
+
 /** "2026-12-16" in the user's timezone. */
 export function localDate(now: Date, tz: string): string {
   return format(new TZDate(now, tz), "yyyy-MM-dd");

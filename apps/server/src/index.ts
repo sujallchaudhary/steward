@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ClaudeClient, createClaudeClient, providerOf, recommendNext, respond, swappableClient, unavailableClient, ROUTES, modelFor } from "@steward/brain";
+import { type ClaudeClient, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -19,6 +19,7 @@ import { type Embedder, relatedToNote, semanticSearch } from "@steward/core";
 import { RuntimeConfig } from "./config.ts";
 import { TelegramRuntime, validateBotToken } from "./telegram.ts";
 import { WhatsAppRuntime } from "./whatsapp.ts";
+import { VoiceError, createTranscriber, transcribeVoice } from "./integrations/voice.ts";
 import type { Notifier } from "@steward/brain";
 import { getProfile } from "@steward/core";
 import { recoverApprovals } from "@steward/core";
@@ -53,6 +54,12 @@ function buildClaude() {
       bedrockApiKey: c.bedrockApiKey,
       awsAccessKeyId: c.awsAccessKeyId,
       awsSecretAccessKey: c.awsSecretAccessKey,
+      model: c.model,
+      fastModel: c.fastModel,
+      apiKey: c.providerApiKey,
+      baseUrl: c.baseUrl,
+      inputPricePerM: c.inputPricePerM,
+      outputPricePerM: c.outputPricePerM,
     });
     claudeError =
       c.provider === "anthropic" && !c.anthropicApiKey && !process.env.ANTHROPIC_AUTH_TOKEN
@@ -63,7 +70,7 @@ function buildClaude() {
     claudeClient = unavailableClient(claudeError);
   }
   // Bedrock has no web_search server tool: learning recommendations may use the Claude API for that one step.
-  researchClient = c.provider === "bedrock" && c.anthropicApiKey ? createClaudeClient({ kind: "anthropic", anthropicApiKey: c.anthropicApiKey }) : undefined;
+  researchClient = c.provider !== "anthropic" && c.anthropicApiKey ? createClaudeClient({ kind: "anthropic", anthropicApiKey: c.anthropicApiKey }) : undefined;
   log.info({ provider: providerOf(claudeClient).label, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "claude provider");
 }
 buildClaude();
@@ -167,6 +174,17 @@ const ritual = (kind: "morning" | "evening" | "weekly" | "digest") =>
         ? runDigest(jobDeps)
         : runRitual(jobDeps, kind);
 
+/** Voice notes from either chat app: settings are read per note, so changes apply at once. */
+const transcribeNote = async (audio: Uint8Array, seconds: number) => {
+  let transcriber;
+  try {
+    transcriber = createTranscriber(config.get("voice"));
+  } catch (err) {
+    throw new VoiceError(`Voice notes aren't set up correctly: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return transcribeVoice({ db, transcriber, dailyBudgetUsd: limits().dailyBudgetUsd }, audio, seconds);
+};
+
 const telegram: TelegramRuntime = new TelegramRuntime(
   (token) =>
     createBot({
@@ -175,6 +193,7 @@ const telegram: TelegramRuntime = new TelegramRuntime(
         return config.get("telegram").chatId;
       },
       linkChat: (code, chatId): Promise<boolean> => telegram.consumeLinkCode(code, chatId),
+      transcribe: transcribeNote,
       db,
       log,
       onText: chat,
@@ -195,6 +214,7 @@ const whatsapp = new WhatsAppRuntime({
   onText: (text) => chat(text),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   ritual,
+  transcribe: transcribeNote,
   buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store })(id, d) },
   onChange: () => bus.emit("all"),
 });
@@ -267,17 +287,8 @@ const app = createHttpApp({
     unlinkWhatsApp: () => whatsapp.unlink(),
     unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
     validateTelegramToken: validateBotToken,
-    testClaude: async () => {
-      const started = Date.now();
-      // The smallest real request: proves the key/credentials, region and model access.
-      const r = await client.beta.messages.create({
-        model: modelFor(client, ROUTES.classify.model),
-        output_config: { effort: "low" },
-        max_tokens: 16,
-        messages: [{ role: "user", content: "Reply with: ok" }],
-      });
-      return `${providerOf(client).label} answered in ${Date.now() - started} ms (${r.model}).`;
-    },
+    // The smallest real request: proves the key/credentials, region or base URL, and model access.
+    testClaude: () => testConnection(client),
   },
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));

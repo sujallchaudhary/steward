@@ -47,9 +47,14 @@ Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
 - **Memory (after nod):** Steward keeps typed memories about you (facts, preferences, people, routines, plans with end dates) in every conversation. Corrections replace instead of piling up, and the old version is archived with the reason. A background pass every 3 hours suggests things worth remembering, each with your exact words, and asks you during the evening check-out (Keep / Not right). A nightly no-AI clean-up expires old plans and merges duplicates. The **Memory** page lets you review, edit, restore and export everything.
 - **Redesigned dashboard:** a calm ink-and-brass identity (Fraunces + Inter), a daily briefing, and grouped navigation. See `docs/brand-guidelines.md`.
 
-## Where Claude runs
+## Which AI runs it
 
-Choose under **Connectors → Claude**: the Claude API, or Amazon Bedrock (on your AWS credits, using the SDK's official Bedrock client; enter a region plus a Bedrock API key or access keys, or leave them empty to use the server's AWS profile or role). Everything works on both, except learning recommendations: they use web search, which Bedrock doesn't offer, so on Bedrock they use the Claude API for that one step if a Claude API key is also saved. Server-side refusal fallbacks are Claude-API-only; Steward handles refusals itself either way. Changes apply immediately, without a restart.
+Choose under **Connectors → AI model**. Changes apply immediately, without a restart.
+
+- **Claude API** (recommended) or **Claude on Amazon Bedrock**: Steward is built and tested on Claude, with prompt caching, effort control and refusal fallbacks. On Bedrock, enter a region plus a Bedrock API key or access keys, or leave them empty to use the server's AWS profile or role.
+- **Any other provider**, through the [Vercel AI SDK](https://github.com/vercel/ai): OpenAI, Google Gemini, OpenRouter (hundreds of models with one key), Ollama (models on your own computer), or any OpenAI-compatible API (Groq, DeepSeek, Mistral, LM Studio, vLLM…). Enter a main model, an optional fast model for background work, and its price per million tokens so the spending cap keeps working (0 for local models).
+
+Learning recommendations use Claude's web search. With Bedrock or another provider, they use a Claude API key for that one step if you save one. Replies, plans and suggestions on other models are only as good as the model: pick one with reliable tool calling.
 
 ## Try the dashboard (no setup)
 
@@ -91,6 +96,10 @@ Steward can also live on WhatsApp as a **linked device** (like WhatsApp Web) on 
 This uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial client. WhatsApp's terms don't allow unofficial clients, and numbers that run bots can be banned, so **never link your main number**. The session is stored encrypted in Postgres; "Unlink number" logs Steward out.
 
 Working on the UI: set `PUBLIC_URL=http://localhost:5173`, then run `npm run web:dev` next to `npm run dev`.
+
+### Voice notes
+
+Send a voice note on Telegram or WhatsApp and Steward answers it like a typed message. Its reply starts with what it heard (🎙️ “…”), so you can catch mishearings. Turn it on under **Connectors → Voice notes**: OpenAI, Groq, or your own transcription server (Speaches, whisper.cpp…) so audio never leaves your machines. Up to 10 minutes per note; the audio is discarded after transcription and the cost counts toward the daily cap.
 
 ### Telegram commands
 `/today` · `/free 45 low` · `/plan` (brief now) · `/checkout` · `/focus 90m` · `/break 2h` · `/back` · `/pause` · `/tasks` · `/login` · `/help`

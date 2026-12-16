@@ -21,9 +21,10 @@ import {
   recordUsage,
   spendSince,
 } from "@steward/core";
+import { type ModelMessage, generateText, stepCountIs, tool } from "ai";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
 import { ROUTES, estimateCostUsd } from "./models.ts";
-import { type ClaudeClient, extrasFor, modelFor } from "./provider.ts";
+import { type AiBackend, type ClaudeClient, aiCostUsd, extrasFor, modelFor } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
 
@@ -104,6 +105,20 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   await appendMessage(db, "user", userText, meta.telegramMessageId, at);
 
   const route = ROUTES.chat;
+  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic };
+  if (client.ai) {
+    const r = await respondWithAiSdk(client.ai, {
+      system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, profile)}`,
+      history: toHistory(history) as ModelMessage[],
+      userText,
+      state: await buildStateSnapshot(db, profile, at),
+      tools: buildTools(toolCtx),
+      maxTokens: route.maxTokens,
+      record: (u) => recordUsage(db, { route: "chat", ...u }),
+    });
+    await appendMessage(db, "assistant", r.text, undefined, now());
+    return r;
+  }
   const runner = client.beta.messages.toolRunner({
     model: modelFor(client, route.model),
     max_tokens: route.maxTokens,
@@ -114,7 +129,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
       { type: "text", text: SYSTEM_PROMPT },
       { type: "text", text: await memoryBlock(db, profile), cache_control: { type: "ephemeral" } },
     ],
-    tools: buildTools({ db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic }),
+    tools: buildTools(toolCtx),
     messages: [
       ...toHistory(history),
       { role: "user", content: userText },
@@ -154,4 +169,71 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
 
   await appendMessage(db, "assistant", text, undefined, now());
   return { text, stopReason: final?.stop_reason ?? null, costUsd, usage };
+}
+
+type StewardTool = ReturnType<typeof buildTools>[number];
+
+/**
+ * The same agent on a non-Claude provider (AI SDK tool loop): same tools (audit log included),
+ * same 10-step cap, usage recorded per step at the user-entered prices. The state snapshot rides
+ * with the newest user turn, since not every provider accepts system messages mid-conversation.
+ */
+async function respondWithAiSdk(
+  ai: AiBackend,
+  p: {
+    system: string;
+    history: ModelMessage[];
+    userText: string;
+    state: string;
+    tools: StewardTool[];
+    maxTokens: number;
+    record: (u: { model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number }) => Promise<void>;
+  },
+): Promise<AgentReply> {
+  const tools = Object.fromEntries(
+    p.tools.map((t) => [
+      t.name,
+      tool({
+        description: (t as { description?: string }).description ?? t.name,
+        inputSchema: t.zodSchema,
+        // Tool errors go back to the model as text so it can recover (as with the Claude tool runner).
+        execute: async (input: unknown) => {
+          try {
+            return String(await (t.run as (i: unknown) => unknown)(input));
+          } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+          }
+        },
+      }),
+    ]),
+  );
+  const r = await generateText({
+    model: ai.model("main"),
+    system: p.system,
+    messages: [...p.history, { role: "user", content: `${p.state}\n\n${p.userText}` }],
+    tools,
+    stopWhen: stepCountIs(10),
+    maxOutputTokens: p.maxTokens,
+  });
+
+  const usage = emptyUsage();
+  let costUsd = 0;
+  for (const step of r.steps) {
+    const input = step.usage.inputTokens ?? 0;
+    const output = step.usage.outputTokens ?? 0;
+    const cacheRead = step.usage.inputTokenDetails?.cacheReadTokens ?? 0;
+    const cost = aiCostUsd(ai, input, output);
+    usage.input += input;
+    usage.output += output;
+    usage.cacheRead += cacheRead;
+    costUsd += cost;
+    await p.record({ model: ai.modelIds.main, inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: 0, costUsd: cost });
+  }
+  const text =
+    r.finishReason === "tool-calls"
+      ? "I ran out of steps on that one. Can you break it into smaller requests?"
+      : r.finishReason === "content-filter"
+        ? REFUSAL_TEXT
+        : r.text.trim() || "Done.";
+  return { text, stopReason: r.finishReason, costUsd, usage };
 }

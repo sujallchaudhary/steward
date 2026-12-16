@@ -5,8 +5,9 @@
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { type DB, getProfile, localDate, localToDate, recordUsage, spendSince } from "@steward/core";
 import type { z } from "zod";
-import { type Route, estimateCostUsd } from "./models.ts";
-import { type ClaudeClient, extrasFor, modelFor } from "./provider.ts";
+import { Output, generateText } from "ai";
+import { ROUTES, type Route, estimateCostUsd } from "./models.ts";
+import { type ClaudeClient, aiCostUsd, extrasFor, modelFor, providerOf, tierOf } from "./provider.ts";
 
 export interface LlmDeps {
   db: DB;
@@ -37,6 +38,32 @@ export async function structured<S extends z.ZodType>(
   const now = deps.now ?? (() => new Date());
   if ((await budgetLeft(deps.db, now(), deps.dailyBudgetUsd)) <= 0) throw new BudgetExceededError("daily LLM budget spent");
 
+  // Any other provider: the AI SDK, with the same budget check and usage accounting.
+  const ai = deps.client.ai;
+  if (ai) {
+    const tier = tierOf(opts.route);
+    const r = await generateText({
+      model: ai.model(tier),
+      system: opts.system,
+      prompt: opts.user,
+      output: Output.object({ schema: opts.schema }),
+      maxOutputTokens: opts.route.maxTokens,
+    });
+    const input = r.totalUsage.inputTokens ?? 0;
+    const output = r.totalUsage.outputTokens ?? 0;
+    await recordUsage(deps.db, {
+      route: opts.routeName,
+      model: ai.modelIds[tier],
+      inputTokens: input,
+      outputTokens: output,
+      cacheReadTokens: r.totalUsage.inputTokenDetails?.cacheReadTokens ?? 0,
+      cacheWriteTokens: 0,
+      costUsd: aiCostUsd(ai, input, output),
+    });
+    if (r.output == null) throw new Error(`no structured output (finish=${r.finishReason})`);
+    return r.output as z.infer<S>;
+  }
+
   const res = await deps.client.beta.messages.parse({
     model: modelFor(deps.client, opts.route.model),
     max_tokens: opts.route.maxTokens,
@@ -59,4 +86,20 @@ export async function structured<S extends z.ZodType>(
   if (res.stop_reason === "refusal") throw new Error("model declined");
   if (res.parsed_output == null) throw new Error(`no structured output (stop_reason=${res.stop_reason})`);
   return res.parsed_output as z.infer<S>;
+}
+
+/** One tiny real request, for the dashboard's "Test connection" button. Returns a short description. */
+export async function testConnection(client: ClaudeClient): Promise<string> {
+  const started = Date.now();
+  if (client.ai) {
+    const r = await generateText({ model: client.ai.model("fast"), prompt: "Reply with: ok", maxOutputTokens: 16 });
+    return `${providerOf(client).label} answered in ${Date.now() - started} ms${r.text ? ` ("${r.text.trim().slice(0, 20)}")` : ""}.`;
+  }
+  const r = await client.beta.messages.create({
+    model: modelFor(client, ROUTES.classify.model),
+    max_tokens: 16,
+    output_config: { effort: "low" },
+    messages: [{ role: "user", content: "Reply with: ok" }],
+  });
+  return `${providerOf(client).label} answered in ${Date.now() - started} ms (${r.model}).`;
 }

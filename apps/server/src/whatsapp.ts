@@ -12,6 +12,7 @@ import type { DB } from "@steward/core";
 import {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   type WAMessage,
   type WASocket,
   isJidBroadcast,
@@ -28,6 +29,7 @@ import { chunkText } from "./bot.ts";
 import { type ButtonDeps, handleButton } from "./buttons.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { clearPgAuthState, usePgAuthState } from "./integrations/whatsapp-auth.ts";
+import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
 
 export interface WhatsAppStatus {
   state: "off" | "unlinked" | "linking" | "connecting" | "open" | "error";
@@ -51,6 +53,10 @@ export interface WhatsAppDeps {
   ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   buttons: ButtonDeps;
   onChange?: () => void;
+  /** Voice notes: audio → transcript (throws VoiceError with a user-facing message). Absent = off. */
+  transcribe?: (audio: Uint8Array, seconds: number) => Promise<string>;
+  /** For tests: download a message's media. */
+  downloadAudio?: (m: WAMessage) => Promise<Uint8Array>;
 }
 
 const LINK_WINDOW = 5 * 60_000;
@@ -284,6 +290,21 @@ export class WhatsAppRuntime {
     }
     this.ownerJid = jid;
     const msg = m.message;
+    if (msg.audioMessage) {
+      await sock.readMessages([m.key]).catch(() => {});
+      if (!this.deps.transcribe) return this.say("Voice notes are off. Turn them on in the dashboard: Connectors → Voice notes.");
+      if (this.ownerJid) await sock.sendPresenceUpdate("composing", this.ownerJid).catch(() => {});
+      try {
+        const audio = this.deps.downloadAudio ? await this.deps.downloadAudio(m) : new Uint8Array(await downloadMediaMessage(m, "buffer", {}));
+        const transcript = await this.deps.transcribe(audio, Number(msg.audioMessage.seconds ?? 0));
+        this.options = undefined;
+        await this.agent(sock, voiceText(transcript), heardLine(transcript));
+      } catch (err) {
+        await this.say(err instanceof VoiceError ? err.message : "I couldn't get that voice note. Could you send it again, or type it?");
+      }
+      this.deps.onChange?.();
+      return;
+    }
     const text = (msg.conversation ?? msg.extendedTextMessage?.text ?? msg.imageMessage?.caption ?? msg.videoMessage?.caption ?? "").trim();
     await sock.readMessages([m.key]).catch(() => {});
     if (!text) {
@@ -322,10 +343,10 @@ export class WhatsAppRuntime {
     await this.agent(sock, text);
   }
 
-  private async agent(sock: WASocket, text: string) {
+  private async agent(sock: WASocket, text: string, prefix?: string) {
     if (this.ownerJid) await sock.sendPresenceUpdate("composing", this.ownerJid).catch(() => {});
     const reply = await this.deps.onText(text);
-    await this.say(reply);
+    await this.say(prefix ? `${prefix}\n\n${reply}` : reply);
   }
 
   private async say(text: string) {
