@@ -52,6 +52,28 @@ export interface Task {
   updatedAt: string;
 }
 
+export type ReminderStatus = "pending" | "sent" | "done" | "cancelled" | "missed";
+/** A reminder (fires at an exact minute; kind "prompt" = Steward answers the instruction then). */
+export interface Reminder {
+  id: string;
+  text: string;
+  fireAt: string;
+  recurrence: string | null;
+  seriesId: string | null;
+  taskId: string | null;
+  kind: "message" | "prompt";
+  status: ReminderStatus;
+  claimedAt: string | null;
+  deliveredAt: string | null;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+}
+export interface RemindersOverview {
+  upcoming: Reminder[];
+  recent: Reminder[];
+}
+
 export interface Goal {
   id: string;
   title: string;

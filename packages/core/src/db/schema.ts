@@ -317,6 +317,41 @@ export const schedulePins = pgTable(
   (t) => [index("schedule_pins_date_idx").on(t.date)],
 );
 
+// ---------- Reminders (fire at an exact minute, with a run ledger) ----------
+/** message = send the text as is · prompt = at fire time, Steward answers the stored instruction. */
+export const REMINDER_KINDS = ["message", "prompt"] as const;
+/**
+ * pending = waiting to fire · sent = claimed for dispatch (delivered once delivered_at is set; a
+ * claim without delivered_at is an unknown outcome and is never re-sent automatically) · done =
+ * handled (button, snooze, or a prompt with nothing to report) · cancelled · missed = too late to
+ * send, or the send failed.
+ */
+export const REMINDER_STATUSES = ["pending", "sent", "done", "cancelled", "missed"] as const;
+export type ReminderKind = (typeof REMINDER_KINDS)[number];
+export type ReminderStatus = (typeof REMINDER_STATUSES)[number];
+export const reminders = pgTable(
+  "reminders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    text: text("text").notNull(),
+    fireAt: ts("fire_at").notNull(),
+    /** Same grammar as tasks ("daily", "weekdays", "weekly:MO,TH", "monthly:15"). Each occurrence is its own row. */
+    recurrence: text("recurrence"),
+    /** Occurrences of one recurring reminder (and snoozed copies) share the first row's id. */
+    seriesId: uuid("series_id"),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    kind: text("kind", { enum: REMINDER_KINDS }).notNull().default("message"),
+    status: text("status", { enum: REMINDER_STATUSES }).notNull().default("pending"),
+    // Run ledger
+    claimedAt: ts("claimed_at"),
+    deliveredAt: ts("delivered_at"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("reminders_status_fire_idx").on(t.status, t.fireAt), index("reminders_series_idx").on(t.seriesId)],
+);
+
 // ---------- Check-ins (morning / evening) ----------
 export const checkIns = pgTable("check_ins", {
   id: uuid("id").primaryKey().defaultRandom(),

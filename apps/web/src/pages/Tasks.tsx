@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Circle, Plus, Repeat, X } from "lucide-react";
+import { AlarmClock, Check, Circle, Plus, Repeat, X } from "lucide-react";
 import { useState } from "react";
-import { Badge, Button, Card, Empty, ErrorNote, Input, PageHeader, Select, Spinner, cn } from "../components/ui.tsx";
-import { type Overview, type Task, type TaskKind, api } from "../lib/api.ts";
+import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, cn } from "../components/ui.tsx";
+import { type Overview, type Reminder, type RemindersOverview, type Task, type TaskKind, api } from "../lib/api.ts";
 import { dayTime } from "../lib/format.ts";
 
 const TABS = [
@@ -131,6 +131,72 @@ export function Tasks() {
           </ul>
         )}
       </Card>
+
+      <Reminders tz={tz} />
     </>
+  );
+}
+
+const REMINDER_STATUS: Record<Reminder["status"], { label: string; tone: "good" | "warn" | "bad" | "neutral" | "info" }> = {
+  pending: { label: "upcoming", tone: "info" },
+  sent: { label: "sent", tone: "good" },
+  done: { label: "done", tone: "neutral" },
+  cancelled: { label: "cancelled", tone: "neutral" },
+  missed: { label: "missed", tone: "bad" },
+};
+
+/** Reminders fire at their exact minute (set them in chat: "remind me at 5pm…"). */
+function Reminders({ tz }: { tz: string }) {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({ queryKey: ["reminders"], queryFn: () => api.get<RemindersOverview>("/api/reminders") });
+  const cancel = useMutation({
+    mutationFn: (id: string) => api.post(`/api/reminders/${id}/cancel`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["reminders"] }),
+  });
+  const rows = [...(data?.upcoming ?? []), ...(data?.recent ?? [])];
+
+  return (
+    <Card className="mt-5">
+      <CardTitle icon={<AlarmClock className="size-4" />}>Reminders</CardTitle>
+      {isLoading ? (
+        <Spinner />
+      ) : error ? (
+        <ErrorNote error={error} />
+      ) : !rows.length ? (
+        <Empty>No reminders. Ask Steward: "remind me at 5pm to call Mum".</Empty>
+      ) : (
+        <ul className="-mx-5 divide-y divide-stone-100 dark:divide-stone-800">
+          {rows.map((r) => {
+            const unknown = r.status === "sent" && !r.deliveredAt;
+            const st = unknown ? { label: "outcome unknown", tone: "warn" as const } : REMINDER_STATUS[r.status];
+            return (
+              <li key={r.id} className="flex items-center gap-3 px-5 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className={cn("text-sm", r.status !== "pending" && "text-stone-500 dark:text-stone-400")}>{r.text}</p>
+                  <p className="flex flex-wrap items-center gap-x-2 text-xs text-stone-500 dark:text-stone-400">
+                    <span>{dayTime(r.fireAt, tz)}</span>
+                    {r.recurrence && (
+                      <span className="inline-flex items-center gap-1">
+                        <Repeat className="size-3" />
+                        {r.recurrence}
+                      </span>
+                    )}
+                    {r.kind === "prompt" && <span>Steward answers it</span>}
+                    {r.lastError && r.status !== "pending" && <span>{r.lastError}</span>}
+                  </p>
+                </div>
+                <Badge tone={st.tone}>{st.label}</Badge>
+                {r.status === "pending" && (
+                  <button onClick={() => cancel.mutate(r.id)} className="text-stone-300 hover:text-red-500" aria-label="Cancel reminder" disabled={cancel.isPending}>
+                    <X className="size-4" />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <ErrorNote error={cancel.error} />
+    </Card>
   );
 }

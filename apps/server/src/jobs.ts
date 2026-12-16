@@ -5,6 +5,7 @@
  *   ritual-evening    user's evening check-out time
  *   calendar-sync     every 10 min when Google is connected
  *   schedules-sync    every 15 min — re-applies ritual times after the user changes them
+ *   reminders-fire    every minute — sends due reminders on time (no model call for plain ones)
  */
 import {
   type ClaudeClient,
@@ -21,6 +22,8 @@ import {
 import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
 import { dueRecallCards, recallOffersOn, syncRecallCards } from "@steward/core";
 import { recallQuestion } from "./buttons.ts";
+import { runReminders } from "./reminders.ts";
+import { runReminderPrompt } from "@steward/brain";
 import { reflectOnMemory } from "@steward/brain";
 import { summariseRecentDays } from "@steward/brain";
 import { TZDate } from "@date-fns/tz";
@@ -48,6 +51,7 @@ export const QUEUES = {
   reflect: "memory-reflect",
   digest: "discovery-digest",
   maintenance: "maintenance",
+  reminders: "reminders-fire",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -239,6 +243,21 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     });
     if (days.some((d) => d.saved)) deps.onChange?.();
     log.info({ pruned: await pruneActivity(deps.db, now), memory: await maintainMemory(deps.db, now) }, "maintenance");
+  });
+
+  await boss.schedule(QUEUES.reminders, "* * * * *");
+  await boss.work(QUEUES.reminders, async () => {
+    const r = await runReminders({
+      db: deps.db,
+      notifier: deps.notifier,
+      log,
+      onChange: deps.onChange,
+      prompt: (rem, at) => {
+        const { dailyBudgetUsd, proactiveBudgetUsd } = deps.limits();
+        return runReminderPrompt({ db: deps.db, client: deps.client, dailyBudgetUsd, proactiveBudgetUsd }, rem.text, at);
+      },
+    });
+    if (r.sent || r.silent || r.failed || r.missed || r.unknown) log.info(r, "reminders");
   });
 
   log.info("background jobs started");
