@@ -37,7 +37,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { type Captured, URL_RE } from "./capture.ts";
-import { handleButton } from "./buttons.ts";
+import { handleButton, startQuiz } from "./buttons.ts";
 import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
 import { keyboard } from "./notifier.ts";
 
@@ -107,6 +107,7 @@ Shortcuts:
 /pause: stop all proactive messages (/back resumes)
 /tasks: top open tasks
 /learn: your learning tracks and queue · /digest: this week's picks
+/quiz: quick recall of your takeaways (spaced repetition)
 Share any link to save it for learning.
 /login: open the dashboard`;
 
@@ -300,10 +301,15 @@ export function createBot(deps: BotDeps): Bot {
     return ctx.reply(lines.join("\n"), first ? { reply_markup: { inline_keyboard: [[{ text: `▶ Start: ${first.title.slice(0, 30)}`, callback_data: `l:${shortId(first.id)}:start` }]] } } : {});
   });
 
+  bot.command("quiz", async (ctx) => {
+    const r = await startQuiz(deps.db, now());
+    for (const reply of r.replies) await ctx.reply(reply.text, reply.buttons ? { reply_markup: keyboard(reply.buttons) } : {});
+  });
+
   // ---------- Buttons ----------
   bot.on("callback_query:data", async (ctx) => {
     const r = await handleButton({ db: deps.db, tz, decideApproval: deps.decideApproval }, ctx.callbackQuery.data, now());
-    await ctx.answerCallbackQuery({ text: r.toast.slice(0, 190) });
+    await ctx.answerCallbackQuery(r.toast ? { text: r.toast.slice(0, 190) } : undefined);
     // One press per message: remove the keyboard so a button can't run twice.
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     for (const reply of r.replies) await ctx.reply(reply.text, reply.buttons ? { reply_markup: keyboard(reply.buttons) } : {});

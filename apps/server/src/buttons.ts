@@ -4,7 +4,18 @@
  */
 import {
   type DB,
+  type DueRecallCard,
+  RECALL_RATINGS,
   addMinutesTo,
+  dueRecallCards,
+  formatInterval,
+  getRecallCard,
+  previewRecallIntervals,
+  reviewRecallCard,
+  shortId,
+  shortInterval,
+  suspendRecallCard,
+  syncRecallCards,
   completeTask,
   createTask,
   endMode,
@@ -182,6 +193,10 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
     toast = action === "ok" ? "👍 Plan locked in" : "Tell me what to change";
     if (action === "edit") follow = undefined;
     if (action === "edit") replies.push({ text: "What should change? e.g. \"swap the proposal for errands\" or \"I only have the afternoon\"." });
+  } else if (kind === "q" && ref && action) {
+    const r = await recallButton(deps.db, ref, action, arg === "n", at);
+    toast = r.toast;
+    replies.push(...r.replies);
   } else if (kind === "f" && ref && action) {
     const minutes = Number(arg) || 30;
     const until = addMinutesTo(at, minutes);
@@ -202,4 +217,55 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
   }
 
   return { toast, replies, follow };
+}
+
+// ---------- Spaced recall (deterministic, no model call) ----------
+const RATING_LABEL = { again: "😵 Again", hard: "😬 Hard", good: "🙂 Good", easy: "😎 Easy" } as const;
+
+/** A recall question with a "Show answer" button. `chain` = after rating, ask the next due card (/quiz). */
+export function recallQuestion(card: Pick<DueRecallCard, "id" | "prompt" | "itemTitle">, chain = false): { text: string; buttons: Button[][] } {
+  const ref = shortId(card.id);
+  const from = card.prompt.includes(card.itemTitle) ? "" : `\n(from “${card.itemTitle}”)`;
+  return { text: `🧠 Quick recall\n${card.prompt}${from}`, buttons: [[{ text: "👀 Show answer", data: `q:${ref}:show${chain ? ":n" : ""}` }]] };
+}
+
+/** /quiz on either channel: the most overdue card, then one after another until none are due. */
+export async function startQuiz(db: DB, at: Date): Promise<ButtonResult> {
+  await syncRecallCards(db, at);
+  const [next] = await dueRecallCards(db, at, 1);
+  if (!next) return { toast: "", replies: [{ text: "🧠 Nothing to recall right now. Cards come from your takeaways: finish something and tell me one thing you'll remember." }] };
+  return { toast: "", replies: [recallQuestion(next, true)] };
+}
+
+async function recallButton(db: DB, ref: string, action: string, chain: boolean, at: Date): Promise<Pick<ButtonResult, "toast" | "replies">> {
+  if (ref === "-" && action === "next") return startQuiz(db, at);
+  const card = await getRecallCard(db, ref).catch(() => null);
+  if (!card) return { toast: "That card no longer exists.", replies: [] };
+  const n = chain ? ":n" : "";
+  if (action === "show") {
+    const days = await previewRecallIntervals(card, at);
+    return {
+      toast: "",
+      replies: [
+        {
+          text: `💡 ${card.answer}\n\nHow well did you remember it?`,
+          buttons: [
+            RECALL_RATINGS.map((r, i) => ({ text: `${RATING_LABEL[r]} · ${shortInterval(days[r])}`, data: `q:${ref}:${i + 1}${n}` })),
+            [{ text: "🚫 Stop asking this one", data: `q:${ref}:x` }],
+          ],
+        },
+      ],
+    };
+  }
+  if (action === "x") {
+    await suspendRecallCard(db, card.id, true, at);
+    return { toast: "🚫 I won't ask that one again", replies: [] };
+  }
+  const rating = RECALL_RATINGS[Number(action) - 1];
+  if (!rating) return { toast: "Unknown rating", replies: [] };
+  const r = await reviewRecallCard(db, card.id, rating, at);
+  const toast = r.lapsed || rating === "again" ? `🔁 I'll ask again in ${formatInterval(r.intervalDays)}` : `✅ Next review in ${formatInterval(r.intervalDays)}`;
+  if (!chain) return { toast, replies: [] };
+  const [next] = await dueRecallCards(db, at, 1);
+  return { toast, replies: [next ? recallQuestion(next, true) : { text: "🎉 That's everything due. Nicely done." }] };
 }

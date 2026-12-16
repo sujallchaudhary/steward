@@ -415,6 +415,30 @@ export const learningItems = pgTable(
   (t) => [index("learning_items_status_idx").on(t.status), uniqueIndex("learning_items_url_uq").on(t.url)],
 );
 
+// ---------- Spaced recall (FSRS flashcards, one per learning item with a takeaway) ----------
+/** The ts-fsrs card minus its dates (those live in `due_at` / `last_review_at` as real timestamps). */
+export type RecallFsrsState = Record<string, number | string | boolean | null>;
+export const recallCards = pgTable(
+  "recall_cards",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    learningItemId: uuid("learning_item_id")
+      .notNull()
+      .references(() => learningItems.id, { onDelete: "cascade" }),
+    prompt: text("prompt").notNull(),
+    answer: text("answer").notNull(),
+    fsrs: jsonb("fsrs").$type<RecallFsrsState>().notNull(),
+    dueAt: ts("due_at").notNull(),
+    lastReviewAt: ts("last_review_at"),
+    /** 1 Again · 2 Hard · 3 Good · 4 Easy. */
+    lastRating: integer("last_rating"),
+    suspendedAt: ts("suspended_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("recall_cards_item_uq").on(t.learningItemId), index("recall_cards_due_idx").on(t.dueAt)],
+);
+
 // ---------- Discovery (feeds → weekly digest) ----------
 export const feeds = pgTable("feeds", {
   id: uuid("id").primaryKey().defaultRandom(),
