@@ -135,7 +135,7 @@ describe("scheduler known limitations", () => {
     expect(r.unscheduled).toEqual([]);
   });
 
-  it.fails("night owls: a priority's pull toward the morning outweighs a high-energy evening", () => {
+  it("night owls: a high-energy evening beats a low-energy morning for demanding work (fixed: earliness capped at 4 h)", () => {
     // Priorities lose 0.5 per hour of delay; 13 hours later outweighs high (+3) vs low (-2) energy fit.
     const owl = (m: number): Energy => (m >= h(20) ? "high" : m < h(12) ? "low" : "medium");
     const r = buildDaySchedule(day({ from: h(7), range: { start: h(7), end: h(23) }, energyAt: owl, items: [item({ key: "Write", minutes: 90, kind: "priority", energy: "high", rank: 0 })] }));

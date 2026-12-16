@@ -108,3 +108,20 @@ describe("scheduling tools", () => {
     expect(un).toContain("Keep free (pinned)");
   });
 });
+
+describe("quiz in conversation", () => {
+  it("asks without revealing, then checks and grades the card", async () => {
+    const { addLearningItem, updateLearningItem } = await import("@steward/core");
+    const { item } = await addLearningItem(db, { title: "Spacing effect paper", type: "paper" }, now);
+    await updateLearningItem(db, item.id, { status: "done", takeaway: "Spread-out practice beats cramming." }, now);
+    now = new Date(now.getTime() + 2 * 86_400_000); // the first review is due a day later
+    const q = await run("quiz_next", {});
+    expect(q).toMatch(/takeaway from “Spacing effect paper”/);
+    expect(q).not.toMatch(/cramming/);
+    const id = q.match(/Card ([0-9a-f]{8})/)![1]!;
+    expect(await run("quiz_check", { card_id: id })).toMatch(/beats cramming/);
+    expect(await run("quiz_grade", { card_id: id, rating: "good" })).toMatch(/Next review in/);
+    expect(await run("quiz_next", { skip: [id] })).toMatch(/No cards are due|Card /);
+  });
+});
+

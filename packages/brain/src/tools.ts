@@ -13,7 +13,7 @@ import {
   retireMemory,
 } from "@steward/core";
 import { attachSchedule, buildSchedule, hhmmToMinute, minuteToHHmm, parseClockRange, pinBlock, renderSchedule, reschedule, unpinBlock } from "@steward/core";
-import { formatInterval, recallStatus } from "@steward/core";
+import { RECALL_RATINGS, dueRecallCards, formatInterval, getRecallCard, recallStatus, reviewRecallCard } from "@steward/core";
 import { ToolError } from "@anthropic-ai/sdk/lib/tools/ToolError";
 import {
   type DB,
@@ -125,7 +125,7 @@ export function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZod
 export const READ_ONLY_TOOLS = new Set([
   "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
   "list_feeds", "find_related", "read_conversation", ...CALENDAR_READ_TOOLS,
-  "recall_status",
+  "recall_status", "quiz_next", "quiz_check",
   "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status",
 ]);
 
@@ -856,6 +856,43 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
               ? `\nNothing else is open for milestone ${offer.index} "${offer.title}" of track ${shortId(offer.trackId)}: ask the user whether to mark it done (update_track complete_milestones).`
               : ""
           }`;
+        }),
+    }),
+
+    defineTool({
+      name: "quiz_next",
+      description:
+        "Start or continue a spaced-recall quiz in the conversation (\"quiz me\"): returns the next due card's question and id, never the answer. Ask the user the question, wait for their answer, then call quiz_check.",
+      inputSchema: z.object({ skip: z.array(z.string()).max(20).optional().describe("Card ids already asked in this quiz") }),
+      run: (i) =>
+        guard(async () => {
+          const due = (await dueRecallCards(db, now(), 20)).filter((c) => !(i.skip ?? []).some((s) => c.id.startsWith(s.toLowerCase())));
+          if (!due.length) return "No cards are due right now. Nice work.";
+          const c = due[0]!;
+          return `Card ${shortId(c.id)} (${due.length} due${c.trackTitle ? `, track ${c.trackTitle}` : ""}): ${c.prompt}`;
+        }),
+    }),
+
+    defineTool({
+      name: "quiz_check",
+      description: "After the user has answered a quiz question: returns the card's stored answer (their own takeaway) so you can compare kindly and say what they got right or missed. Then call quiz_grade.",
+      inputSchema: z.object({ card_id: z.string() }),
+      run: (i) =>
+        guard(async () => {
+          const c = await getRecallCard(db, i.card_id);
+          return `Their saved answer: ${c.answer}`;
+        }),
+    }),
+
+    defineTool({
+      name: "quiz_grade",
+      description:
+        "Schedule a quiz card's next review from how well the user recalled it: again (forgot), hard (struggled), good (got it), easy (instant). Use the user's own self-rating if they gave one; otherwise judge from their answer vs. the saved one.",
+      inputSchema: z.object({ card_id: z.string(), rating: z.enum(RECALL_RATINGS) }),
+      run: (i) =>
+        guard(async () => {
+          const r = await reviewRecallCard(db, i.card_id, i.rating, now());
+          return `Graded ${i.rating}. Next review in ${formatInterval(r.intervalDays)}.`;
         }),
     }),
 

@@ -138,7 +138,7 @@ describe("proactive inbox", () => {
 
 describe("usage and audit", () => {
   it("reports spend against the caps, background share, cache hits and routes", async () => {
-    const base = { model: "claude-opus-5-5", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 3000, cacheWriteTokens: 0 };
+    const base = { model: "claude-opus-5-5", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 3000, cacheWriteTokens: 0, at: now };
     await recordUsage(db, { ...base, route: "chat", costUsd: 0.3 });
     await recordUsage(db, { ...base, route: "observer", costUsd: 0.1 });
     const out = await run("usage_report", {}, { limits: () => ({ dailyBudgetUsd: 2, proactiveBudgetUsd: 0.5 }) });

@@ -147,10 +147,13 @@ export interface UsageRecord {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   costUsd: number;
+  /** When it happened (default: now in the database). Tests and replays pass their own clock. */
+  at?: Date;
 }
 
 export async function recordUsage(db: DB, u: UsageRecord): Promise<void> {
-  await db.insert(llmUsage).values(u);
+  const { at, ...row } = u;
+  await db.insert(llmUsage).values({ ...row, ...(at && { createdAt: at }) });
 }
 
 /** Estimated LLM spend (USD) since `since`, optionally only for some routes. */

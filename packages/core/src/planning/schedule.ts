@@ -93,6 +93,11 @@ const FIT: Record<Energy, Record<Energy, number>> = {
 const TIGHT_DEADLINE_MIN = 180;
 /** How much each kind of work prefers earlier slots (per hour): priorities early, due items just before their deadline. */
 const EARLY: Record<ScheduleItem["kind"], number> = { priority: 0.5, due: 0.15, task: 0.2, learning: 0.1 };
+/**
+ * "Earlier is better" stops counting after this many hours, so a night owl's high-energy evening
+ * can beat a low-energy morning (13 hours × 0.5 used to outweigh any energy fit).
+ */
+const EARLY_CAP_HOURS = 4;
 
 const free = (taken: Span[], start: number, minutes: number) => !taken.some(([a, b]) => start < b && start + minutes > a);
 
@@ -159,6 +164,15 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
   let freeMinutes = 0;
   for (let s = from; s < end; s += SLOT_MINUTES) if (free(taken, s, SLOT_MINUTES)) freeMinutes += Math.min(SLOT_MINUTES, end - s);
 
+  // How well a stretch suits work of this energy: the average fit over its 15-minute slots
+  // (judging only the midpoint let a block straddle a dip as long as its middle was good).
+  const fitOver = (energy: Energy, start: number, minutes: number) => {
+    let sum = 0;
+    let n = 0;
+    for (let m = start; m < start + minutes; m += SLOT_MINUTES, n++) sum += FIT[energy][input.energyAt(m)];
+    return n ? sum / n : 0;
+  };
+
   const unscheduled: ScheduleResult["unscheduled"] = [];
   // Tight deadlines (within 3 hours) first, so a priority can't take the only slot before them;
   // everything else by rank. "Due by tonight" isn't urgent and shouldn't grab prime time.
@@ -183,11 +197,10 @@ export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
         const padded = free(taken, s - buffer, part.minutes + 2 * buffer);
         const finish = s + part.minutes;
         if (part.dueMinute !== undefined && finish + rest > part.dueMinute) continue;
-        const mid = s + Math.floor(part.minutes / 2);
         const hoursLater = (s - from) / 60;
         const score =
-          FIT[part.energy][input.energyAt(mid)] -
-          hoursLater * EARLY[part.kind] -
+          fitOver(part.energy, s, part.minutes) -
+          Math.min(hoursLater, EARLY_CAP_HOURS) * EARLY[part.kind] -
           (padded ? 0 : 1.5); // back-to-back with no breathing room is a last resort
         if (!best || score > best.score) best = { start: s, score };
         if (earliestFirst) break;
