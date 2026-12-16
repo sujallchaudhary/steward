@@ -15,7 +15,13 @@ import {
   TASK_KINDS,
   TASK_STATUSES,
   CATEGORY_IDS,
-  DETECTOR_TYPES,
+  MATTER_TYPES,
+  addWatchItem,
+  archiveWatchItem,
+  heartbeatSettings,
+  heartbeatsSince,
+  listWatchItems,
+  recentHeartbeats,
   addFeed,
   listFeeds,
   removeFeed,
@@ -648,6 +654,22 @@ export function createHttpApp(deps: HttpDeps) {
     );
   });
 
+  // Reflective heartbeat: recent beats (outcome, time, cost) and the watch list.
+  api.get("/heartbeats", async (c) => {
+    const p = await getProfile(deps.db);
+    const dayStart = localToDate(localDate(now(), p.timezone), "00:00", p.timezone);
+    return c.json({ ...heartbeatSettings(p.settings), today: await heartbeatsSince(deps.db, dayStart), beats: await recentHeartbeats(deps.db, 20) });
+  });
+  api.get("/watch", async (c) => c.json(await listWatchItems(deps.db, { includeArchived: Boolean(c.req.query("all")) })));
+  api.post("/watch", async (c) => {
+    const { text } = await body(c, z.object({ text: z.string().min(3).max(300) }));
+    const item = await addWatchItem(deps.db, { text, source: "dashboard" }, now()).catch((err: Error) => {
+      throw new HttpError(400, err.message);
+    });
+    return c.json(item, 201);
+  });
+  api.post("/watch/:id/archive", async (c) => c.json(await archiveWatchItem(deps.db, c.req.param("id"), now())));
+
   api.get("/usage", async (c) => {
     const days = Math.min(Number(c.req.query("days")) || 14, 90);
     const tz = (await getProfile(deps.db)).timezone;
@@ -691,7 +713,7 @@ export function createHttpApp(deps: HttpDeps) {
             weeklyReviewTime: hhmm,
             digestDay: z.number().int().min(0).max(6),
             digestTime: hhmm,
-            mutedNudgeTypes: z.array(z.enum(DETECTOR_TYPES)),
+            mutedNudgeTypes: z.array(z.enum(MATTER_TYPES)),
             // Rhythm overrides: null clears one and lets Steward learn it again.
             lunchStart: hhmm.nullable(),
             lunchMinutes: z.number().int().min(10).max(180).nullable(),
@@ -699,6 +721,9 @@ export function createHttpApp(deps: HttpDeps) {
             // Spaced recall: reviews per day and the recall probability FSRS aims for.
             recallDailyCap: z.number().int().min(1).max(100),
             recallRetention: z.number().min(RETENTION_RANGE.min).max(RETENTION_RANGE.max),
+            // Reflective heartbeat: on/off and beats per day (≤ 6).
+            reflectiveCheckins: z.boolean(),
+            maxBeatsPerDay: z.number().int().min(1).max(6),
           })
           .partial()
           .optional(),

@@ -10,6 +10,7 @@
 import {
   reshuffleIfSlipped,
   DETECTOR_TYPES,
+  HEARTBEAT_MATTER_TYPE,
   type Matter,
   buildDayContext,
   decideDelivery,
@@ -54,7 +55,7 @@ export interface ObserverDeps extends LlmDeps {
 }
 
 /** Spend that counts against the proactive allowance. */
-export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect", "conversation_checkpoint", "day_summary", "reminder_prompt"];
+export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect", "conversation_checkpoint", "day_summary", "reminder_prompt", "heartbeat"];
 const SCREEN_THRESHOLD = 0.35;
 
 export interface TickReport {
@@ -164,6 +165,17 @@ export async function observerTick(deps: ObserverDeps, now = (deps.now ?? (() =>
       if (delivery.action === "hold") {
         await holdMatter(db, m.id, new Date(now.getTime() + 86_400_000));
         report.held.push(`${m.key} (${delivery.reason})`);
+        continue;
+      }
+
+      // 3b. Reflective heartbeat findings (heartbeat.ts) already carry the fast model's judgement and
+      //     message: no screen, no second model call. Delivery rules above still applied.
+      if (m.type === HEARTBEAT_MATTER_TYPE) {
+        const text = (m.prepared ?? m.summary).trim();
+        const messageId = await deps.notify.send(text, buttonsFor(m));
+        await markOffered(db, m, text, now, messageId);
+        interrupts++;
+        report.sent.push(m.key);
         continue;
       }
 

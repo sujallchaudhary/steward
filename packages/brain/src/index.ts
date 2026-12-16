@@ -21,3 +21,5 @@ export * from "./reminders.ts";
 export * from "./tools-reminders.ts";
 export * from "./trace.ts";
 export * from "./recall-cards.ts";
+export * from "./heartbeat.ts";
+export * from "./tools-watch.ts";

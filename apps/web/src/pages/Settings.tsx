@@ -5,6 +5,7 @@ import { Button, Card, CardTitle, ErrorNote, Input, PageHeader, Spinner, Textare
 import { type Rhythm, type Settings as S, type SettingsResponse, api } from "../lib/api.ts";
 import { hhmm } from "../lib/format.ts";
 import { ConfigForm } from "../components/ConfigForm.tsx";
+import { ReflectiveSettings } from "../components/Reflective.tsx";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -193,6 +194,7 @@ export function Settings() {
             </Field>
           </div>
         </Card>
+        <ReflectiveSettings s={s} setS={setS} />
         <Card>
           <CardTitle>AI spending limits</CardTitle>
           <p className="text-sm text-stone-500 dark:text-stone-400">

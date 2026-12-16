@@ -223,3 +223,26 @@ describe("help in the dashboard chat", () => {
   });
 });
 
+
+describe("reflective check-ins API", () => {
+  it("toggles check-ins, manages the watch list (archive, never delete) and lists beats", async () => {
+    const cookie = await login();
+    const json = { cookie, "content-type": "application/json" };
+    const patched = await app.request("/api/settings", { method: "PATCH", headers: json, body: JSON.stringify({ settings: { reflectiveCheckins: false, maxBeatsPerDay: 3, mutedNudgeTypes: ["heartbeat"] } }) });
+    expect(patched.status).toBe(200);
+    expect((await app.request("/api/settings", { method: "PATCH", headers: json, body: JSON.stringify({ settings: { maxBeatsPerDay: 9 } }) })).status).toBe(400);
+    const beats = (await (await app.request("/api/heartbeats", { headers: { cookie } })).json()) as { enabled: boolean; maxPerDay: number; today: number; beats: unknown[] };
+    expect(beats).toEqual({ enabled: false, maxPerDay: 3, today: 0, beats: [] });
+
+    const added = await app.request("/api/watch", { method: "POST", headers: json, body: JSON.stringify({ text: "Call mom this week" }) });
+    expect(added.status).toBe(201);
+    const item = (await added.json()) as { id: string; source: string };
+    expect(item.source).toBe("dashboard");
+    expect((await app.request(`/api/watch/${item.id}/archive`, { method: "POST", headers: json })).status).toBe(200);
+    expect(await (await app.request("/api/watch", { headers: { cookie } })).json()).toEqual([]);
+    const all = (await (await app.request("/api/watch?all=1", { headers: { cookie } })).json()) as Array<{ active: boolean }>;
+    expect(all).toHaveLength(1);
+    expect(all[0]!.active).toBe(false);
+    await updateProfile(db, { settings: { reflectiveCheckins: true, maxBeatsPerDay: 6, mutedNudgeTypes: [] } });
+  });
+});
