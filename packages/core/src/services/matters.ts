@@ -11,6 +11,7 @@ import type { DB } from "../db/client.ts";
 import { type MatterImpact, type ModeKind, matters, nudges } from "../db/schema.ts";
 import { type QuietHours, isQuietTime, nextDeliveryTime } from "../planning/quiet.ts";
 import { resolveId } from "./ids.ts";
+import { completeTask } from "./tasks.ts";
 
 export type Matter = typeof matters.$inferSelect;
 
@@ -131,6 +132,26 @@ export async function respondToMatter(db: DB, idOrPrefix: string, action: Matter
     .set({ response, respondedAt: now })
     .where(and(eq(nudges.matterId, id), sql`${nudges.respondedAt} is null`));
   return row!;
+}
+
+/**
+ * The user's answer to a nudge, the same from a chat button, the dashboard or a chat request:
+ * done also completes the linked task; not_useful records the feedback and dismisses it.
+ */
+export type MatterAnswer = "done" | "not_useful" | "dismiss" | { snoozeMinutes: number };
+
+export async function answerMatter(db: DB, idOrPrefix: string, answer: MatterAnswer, now: Date): Promise<Matter> {
+  const id = await resolveId(db, matters, matters.id, idOrPrefix);
+  if (answer === "done") {
+    const [m] = await db.select({ taskId: matters.taskId }).from(matters).where(eq(matters.id, id));
+    if (m?.taskId) await completeTask(db, m.taskId, now);
+    return respondToMatter(db, id, "done", now);
+  }
+  if (answer === "not_useful") {
+    await respondToMatter(db, id, "not_useful", now);
+    return respondToMatter(db, id, "dismiss", now);
+  }
+  return respondToMatter(db, id, answer, now);
 }
 
 /** Unsolicited messages sent since `since` (rituals excluded). */

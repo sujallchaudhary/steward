@@ -7,7 +7,7 @@
  * scope: "read" exposes only read tools; "full" adds writes. Memory-writing tools are never exposed
  * (see NOT_FOR_MCP). Every call goes through the same audit log as the Telegram agent.
  */
-import { NOT_FOR_MCP, READ_ONLY_TOOLS, type ToolContext, buildTools } from "@steward/brain";
+import { NOT_FOR_MCP, type OpsContext, READ_ONLY_TOOLS, type ToolContext, buildTools } from "@steward/brain";
 import { type DB, authenticateDevice } from "@steward/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -22,6 +22,8 @@ export interface McpDeps {
   now?: () => Date;
   capture?: ToolContext["capture"];
   recommend?: ToolContext["recommend"];
+  /** Read-only server info (usage caps, connector health). Never the acting ops callbacks. */
+  ops?: Pick<OpsContext, "limits" | "connections">;
   onChange?: () => void;
 }
 
@@ -48,7 +50,7 @@ export function createMcpApp(deps: McpDeps) {
     if (!h || h.window !== window) hits.set(device.id, { window, n: 1 });
     else if (++h.n > 120) return c.json({ error: "rate limited" }, 429);
 
-    const ctx: ToolContext = { db: deps.db, now, capture: device.scope === "full" ? deps.capture : undefined, recommend: device.scope === "full" ? deps.recommend : undefined };
+    const ctx: ToolContext = { db: deps.db, now, capture: device.scope === "full" ? deps.capture : undefined, recommend: device.scope === "full" ? deps.recommend : undefined, ops: { limits: deps.ops?.limits, connections: deps.ops?.connections } };
     const server = new McpServer(
       { name: "steward", version: "1.0.0" },
       { instructions: "Steward is the user's personal chief of staff: tasks, promises, goals, today's plan, learning queue, notes and time tracking. Use absolute dates. Tools return compact text with 8-char ids." },
