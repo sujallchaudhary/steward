@@ -551,6 +551,43 @@ export interface Schedule {
   from: number;
 }
 
+// ---------- The week ahead (GET /api/outlook) ----------
+export interface OutlookUnscheduled {
+  key: string;
+  title: string;
+  minutes: number;
+  reason: string;
+  taskId?: string;
+}
+export interface OutlookDay {
+  /** Local date "YYYY-MM-DD". Tentative: never on the calendar. */
+  date: string;
+  blocks: ScheduleBlock[];
+  unscheduled: OutlookUnscheduled[];
+  freeMinutes: number;
+  plannedMinutes: number;
+}
+export type RiskStatus = "on_track" | "at_risk" | "wont_fit";
+export interface DeadlineRisk {
+  taskId: string;
+  title: string;
+  due: string;
+  status: RiskStatus;
+  remainingMin: number;
+  focusedMin: number;
+  freeBeforeMin: number;
+  demandBeforeMin: number;
+  slackMin: number;
+  firstSlot?: { date: string; minute: number };
+}
+export interface Outlook {
+  today: { date: string; plannedMinutes: number; freeMinutes: number; unscheduled: Schedule["unscheduled"] } | null;
+  days: OutlookDay[];
+  wontFit: Array<OutlookUnscheduled & { date: string }>;
+  computedAt: string;
+  risks: DeadlineRisk[];
+}
+
 // ---------- Spaced recall ----------
 export type RecallRating = "again" | "hard" | "good" | "easy";
 export interface DueRecallCard {

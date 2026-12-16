@@ -4,6 +4,7 @@ import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourg
 import { Chat } from "../components/Chat.tsx";
 import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
 import { PendingApprovals } from "../components/Approvals.tsx";
+import { RiskBadge, ThisWeek, useRisks } from "../components/Week.tsx";
 import { Link } from "../lib/router.tsx";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Spinner, cn } from "../components/ui.tsx";
 import { type Overview, type RhythmSource, type Schedule, type Task, api } from "../lib/api.ts";
@@ -229,6 +230,7 @@ function Briefing({ o, children }: { o: Overview; children: React.ReactNode }) {
 
 function TaskLine({ t, tz }: { t: Task; tz: string }) {
   const qc = useQueryClient();
+  const risk = useRisks().get(t.id);
   const done = useMutation({
     mutationFn: () => api.patch(`/api/tasks/${t.id}`, { status: "done" }),
     onSuccess: () => qc.invalidateQueries(),
@@ -239,7 +241,7 @@ function TaskLine({ t, tz }: { t: Task; tz: string }) {
         {done.isPending ? <CheckCircle2 className="size-4 text-emerald-600" /> : <Circle className="size-4" />}
       </button>
       <div className="min-w-0">
-        <p className="text-sm">{t.title}</p>
+        <p className="flex flex-wrap items-center gap-2 text-sm">{t.title}<RiskBadge risk={risk} /></p>
         <p className="text-xs text-stone-500 dark:text-stone-400">
           {t.kind === "commitment" ? `Promise${t.person ? ` to ${t.person}` : ""}` : t.kind === "follow_up" ? `Waiting${t.person ? ` on ${t.person}` : ""}` : "Task"}
           {t.dueAt && ` · due ${dayTime(t.dueAt, tz)}`}
@@ -361,6 +363,8 @@ export function Today() {
             <Agenda o={o} />
             {reshuffle.error && <ErrorNote error={reshuffle.error} />}
           </Card>
+
+          <ThisWeek tz={tz} />
 
           {o.day.activity.trackedMinutes > 0 && (
             <Card>

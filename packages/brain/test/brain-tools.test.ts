@@ -109,6 +109,21 @@ describe("scheduling tools", () => {
   });
 });
 
+describe("schedule_outlook", () => {
+  it("shows the tentative week and deadline risk in code-built words (read-only tool)", async () => {
+    const { createTask } = await import("@steward/core");
+    const { READ_ONLY_TOOLS } = await import("../src/index.ts");
+    expect(READ_ONLY_TOOLS.has("schedule_outlook")).toBe(true);
+    now = new Date("2026-12-21T03:30:00Z"); // Mon 09:00 IST
+    await createTask(db, { title: "Grant report", estMin: 60, dueAt: new Date("2026-12-23T12:30:00Z") }, now); // Wed 18:00
+    const out = await run("schedule_outlook", {});
+    expect(out).toMatch(/^Today: no plan yet\./);
+    expect(out).toMatch(/Tue 2026-12-22 \(tentative\): \d\d:\d\d–\d\d:\d\d Grant report/);
+    expect(out.split("\n").filter((l) => l.includes("(tentative)"))).toHaveLength(6);
+    expect(out).toContain("Later days are tentative");
+  });
+});
+
 describe("quiz in conversation", () => {
   it("asks without revealing, then checks and grades the card", async () => {
     const { addLearningItem, updateLearningItem } = await import("@steward/core");

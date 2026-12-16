@@ -74,6 +74,9 @@ function nextMorning(ctx: DayContext): Date {
 export function buttonsFor(m: Pick<Matter, "id" | "type" | "taskId">): Button[][] {
   const id = m.id.slice(0, 8);
   const b = (text: string, action: string): Button => ({ text, data: `m:${id}:${action}` });
+  // Deadline risk acts on the task (buttons.ts `dl:`): plan it, move the deadline, or drop it.
+  const dl = (text: string, action: string): Button => ({ text, data: `dl:${m.taskId!.slice(0, 8)}:${action}` });
+  if (m.type === "deadline_risk" && m.taskId) return [[dl("📅 Plan it", "plan"), dl("➡ Deadline +1 day", "move"), dl("🗑 Drop", "drop")]];
   switch (m.type) {
     case "free_gap":
       return [[b("▶ Start focus", "focus"), b("☕ Break", "break"), b("🙅 Not now", "no")]];
@@ -103,7 +106,7 @@ async function prepare(deps: ObserverDeps, ctx: DayContext, m: Matter) {
     system: `You are Steward's background observer. A detector flagged a matter for the user. Decide whether it is worth interrupting them now, and prepare the work so acting on it takes seconds.
 - interrupt=false if acting now wouldn't change anything, or it is routine. Silence is the default.
 - message: one or two sentences (max 40 words) stating the concrete finding and why now. No guilt, no lectures.
-- prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: if the timetable in the data was just reshuffled, present that timetable for the rest of the day (don't invent different times) and say in one line what moved or no longer fits; otherwise a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step. For a stalled learning track: name the single next queued item and the smallest first step. For drift: no judgement at all; offer the single easiest way back in (the smallest next step of the top planned item), and make clear a break is a fine answer.
+- prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: if the timetable in the data was just reshuffled, present that timetable for the rest of the day (don't invent different times) and say in one line what moved or no longer fits; otherwise a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step. For a stalled learning track: name the single next queued item and the smallest first step. For a deadline risk: use only the numbers in the matter (never compute your own), and name the smallest way to make it fit (a block today, a later deadline, or dropping it). For drift: no judgement at all; offer the single easiest way back in (the smallest next step of the top planned item), and make clear a break is a fine answer.
 Plain text for Telegram, "•" bullets, absolute dates. Never invent facts not in the data.`,
     user: `${await memoryBlock(deps.db, ctx.profile)}
 

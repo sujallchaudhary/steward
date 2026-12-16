@@ -131,6 +131,16 @@ describe("schedule pins", () => {
     expect(((await res.json()) as { blocks: Array<{ title: string }> }).blocks.some((b) => b.title === "Gym")).toBe(false);
     expect((await app.request(`/api/schedule/pins/${pin.id}/unpin`, { method: "POST", headers: { cookie } })).status).toBe(404);
   });
+  it("serves the week ahead with deadline risk", async () => {
+    const cookie = await login();
+    const t = await createTask(db, { title: "Visa forms", estMin: 60, dueAt: new Date("2026-12-18T12:30:00Z") }, NOW);
+    const res = await app.request("/api/outlook", { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const o = (await res.json()) as { days: Array<{ date: string }>; risks: Array<{ taskId: string; status: string }>; wontFit: unknown[] };
+    expect(o.days).toHaveLength(6);
+    expect(o.days[0]!.date).toBe("2026-12-17");
+    expect(o.risks.find((r) => r.taskId === t.id)?.status).toBe("on_track");
+  });
 });
 
 describe("connectors", () => {

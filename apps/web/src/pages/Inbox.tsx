@@ -12,6 +12,7 @@ const TYPE_LABEL: Record<string, string> = {
   free_gap: "Free time",
   plan_slipping: "Plan slipping",
   goal_neglected: "Quiet goal",
+  deadline_risk: "Deadline risk",
 };
 const STATE_TONE = { offered: "accent", open: "info", snoozed: "neutral", resolved: "good", dismissed: "neutral" } as const;
 

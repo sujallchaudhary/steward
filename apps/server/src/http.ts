@@ -113,6 +113,7 @@ import {
   tracesForMessages,
 } from "@steward/core";
 import { ReminderError, cancelReminder, reminderOverview } from "@steward/core";
+import { deadlineRisks, getOutlook } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -790,6 +791,12 @@ export function createHttpApp(deps: HttpDeps) {
     if (!ctx.plan) throw new HttpError(409, "There's no plan for today yet. Run the morning brief, or tell Steward what matters today.");
     const { schedule } = await reschedule(deps.db, ctx, "reshuffled from the dashboard");
     return c.json(schedule);
+  });
+  /** The next 7 days: today (committed) + tentative later days, and deadline risk per task (Today's "This week", Tasks badges). */
+  api.get("/outlook", async (c) => {
+    const ctx = await buildDayContext(deps.db, now());
+    const [outlook, risks] = await Promise.all([getOutlook(deps.db, ctx), deadlineRisks(deps.db, ctx)]);
+    return c.json({ ...outlook, risks });
   });
   /** Unpin a block from today's timetable (the pin icon on Today); rebuilds the rest of the day. */
   api.post("/schedule/pins/:id/unpin", async (c) => {
