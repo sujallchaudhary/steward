@@ -78,6 +78,13 @@
       "when": 1797435340617,
       "tag": "0010_whatsapp",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797436577712,
+      "tag": "0011_memory",
+      "breakpoints": true
     }
   ]
 }

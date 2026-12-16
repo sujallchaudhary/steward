@@ -41,7 +41,7 @@ describe("second brain tools", () => {
     const recalled = await run("recall", { query: "AI tutor", from: "2026-11-01", to: "2026-11-30" });
     expect(recalled).toContain("AI tutor teaching maths through stories");
     expect(recalled).toContain("why: My nephew speaks it");
-    expect(recalled).toContain("chat (user)"); // the original conversation too
+    expect(recalled).toMatch(/chat #\d+ \(user\)/); // the original conversation too, with an id to open it
     expect(await run("recall", { query: "tutor", kinds: ["decision"] })).not.toContain("• idea");
   });
 });
@@ -74,6 +74,6 @@ describe("semantic recall", () => {
     expect(await recall.run({ query: "lessons for children" })).toContain("related by meaning (82%)");
 
     const without = buildTools({ db, now: () => now }).find((t) => t.name === "find_related") as unknown as { run: (i: unknown) => Promise<string> };
-    await expect(without.run({ text: "x" })).rejects.toThrow(/isn't enabled/);
+    await expect(without.run({ text: "x" })).rejects.toThrow(/Semantic memory is off/);
   });
 });

@@ -40,7 +40,11 @@ export async function createNote(db: DB, input: NoteInput, now = new Date()): Pr
   return row!;
 }
 
-export async function updateNote(db: DB, idOrPrefix: string, patch: Partial<NoteInput> & { archived?: boolean }): Promise<Note> {
+export async function updateNote(
+  db: DB,
+  idOrPrefix: string,
+  patch: Partial<NoteInput> & { archived?: boolean; archivedReason?: string | null; supersededBy?: string | null },
+): Promise<Note> {
   const id = await resolveId(db, notes, notes.id, idOrPrefix);
   const [row] = await db
     .update(notes)

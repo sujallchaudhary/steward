@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { BarChart3, Brain, CalendarCheck, CalendarRange, Clock, GraduationCap, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
+import { BarChart3, BookUser, Brain, CalendarCheck, CalendarRange, Clock, GraduationCap, Inbox, ListChecks, LogOut, Moon, Plug, Settings, Sun, Target } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
 import { useLiveUpdates } from "../lib/live.ts";
@@ -24,6 +24,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     items: [
       { href: "/learning", label: "Learning", icon: GraduationCap },
       { href: "/brain", label: "Second brain", icon: Brain },
+      { href: "/memory", label: "Memory", icon: BookUser },
     ],
   },
   { label: "Track", items: [{ href: "/time", label: "Time", icon: Clock }] },

@@ -26,18 +26,21 @@ Personal chief-of-staff bot (Telegram + Claude). Single user. Read `docs/PLAN.md
 - **Proactive sends** go through `recordingNotifier` (apps/server/src/events.ts) so they're saved to the conversation and pushed live. Never call the Telegram notifier directly.
 - **Live updates**: anything that changes data outside an `/api` mutation (jobs, ingest, bot) must call `bus.emit(...)` / `onChange`.
 - **Weekly review** numbers come only from `computeWeekMetrics`; the LLM never estimates numbers.
-- **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite).
+- **Visual check**: `npm run web:build && npm run preview` (demo data, PGlite, no Docker).
 - **Providers** (`brain/src/provider.ts`): always create clients with `createClaudeClient` and pass models through `modelFor` / `extrasFor`. Bedrock gets prefixed ids and no `betas`/`fallbacks`. Features Bedrock lacks (web search) throw `FeatureUnavailableError`; don't silently degrade.
 - **External actions** (anything that writes outside Steward, such as calendar events) go through `proposeApproval` → user decision → executor in `apps/server/src/approvals.ts`. Never call an external write from a tool directly.
 - **MCP** (`apps/server/src/mcp.ts`): tools in `NOT_FOR_MCP` (memory edits, approvals) are never exposed; read tokens get only `READ_ONLY_TOOLS`. New tools must be classified in `tools.ts`.
 - **Semantic memory** (`core/services/semantic.ts`): embeddings are indexed in the background by content hash. Search must keep working with embeddings off (keyword fallback).
 - **Evals**: run `npm run eval` before changing prompts, tools or models, and compare with `evals/baseline.json`.
+- **Memory** (`core/services/memory.ts`, table `insights`): typed memories about the user. Writes go through `remember()` (dedupes into evidence, `replaces` retires the old one as superseded). Never delete: retire with a reason. Background reflection (`brain/src/reflect.ts`) only files *proposals* (status `proposed`) with a verified quote; the user confirms via the evening offer (`offerMemories`) or the Memory page. Confirmed, unexpired memories go into `memoryBlock` with their short ids. Ideas and decisions stay in `notes`.
 - **Runtime config** (`apps/server/src/config.ts`): only bootstrap settings (DATABASE_URL, APP_SECRET, PUBLIC_URL, PORT) come from env. Everything else is a field in `SECTIONS`, stored encrypted and editable in the dashboard; an env var with the field's name overrides and locks it. Read values through `config.get()` / `config.limits()` at use time (never capture them at startup), and rebuild clients in the `config.onChange` listener in `index.ts`. Secrets are write-only: `view()` never returns them.
 - **Channels**: Telegram (`telegram.ts` runtime + `bot.ts`) and WhatsApp (`whatsapp.ts`, Baileys linked device). Button actions live in `buttons.ts` (`handleButton`), shared by both; WhatsApp shows buttons as numbered options. Proactive sends go through the channel router in `index.ts`, then `recordingNotifier`. Only the owner gets through on either channel; keep the owner checks and the group/status filters.
 - **Design system**: `docs/brand-guidelines.md` + `apps/web/design-tokens.json`. Tailwind's stone/amber/emerald/red/sky ramps are remapped to brand ramps in `index.css`; use them and the `--surface` / `--hairline` vars, not raw hex. Page titles use `font-display` via `PageHeader`.
 
 ## Deploy
-- CI/CD: `.github/workflows/ci-cd.yml` (checks → image → smoke + Trivy → deploy from main). The server side is `infra/deploy.sh` (backup → swap → health → rollback). See `docs/DEPLOY.md`.
+- Provider-neutral, local-first: `scripts/setup.sh` (local) and `scripts/setup.sh cloud <domain>` (any server, Caddy HTTPS). Always run compose through `scripts/compose.sh` (it loads the repo `.env` for interpolation and adds the `cloud` profile). Don't assume a specific host, cloud or GitHub. See `docs/DEPLOY.md`.
+- Optional CI/CD: `.github/workflows/ci-cd.yml` (checks → image → smoke + Trivy → deploy only when `vars.DEPLOY_ENABLED == 'true'`). The server side is `infra/deploy.sh` (backup → swap → health → rollback).
+- Data moves with `scripts/backup.sh` / `scripts/restore.sh`; keep `APP_SECRET` the same or saved credentials can't be decrypted.
 - Migrations must stay backward compatible (expand, then contract in a later release) so automatic rollbacks keep working.
 
 ## Conventions

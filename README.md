@@ -40,10 +40,11 @@ Setup guide: [docs/TRACKING.md](docs/TRACKING.md).
 **Phase 5 (expansion) is done:**
 - **Calendar time-blocking:** Steward proposes focus blocks for today's priorities in free calendar time. Nothing is written until you approve it (Telegram buttons or the dashboard). Each approval runs once. Calendar write access is opt-in from Connectors.
 - **Weekly discovery digest:** add RSS/Atom feeds or YouTube channels. Once a week you get at most 4 picks for your tracks plus 1 serendipity pick, chosen only from real feed items. One tap saves a pick to your queue (`/digest` in Telegram).
-- **Semantic memory:** notes, takeaways and the Manual of Me are embedded (Bedrock Titan or Voyage). Recall finds things "related by meaning", not just by keyword.
+- **Semantic memory:** notes, learning takeaways and past conversation are embedded (Bedrock Titan or Voyage). Recall finds things "related by meaning", not just by keyword.
 - **MCP server:** Claude Code and Claude Desktop can query Steward at `/mcp` with a read-only or full token from Connectors. Memory edits and calendar writes are never exposed.
 - **Amazon Bedrock:** run on your AWS credits (see below).
 - **Eval harness:** `npm run eval` runs 30 conversation scenarios against the real agent, scored by code checks and a Haiku judge, and compares the results with a baseline.
+- **Memory (after nod):** Steward keeps typed memories about you (facts, preferences, people, routines, plans with end dates) in every conversation. Corrections replace instead of piling up, and the old version is archived with the reason. A background pass every 3 hours suggests things worth remembering, each with your exact words, and asks you during the evening check-out (Keep / Not right). A nightly no-AI clean-up expires old plans and merges duplicates. The **Memory** page lets you review, edit, restore and export everything.
 - **Redesigned dashboard:** a calm ink-and-brass identity (Fraunces + Inter), a daily briefing, and grouped navigation. See `docs/brand-guidelines.md`.
 
 ## Where Claude runs
@@ -58,23 +59,24 @@ ANTHROPIC_API_KEY=sk-ant-… npm run preview                               # liv
 ```
 This uses demo data and in-memory Postgres; no Docker or Telegram needed. Open one of the printed sign-in links. Things happen on their own: activity flows in and nudges arrive. In live mode the real proactive observer runs every minute.
 
-## Quick start (local, real)
+## Run it (your computer first, a server later)
 
-Requirements: Node 24+, Docker Desktop (running).
+The only requirement is [Docker](https://docs.docker.com/get-docker/).
 
 ```bash
-cp .env.example .env          # only APP_SECRET (openssl rand -base64 32), DATABASE_URL, PUBLIC_URL
-npm install
-npm run db:up                 # Postgres on localhost:5432
-npm run web:build             # dashboard (served by the server at :8080)
-npm run dev                   # migrates, starts jobs + http :8080, prints a one-time setup link
+git clone <this repo> steward && cd steward
+./scripts/setup.sh                          # on your computer → http://localhost:8080
+./scripts/setup.sh cloud steward.example.com   # or on any server with a domain → https://…
 ```
 
-1. Open the setup link from the log (or run `npm run login-link`).
-2. **Connectors → Claude:** paste a Claude API key, or choose Amazon Bedrock and enter a region and credentials. Press "Test connection".
-3. **Connectors → Telegram:** paste your bot token from @BotFather, then press "Link Telegram" and tap Start in Telegram. No chat ids to copy.
-4. **Optional:** WhatsApp (below), Google Calendar (paste the OAuth client in its card), semantic memory, Nace, and the spending caps under Settings.
-5. Say hi to start onboarding.
+The script creates `.env` with fresh secrets, starts Postgres and the server, and prints a one-time sign-in link. Then, in the dashboard:
+
+1. **Connectors → Claude:** paste a Claude API key, or choose Amazon Bedrock and enter a region and credentials. Press "Test connection".
+2. **Connectors → Telegram:** paste your bot token from @BotFather, then press "Link Telegram" and tap Start in Telegram. No chat ids to copy.
+3. **Optional:** WhatsApp (below), Google Calendar (paste the OAuth client in its card), semantic memory, Nace, and the spending caps under Settings.
+4. Say hi to start onboarding.
+
+Moving from your computer to a server later is one backup and one restore. Phone access, updates, backups and optional GitHub auto-deploys: [docs/DEPLOY.md](docs/DEPLOY.md). Developers can also run it with Node 24 and their own Postgres (`npm run dev`), see the same doc.
 
 Settings are stored encrypted with `APP_SECRET` and apply without a restart. Any of them can still be set in `.env` instead: an env var wins, and the dashboard shows that field as read-only.
 
@@ -94,9 +96,9 @@ Working on the UI: set `PUBLIC_URL=http://localhost:5173`, then run `npm run web
 `/today` · `/free 45 low` · `/plan` (brief now) · `/checkout` · `/focus 90m` · `/break 2h` · `/back` · `/pause` · `/tasks` · `/login` · `/help`
 Everything else is plain conversation.
 
-## Deploy (VPS)
+## Updates and backups
 
-Every push to `main` is tested, built into a Docker image, smoke-tested, scanned and deployed to your VPS. The deploy backs up the database first and rolls back automatically if the new version isn't healthy. One-time setup takes about 15 minutes: [docs/DEPLOY.md](docs/DEPLOY.md).
+`git pull && ./scripts/setup.sh` updates in place. `./scripts/backup.sh` and `./scripts/restore.sh` move or protect your data. If you keep your copy on GitHub, CI can test, build, scan and deploy every push to `main`, with a backup first and an automatic rollback (opt-in, see [docs/DEPLOY.md](docs/DEPLOY.md)).
 
 ## Development
 
@@ -140,5 +142,6 @@ infra/ scripts/   Docker, Caddy, backups, demo preview
 - **Thinking blocks:** the history is replayed as plain text, so Claude never receives altered earlier reasoning.
 - **External actions** (calendar writes) need your explicit approval. Approvals are claimed atomically and run once. A run interrupted by a restart is marked "uncertain", never retried blindly.
 - **MCP:** separate per-client tokens (read or full scope), rate-limited. Tools that edit memory or write to external services aren't exposed over MCP.
+- **Memory writes:** a memory needs your exact words (checked against your messages) or your OK in the dashboard or chat. Background suggestions never save themselves, health/finance/relationship details are skipped unless you asked, and passwords, keys and card numbers are refused. Nothing is deleted, only archived with a reason.
 - **Settings:** credentials entered in the dashboard are AES-GCM encrypted with `APP_SECRET`, are write-only (never sent back to the browser), and changes are logged by field name only. A Telegram chat is linked only with a single-use code from the signed-in dashboard.
 - **WhatsApp:** only the configured owner number gets through (WhatsApp's private LIDs are resolved back to the number). Groups, status updates and channels are dropped before they reach Steward.

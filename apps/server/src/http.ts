@@ -73,6 +73,20 @@ import {
   updateProfile,
   updateTask,
   usageByDay,
+  AmbiguousIdError,
+  MEMORY_KINDS,
+  MemoryError,
+  NotFoundError,
+  currentMemories,
+  decideMemory,
+  editMemory,
+  insights,
+  notes,
+  memoryArchive,
+  pendingMemories,
+  remember,
+  restoreMemory,
+  retireMemory,
 } from "@steward/core";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -186,6 +200,8 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+    if (err instanceof MemoryError || err instanceof AmbiguousIdError) return c.json({ error: err.message }, 400);
+    if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
   });
@@ -545,6 +561,50 @@ export function createHttpApp(deps: HttpDeps) {
     const { action } = await body(c, z.object({ action: z.enum(["confirm", "reject", "retire"]) }));
     return c.json(await respondInsight(deps.db, c.req.param("id"), action, now()));
   });
+  // ---------- Memory (what Steward remembers about you) ----------
+  const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  const untilToDate = async (d: string | null | undefined) =>
+    d === undefined ? undefined : d === null ? null : localToDate(d, "23:59", (await getProfile(deps.db)).timezone);
+  api.get("/memory", async (c) => {
+    const [pending, current, archive, profile] = await Promise.all([
+      pendingMemories(deps.db),
+      currentMemories(deps.db, now(), 1000),
+      memoryArchive(deps.db),
+      getProfile(deps.db),
+    ]);
+    return c.json({ pending, current, archive, manualChars: profile.manualMd.length });
+  });
+  api.post("/memory", async (c) => {
+    const b = await body(c, z.object({ text: z.string().min(3).max(300), kind: z.enum(MEMORY_KINDS), until: day.nullable().optional() }));
+    // Typed by you in the signed-in dashboard, so no quote is needed.
+    const r = await remember(deps.db, { text: b.text, kind: b.kind, source: "dashboard", expiresAt: (await untilToDate(b.until)) ?? null }, now());
+    return c.json(r);
+  });
+  api.post("/memory/:id/decide", async (c) => {
+    const { decision } = await body(c, z.object({ decision: z.enum(["confirm", "reject"]) }));
+    return c.json(await decideMemory(deps.db, c.req.param("id"), decision, now()));
+  });
+  api.patch("/memory/:id", async (c) => {
+    const b = await body(c, z.object({ text: z.string().min(3).max(300).optional(), kind: z.enum(MEMORY_KINDS).optional(), until: day.nullable().optional() }));
+    return c.json(await editMemory(deps.db, c.req.param("id"), { text: b.text, kind: b.kind, expiresAt: await untilToDate(b.until) }, now()));
+  });
+  api.post("/memory/:id/retire", async (c) => {
+    const { reason } = await body(c, z.object({ reason: z.enum(["outdated", "wrong", "user"]).default("user") }));
+    return c.json(await retireMemory(deps.db, c.req.param("id"), reason, now()));
+  });
+  api.post("/memory/:id/restore", async (c) => c.json(await restoreMemory(deps.db, c.req.param("id"), now())));
+  /** Everything Steward knows about you, as one JSON file. */
+  api.get("/memory/export", async (c) => {
+    const [profile, memories, allNotes] = await Promise.all([getProfile(deps.db), deps.db.select().from(insights), deps.db.select().from(notes)]);
+    c.header("content-disposition", `attachment; filename="steward-memory-${localDate(now(), profile.timezone)}.json"`);
+    return c.json({
+      exportedAt: now().toISOString(),
+      manualOfMe: profile.manualMd,
+      memories,
+      notes: allNotes.map(({ search: _s, ...n }) => n),
+    });
+  });
+
   api.put("/weekly-plan/:weekStart", async (c) => {
     const ws = c.req.param("weekStart");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ws)) throw new HttpError(400, "weekStart must be YYYY-MM-DD");

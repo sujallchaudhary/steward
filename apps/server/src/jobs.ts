@@ -18,7 +18,8 @@ import {
   morningBrief,
   observerTick,
 } from "@steward/brain";
-import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, nudgeSent, pruneActivity, shortId, storeDayReview } from "@steward/core";
+import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
+import { reflectOnMemory } from "@steward/brain";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
@@ -41,6 +42,7 @@ export const QUEUES = {
   weekly: "ritual-weekly",
   feeds: "feeds-sync",
   embeddings: "memory-index",
+  reflect: "memory-reflect",
   digest: "discovery-digest",
   maintenance: "maintenance",
 } as const;
@@ -93,7 +95,27 @@ export async function runRitual(deps: JobDeps, kind: "morning" | "evening", now 
       : undefined;
   const id = await deps.notifier.send(result.text, buttons);
   await logNudge(deps.db, { type: "ritual", key, message: result.text, sentAt: now, telegramMessageId: id });
+  if (kind === "evening") await offerMemories(deps, now);
   return result.fallback ? "sent (fallback)" : "sent";
+}
+
+/**
+ * Memory suggestions from the background pass ride along with the evening check-out:
+ * at most 3 a day, each asked once, Keep / Not right. No model call.
+ */
+export async function offerMemories(deps: Pick<JobDeps, "db" | "notifier">, now = new Date(), max = 3): Promise<number> {
+  let offered = 0;
+  for (const m of await pendingMemories(deps.db)) {
+    if (offered >= max) break;
+    const key = `memory:${m.id}`;
+    if (m.source !== "reflection" || (await nudgeSent(deps.db, key))) continue;
+    const text = `📝 Should I remember this?\n“${m.text}”${m.quote ? `\n(you said: “${m.quote.slice(0, 160)}”)` : ""}${m.replacesId ? "\nIt would replace something I remember now." : ""}`;
+    const ref = shortId(m.id);
+    const id = await deps.notifier.send(text, [[{ text: "✅ Keep", data: `i:${ref}:yes` }, { text: "✖ Not right", data: `i:${ref}:no` }]]);
+    await logNudge(deps.db, { type: "memory", key, message: text, sentAt: now, telegramMessageId: id });
+    offered++;
+  }
+  return offered;
 }
 
 export async function startJobs(deps: JobDeps): Promise<PgBoss> {
@@ -117,7 +139,8 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await applyRitualSchedules();
   await boss.schedule(QUEUES.tick, "*/5 * * * *");
   await boss.schedule(QUEUES.schedules, "*/15 * * * *");
-  if (googleConfigured(deps.google)) await boss.schedule(QUEUES.calendar, "*/10 * * * *");
+  // Always scheduled: connectors can be set up in the dashboard at any time, so each run checks its own settings.
+  await boss.schedule(QUEUES.calendar, "*/10 * * * *");
 
   await boss.work(QUEUES.tick, async () => {
     const decider = createDecider(
@@ -139,6 +162,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await boss.work(QUEUES.morning, async () => log.info({ result: await runRitual(deps, "morning") }, "morning ritual"));
   await boss.work(QUEUES.evening, async () => log.info({ result: await runRitual(deps, "evening") }, "evening ritual"));
   await boss.work(QUEUES.calendar, async () => {
+    if (!googleConfigured(deps.google) || (await deps.store.get("google"))?.status !== "connected") return;
     const n = await syncGoogleCalendar(deps.google, deps.store, deps.db);
     log.debug({ events: n }, "calendar synced");
     deps.onChange?.();
@@ -150,17 +174,26 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     const n = await classifyUnknown({ db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd });
     if (n) log.info({ labelled: n }, "classified new apps/sites");
   });
-  if (googleConfigured(deps.google)) await boss.schedule(QUEUES.youtube, "*/30 * * * *");
-  await boss.work(QUEUES.youtube, async () => log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync"));
+  await boss.schedule(QUEUES.youtube, "*/30 * * * *");
+  await boss.work(QUEUES.youtube, async () => {
+    if (!googleConfigured(deps.google) || (await deps.store.get("google"))?.status !== "connected") return;
+    log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync");
+  });
   await boss.work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
-  if (deps.embedder) {
-    const embedder = deps.embedder;
-    await boss.schedule(QUEUES.embeddings, "*/10 * * * *");
-    await boss.work(QUEUES.embeddings, async () => {
-      const n = await indexMemory(deps.db, embedder);
-      if (n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
-    });
-  }
+  await boss.schedule(QUEUES.embeddings, "*/10 * * * *");
+  await boss.work(QUEUES.embeddings, async () => {
+    const embedder = deps.embedder; // read live: semantic memory can be switched on in the dashboard
+    if (!embedder) return;
+    const n = await indexMemory(deps.db, embedder);
+    if (n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
+  });
+  await boss.schedule(QUEUES.reflect, "41 */3 * * *");
+  await boss.work(QUEUES.reflect, async () => {
+    const { dailyBudgetUsd, proactiveBudgetUsd } = deps.limits();
+    const r = await reflectOnMemory({ db: deps.db, client: deps.client, dailyBudgetUsd, proactiveBudgetUsd });
+    if (r.read) log.info(r, "memory reflection");
+    if (r.proposed) deps.onChange?.();
+  });
   await boss.schedule(QUEUES.feeds, "17 */3 * * *");
   await boss.work(QUEUES.feeds, async () => {
     const r = await syncFeeds(deps.db);
@@ -171,7 +204,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     const now = new Date();
     const tz = (await getProfile(deps.db)).timezone;
     await storeDayReview(deps.db, localDate(new Date(now.getTime() - 86_400_000), tz), now);
-    log.info({ pruned: await pruneActivity(deps.db, now) }, "maintenance");
+    log.info({ pruned: await pruneActivity(deps.db, now), memory: await maintainMemory(deps.db, now) }, "maintenance");
   });
 
   log.info("background jobs started");

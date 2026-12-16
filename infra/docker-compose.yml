@@ -1,5 +1,7 @@
-# Local dev:   npm run db:up                 (Postgres only; run the server with `npm run dev`)
-# Production:  docker compose -f infra/docker-compose.yml --profile app up -d --build
+# Run everything with one command from the repo root (see docs/DEPLOY.md):
+#   Local (your computer):  ./scripts/setup.sh
+#   Cloud (any server):     ./scripts/setup.sh cloud your-domain.com
+# Always go through scripts/compose.sh (it loads the repo's .env so the settings below apply).
 name: steward
 
 services:
@@ -13,7 +15,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "127.0.0.1:5432:5432" # localhost only, never public
+      - "127.0.0.1:5432:5432" # this machine only, never public
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U steward -d steward"]
       interval: 5s
@@ -21,9 +23,8 @@ services:
       retries: 20
 
   server:
-    profiles: ["app"]
-    # CI/CD deploys a prebuilt image (STEWARD_IMAGE=ghcr.io/<owner>/steward:<sha>);
-    # without it, `--build` builds locally from this checkout.
+    # CI/CD can deploy a prebuilt image (STEWARD_IMAGE=ghcr.io/<owner>/steward:<sha>);
+    # otherwise it's built from this checkout.
     image: ${STEWARD_IMAGE:-steward:local}
     build:
       context: ..
@@ -35,16 +36,20 @@ services:
     environment:
       DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD:-steward}@postgres:5432/steward
     ports:
-      - "127.0.0.1:8080:8080"
+      # Local default: only this computer. Set STEWARD_BIND=0.0.0.0 to reach it from your phone on
+      # the same Wi-Fi. In the cloud profile, Caddy is the only public entry point.
+      - "${STEWARD_BIND:-127.0.0.1}:${STEWARD_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
 
-  # HTTPS for the dashboard and Google sign-in. Edit infra/Caddyfile with your domain.
+  # Cloud only: HTTPS with an automatic certificate for $DOMAIN.
   caddy:
-    profiles: ["app"]
+    profiles: ["cloud"]
     image: caddy:2-alpine
     restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

@@ -14,11 +14,11 @@ export interface Embedder {
   embed(texts: string[], purpose: "document" | "query"): Promise<number[][]>;
 }
 
-export type MemoryKind = "note" | "learning" | "message";
+export type IndexedKind = "note" | "learning" | "message";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 24);
 
 interface Doc {
-  kind: MemoryKind;
+  kind: IndexedKind;
   refId: string;
   text: string;
 }
@@ -65,7 +65,7 @@ export async function indexMemory(db: DB, embedder: Embedder, limit = 64): Promi
 }
 
 export interface MemoryHit {
-  kind: MemoryKind;
+  kind: IndexedKind;
   refId: string;
   similarity: number;
   title: string;
@@ -73,7 +73,7 @@ export interface MemoryHit {
   createdAt: Date;
 }
 
-async function hydrate(db: DB, rows: Array<{ kind: MemoryKind; refId: string; distance: number }>): Promise<MemoryHit[]> {
+async function hydrate(db: DB, rows: Array<{ kind: IndexedKind; refId: string; distance: number }>): Promise<MemoryHit[]> {
   const noteIds = rows.filter((r) => r.kind === "note").map((r) => r.refId);
   const itemIds = rows.filter((r) => r.kind === "learning").map((r) => r.refId);
   const msgIds = rows.filter((r) => r.kind === "message").map((r) => Number(r.refId));
@@ -102,7 +102,7 @@ export async function semanticSearch(
   db: DB,
   embedder: Embedder,
   query: string,
-  opts: { kinds?: MemoryKind[]; limit?: number; minSimilarity?: number } = {},
+  opts: { kinds?: IndexedKind[]; limit?: number; minSimilarity?: number } = {},
 ): Promise<MemoryHit[]> {
   const [q] = await embedder.embed([query], "query");
   if (!q) return [];

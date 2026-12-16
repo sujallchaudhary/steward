@@ -9,3 +9,6 @@ backups/
 coverage/
 dist/
 evals/results/
+
+# Backup encryption keys (age-keygen) must never be committed
+*.key

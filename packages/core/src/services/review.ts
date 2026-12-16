@@ -4,6 +4,7 @@
  * priorities, and daily review rows.
  */
 import { TZDate } from "@date-fns/tz";
+import { decideMemory, retireMemory } from "./memory.ts";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import {
@@ -296,14 +297,9 @@ export async function proposeInsight(db: DB, i: { text: string; evidence?: strin
   return row!;
 }
 
+/** Kept for callers from before typed memory; corrections and retirement go through memory.ts. */
 export async function respondInsight(db: DB, id: string, action: "confirm" | "reject" | "retire", now = new Date()): Promise<Insight> {
-  const [row] = await db
-    .update(insights)
-    .set(action === "confirm" ? { status: "confirmed", validFrom: now } : action === "reject" ? { status: "rejected" } : { status: "expired", validTo: now })
-    .where(eq(insights.id, id))
-    .returning();
-  if (!row) throw new Error("insight not found");
-  return row;
+  return action === "retire" ? retireMemory(db, id, "user", now) : decideMemory(db, id, action, now);
 }
 
 export async function listInsights(db: DB, statuses: Insight["status"][] = ["proposed", "confirmed"]): Promise<Insight[]> {

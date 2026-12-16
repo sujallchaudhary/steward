@@ -74,7 +74,7 @@ describe("memory and steering", () => {
     const i = await proposeInsight(db, { text: "Energy dips after 15:00" });
     expect(await memoryBlock(db, await getProfile(db))).not.toContain("Energy dips");
     await respondInsight(db, i.id, "confirm");
-    expect(await memoryBlock(db, await getProfile(db))).toContain("Patterns the user confirmed\n- Energy dips after 15:00");
+    expect(await memoryBlock(db, await getProfile(db))).toMatch(/What you remember about the user[\s\S]*\] \(pattern\) Energy dips after 15:00/);
 
     const { saveWeeklyPlan } = await import("@steward/core");
     await saveWeeklyPlan(db, "2026-12-21", { priorities: [{ title: "Ship Phase 4" }], accepted: true });

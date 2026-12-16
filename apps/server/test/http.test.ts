@@ -151,3 +151,28 @@ describe("crypto", () => {
     expect(verify("x".repeat(40), token, 500)).toBeNull(); // wrong key
   });
 });
+
+describe("memory API", () => {
+  it("adds, edits (keeping history), lists and exports memories", async () => {
+    const cookie = await login();
+    const json = { cookie, "content-type": "application/json" };
+    const add = await app.request("/api/memory", { method: "POST", headers: json, body: JSON.stringify({ text: "No meetings before 10", kind: "preference" }) });
+    expect(add.status).toBe(200);
+    const { memory } = (await add.json()) as { memory: { id: string } };
+
+    const edit = await app.request(`/api/memory/${memory.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ text: "No meetings before 11", until: "2027-01-31" }) });
+    expect(edit.status).toBe(200);
+    const list = (await (await app.request("/api/memory", { headers: { cookie } })).json()) as { current: Array<{ text: string; expiresAt: string | null }>; archive: Array<{ text: string; retiredReason: string }> };
+    expect(list.current.find((m) => m.text === "No meetings before 11")?.expiresAt).toBeTruthy();
+    expect(list.archive.find((m) => m.text === "No meetings before 10")?.retiredReason).toBe("superseded");
+
+    const bad = await app.request("/api/memory", { method: "POST", headers: json, body: JSON.stringify({ text: "pin 4111 1111 1111 1111", kind: "fact" }) });
+    expect(bad.status).toBe(400);
+
+    const exp = await app.request("/api/memory/export", { headers: { cookie } });
+    expect(exp.headers.get("content-disposition")).toMatch(/steward-memory-/);
+    const body = (await exp.json()) as { memories: unknown[]; notes: Array<Record<string, unknown>> };
+    expect(body.memories.length).toBeGreaterThanOrEqual(2);
+    expect(body.notes.every((n) => !("search" in n))).toBe(true);
+  });
+});

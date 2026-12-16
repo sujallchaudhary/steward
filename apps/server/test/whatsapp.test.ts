@@ -107,8 +107,17 @@ describe("whatsapp runtime", () => {
     const [after] = await db.select().from(matters);
     expect(after!.state).toBe("resolved");
 
-    await handle(msg(`${OWNER}@s.whatsapp.net`, "2")); // options are used up: a bare number now goes to the agent
-    expect(agent).toEqual(["2"]);
+    await handle(msg(`${OWNER}@s.whatsapp.net`, "2")); // each option runs once
+    expect(sent.at(-1)!.text).toBe("Already done.");
+    await handle(msg(`${OWNER}@s.whatsapp.net`, "thanks")); // any other message ends the menu
+    await handle(msg(`${OWNER}@s.whatsapp.net`, "1"));
+    expect(agent).toEqual(["thanks", "1"]);
+  });
+
+  it("continues the numbering across menus sent close together", async () => {
+    await rt.send("Remember A?", [[{ text: "✅ Keep", data: "i:aaaaaaaa:yes" }, { text: "✖ Not right", data: "i:aaaaaaaa:no" }]]);
+    await rt.send("Remember B?", [[{ text: "✅ Keep", data: "i:bbbbbbbb:yes" }, { text: "✖ Not right", data: "i:bbbbbbbb:no" }]]);
+    expect(sent[1]!.text).toContain("3. ✅ Keep\n4. ✖ Not right");
   });
 
   it("handles /login and /help without the agent", async () => {

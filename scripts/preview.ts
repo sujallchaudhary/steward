@@ -42,6 +42,7 @@ import {
   upsertMatter,
   weekStartOf,
   nextWeekStart,
+  remember,
 } from "@steward/core";
 import { createTestDb } from "@steward/core/testing";
 import { TZDate } from "@date-fns/tz";
@@ -131,6 +132,15 @@ await createNote(db, { kind: "idea", title: "AI tutor that teaches maths through
 await createNote(db, { kind: "decision", title: "AI tutor: start with Hindi", rationale: "My nephew speaks it, so there's an easy first tester.", tags: ["ai"] }, at("20:10", -30));
 await createNote(db, { kind: "learning", title: "Rust: borrowing rules finally clicked", body: "Either one &mut or many & — never both at once.", tags: ["rust"] }, at("22:00", -3));
 await createNote(db, { kind: "question", title: "Should Steward use Sonnet for chat to halve cost?", tags: ["steward"] }, at("12:00"));
+// Memory: what Steward knows, two suggestions from the background pass, and a correction in the archive.
+await remember(db, { text: "Prefers calls after 4pm; mornings are for deep work", kind: "preference", source: "stated", quote: "calls after 4 please, mornings are for deep work" }, at("09:00", -20));
+await remember(db, { text: "Sister Priya lives in Pune; nephew Aarav is 8", kind: "person", source: "stated", quote: "my sister Priya in Pune" }, at("19:00", -12));
+await remember(db, { text: "Runs 5k on Saturday mornings", kind: "routine", source: "stated", quote: "my Saturday morning 5k" }, at("08:00", -9));
+const oldCity = await remember(db, { text: "Works from a café on Fridays", kind: "routine", source: "stated" }, at("10:00", -40));
+await remember(db, { text: "Works from home on Fridays", kind: "routine", source: "stated", replaces: oldCity.memory.id }, at("10:00", -6));
+await remember(db, { text: "Visiting Goa 26–29 Dec", kind: "plan", source: "stated", quote: "Goa from the 26th", expiresAt: at("23:59", 13) }, at("21:00", -2));
+await remember(db, { text: "Wants to read one paper a week", kind: "preference", source: "reflection", quote: "I should read a paper every week" }, at("22:00", -1));
+await remember(db, { text: "Drinks coffee only before noon", kind: "preference", source: "reflection", quote: "no coffee after lunch for me" }, at("13:00", -1));
 await appendMessage(db, "user", "I was thinking the AI tutor should start with maths for 8 year olds", undefined, at("20:05", -32));
 
 // Conversation so far today (what Telegram would show).

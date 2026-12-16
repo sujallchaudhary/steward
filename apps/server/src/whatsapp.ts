@@ -79,8 +79,11 @@ export class WhatsAppRuntime {
   private retryTimer?: ReturnType<typeof setTimeout>;
   /** The owner's chat as WhatsApp addressed it (phone JID or LID); replies go there. */
   private ownerJid?: string;
-  /** Options from the last message that offered buttons, answered by number. */
-  private options?: { buttons: Button[]; at: number };
+  /**
+   * Numbered options offered recently, answered by number. Messages sent close together
+   * (e.g. three memory questions) continue the numbering. Each option works once.
+   */
+  private options?: { buttons: Array<Button & { used?: boolean }>; at: number };
   /** One owner message at a time, in order. */
   private queue: Promise<void> = Promise.resolve();
   private generation = 0;
@@ -292,12 +295,14 @@ export class WhatsAppRuntime {
   }
 
   private async route(sock: WASocket, text: string): Promise<void> {
-    const pick = /^\s*(\d)\s*\.?\s*$/.exec(text);
+    const pick = /^\s*(\d{1,2})\s*\.?\s*$/.exec(text);
     const offered = this.options && Date.now() - this.options.at < OPTIONS_TTL ? this.options : undefined;
-    this.options = undefined; // options answer the very next message only
+    if (!pick || !offered) this.options = undefined; // any other message ends the menu
     if (pick && offered) {
       const b = offered.buttons[Number(pick[1]) - 1];
+      if (b?.used) return this.say("Already done.");
       if (b) {
+        b.used = true;
         const r = await handleButton(this.deps.buttons, b.data, new Date());
         await this.say(r.toast);
         for (const reply of r.replies) await this.send(reply.text, reply.buttons);
@@ -337,9 +342,12 @@ export class WhatsAppRuntime {
     if (!sock || this.state !== "open" || !owner) return false;
     const to = this.ownerJid ?? `${owner}@s.whatsapp.net`;
     const flat = buttons?.flat() ?? [];
-    const body = flat.length ? `${text}\n\n${flat.map((b, i) => `${i + 1}. ${b.text}`).join("\n")}\nReply with a number.` : text;
+    // Continue the numbering if the previous menu went out moments ago and is still open.
+    const keep = this.options && Date.now() - this.options.at < 10 * 60_000 ? this.options.buttons : [];
+    const start = keep.length;
+    const body = flat.length ? `${text}\n\n${flat.map((b, i) => `${start + i + 1}. ${b.text}`).join("\n")}\nReply with a number.` : text;
     for (const chunk of chunkText(body)) await sock.sendMessage(to, { text: chunk });
-    if (flat.length) this.options = { buttons: flat, at: Date.now() };
+    if (flat.length) this.options = { buttons: [...keep, ...flat], at: Date.now() };
     return true;
   }
 }

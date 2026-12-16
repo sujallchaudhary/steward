@@ -53,7 +53,7 @@ export interface ObserverDeps extends LlmDeps {
 }
 
 /** Spend that counts against the proactive allowance. */
-export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify"];
+export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect"];
 const SCREEN_THRESHOLD = 0.35;
 
 export interface TickReport {

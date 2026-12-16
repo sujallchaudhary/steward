@@ -1,5 +1,6 @@
-# Put your domain here. Caddy gets and renews the TLS certificate automatically.
-steward.example.com {
+# The domain comes from DOMAIN in .env (set by `./scripts/setup.sh cloud your-domain.com`).
+# Caddy gets and renews the TLS certificate automatically.
+{$DOMAIN} {
 	encode gzip
 	reverse_proxy server:8080
 }

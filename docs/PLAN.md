@@ -339,3 +339,10 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - **Providers:** `STEWARD_PROVIDER=bedrock` runs everything on Amazon Bedrock. Web research needs the Claude API (Bedrock has no web search), so it's skipped there unless a key is set.
 - **MCP:** a stateless Streamable HTTP endpoint exposing the existing tools, minus memory edits and external writes.
 - **Design:** "The quiet hand" identity. Tailwind's neutral and accent ramps are remapped to brand ramps, so every page follows it; chart palette slots are unchanged.
+
+### Memory upgrade (2026-12-16, after reading nod's memory)
+- Facts about the user are typed memories (`insights`: fact, preference, person, routine, plan, pattern) with a quote, source messages, an evidence count and an optional end date. A correction retires the old memory as superseded and links it; nothing is deleted.
+- **Reflection** every 3 hours on the cheap model, inside the background allowance: it reads new user messages once (cursor), proposes memories with a verbatim quote, drops sensitive ones unless the user asked, and the user confirms (evening check-out buttons or the Memory page). nod saves these silently; for a personal chief of staff we ask first.
+- Nightly model-free upkeep: expire dated memories, merge exact duplicates, drop suggestions unanswered for 30 days.
+- Recall shows message ids; `read_conversation` opens the surrounding messages. Notes gained `replaces` (a changed decision archives the old one).
+- Skipped from nod: the two-call model that picks memories each turn (pgvector covers meaning-based recall), learned skills, and a separate writer model (the quote check already blocks planted facts).

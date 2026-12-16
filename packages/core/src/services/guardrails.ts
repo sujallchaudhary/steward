@@ -1,8 +1,9 @@
 /**
  * Guardrails shared by the agent and jobs.
  *
- * `untrusted` and `redactSecrets` are adapted from nod (https://github.com/n8n-io/nod,
- * src/shared/untrusted.ts and src/server/redaction.ts), Apache-2.0, Copyright 2026 n8n GmbH.
+ * `untrusted`, `redactSecrets` and the card-number check in `containsSecret` are adapted from nod
+ * (https://github.com/n8n-io/nod, src/shared/untrusted.ts, src/server/redaction.ts,
+ * src/server/personal-data.ts and src/server/memory-tree.ts), Apache-2.0, Copyright 2026 n8n GmbH.
  * See THIRD_PARTY_NOTICES.md.
  */
 import { and, gte, inArray, sql } from "drizzle-orm";
@@ -39,8 +40,57 @@ export function redactSecrets(text: string): string {
     .replace(URL_USERINFO, `$1${HIDDEN}@`);
 }
 
+// ---------- Payment cards (issuer prefix + Luhn), possibly split by spaces or dashes ----------
+function luhn(digits: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2) d = d * 2 > 9 ? d * 2 - 9 : d * 2;
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+function cardIssuer(d: string): boolean {
+  const two = Number(d.slice(0, 2));
+  const three = Number(d.slice(0, 3));
+  const four = Number(d.slice(0, 4));
+  return (
+    d[0] === "4" ||
+    (two >= 51 && two <= 55) ||
+    (four >= 2221 && four <= 2720) ||
+    two === 34 ||
+    two === 37 ||
+    (three >= 300 && three <= 305) ||
+    two === 36 ||
+    two === 38 ||
+    four === 6011 ||
+    two === 65 ||
+    (four >= 3528 && four <= 3589) ||
+    two === 62
+  );
+}
+const isCard = (d: string) => d.length >= 13 && d.length <= 19 && cardIssuer(d) && luhn(d);
+function holdsCard(run: string): boolean {
+  const groups = run.split(/[\s-]+/);
+  for (let start = 0; start < groups.length; start++) {
+    let digits = "";
+    for (let end = start; end < groups.length; end++) {
+      digits += groups[end];
+      if (digits.length > 19) break;
+      if (isCard(digits)) return true;
+    }
+  }
+  return false;
+}
+const DIGIT_RUN = /\d+(?:[\s-]+\d+)*/g;
+
+/**
+ * True for credentials, login URLs and payment card numbers. Also checks the text with line
+ * breaks removed, so a key split across lines is still caught. Used to keep secrets out of memory.
+ */
 export function containsSecret(text: string): boolean {
-  return redactSecrets(text) !== text;
+  const check = (t: string) => redactSecrets(t) !== t || [...t.matchAll(DIGIT_RUN)].some(([run]) => holdsCard(run));
+  return check(text) || check(text.replace(/[^\S\n]*\n\s*/g, ""));
 }
 
 // ---------- Untrusted content ----------

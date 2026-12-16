@@ -33,6 +33,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - `src/shared/untrusted.ts` → `untrusted()` in `packages/core/src/services/guardrails.ts`
   - Credential patterns from `src/server/redaction.ts` → `redactSecrets()` in the same file
   - `isQuietTime` / `deliveryTime` from `src/server/preferences.ts` → `packages/core/src/planning/quiet.ts`
+  - Card-number check (issuer prefixes + Luhn, split digit runs) from `src/server/personal-data.ts` and `src/server/memory-tree.ts` → `containsSecret()` in `packages/core/src/services/guardrails.ts`
+- Patterns only (no code): typed memories with validity, supersede-and-archive corrections, evidence counts, watermarked reflection and model-free memory upkeep → `packages/core/src/services/memory.ts`, `packages/brain/src/reflect.ts`
 - Full license text: https://www.apache.org/licenses/LICENSE-2.0
 
 ## Dex (prompt ideas only, no code)

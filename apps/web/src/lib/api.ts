@@ -372,3 +372,29 @@ export interface Feed {
   lastFetchedAt: string | null;
   lastError: string | null;
 }
+
+/** Something Steward remembers about you (server: core/services/memory.ts). */
+export type MemoryKind = "fact" | "preference" | "pattern" | "person" | "routine" | "plan";
+export interface Memory {
+  id: string;
+  text: string;
+  kind: MemoryKind;
+  status: "proposed" | "confirmed" | "rejected" | "expired";
+  source: string;
+  quote: string | null;
+  evidence: string | null;
+  evidenceCount: number;
+  supersededBy: string | null;
+  replacesId: string | null;
+  retiredReason: string | null;
+  expiresAt: string | null;
+  validFrom: string;
+  validTo: string | null;
+  createdAt: string;
+}
+export interface MemoryResponse {
+  pending: Memory[];
+  current: Memory[];
+  archive: Memory[];
+  manualChars: number;
+}

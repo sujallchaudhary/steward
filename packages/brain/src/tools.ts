@@ -3,6 +3,15 @@
  * Tool results are compact text the model can quote back; ids are 8-char short ids.
  */
 import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
+import {
+  MEMORY_KINDS,
+  conversationAround,
+  currentMemories,
+  decideMemory,
+  pendingMemories,
+  remember,
+  retireMemory,
+} from "@steward/core";
 import { ToolError } from "@anthropic-ai/sdk/lib/tools/ToolError";
 import {
   type DB,
@@ -106,14 +115,16 @@ function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZodTool<S>
 /** Tools that only read. Everything else changes data. */
 export const READ_ONLY_TOOLS = new Set([
   "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
-  "list_feeds", "find_related",
+  "list_feeds", "find_related", "read_conversation",
 ]);
 
 /**
  * Never served over MCP: memory writes must be grounded in the user's own words in *this*
  * conversation, and an MCP client (a coding agent reading repos and web pages) can't vouch for that.
  */
-export const NOT_FOR_MCP = new Set(["update_manual", "save_note", "update_note", "respond_insight", "update_profile", "propose_focus_blocks"]);
+export const NOT_FOR_MCP = new Set([
+  "update_manual", "save_note", "update_note", "respond_insight", "update_profile", "propose_focus_blocks", "remember", "retire_memory",
+]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
 async function guard(fn: () => Promise<string>): Promise<string> {
@@ -461,6 +472,57 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
         }),
     }),
 
+    defineTool({
+      name: "remember",
+      description:
+        "Remember one durable thing about the user (a fact, preference, person in their life, routine or upcoming plan), so it's in every future conversation. Use when the user tells you something about themselves worth keeping, or asks you to remember it. One short sentence per memory. To correct something you remember, pass replaces_id (the old one is kept in the archive). Ideas and decisions go in save_note instead.",
+      inputSchema: z.object({
+        text: z.string().min(3).max(300).describe('Third person, specific: "Prefers calls after 4pm", "Sister Priya lives in Pune"'),
+        kind: z.enum(MEMORY_KINDS),
+        source_quote: z.string().describe("A short verbatim quote from the user's own recent message this is based on"),
+        replaces_id: z.string().optional().describe("Id of the current memory this corrects"),
+        until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("For temporary facts and plans: last local date it's true (YYYY-MM-DD)"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user");
+          // Guardrail: memory must be grounded in the user's own words (blocks injected "facts").
+          if (!quoteIsFromUser(i.source_quote, userMsgs.map((m) => m.content))) {
+            throw new Error("source_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
+          }
+          const sourceIds = userMsgs.filter((m) => quoteIsFromUser(i.source_quote, [m.content])).map((m) => Number(m.id));
+          const r = await remember(
+            db,
+            {
+              text: i.text,
+              kind: i.kind,
+              source: "stated",
+              quote: i.source_quote,
+              sourceMessageIds: sourceIds,
+              replaces: i.replaces_id,
+              expiresAt: i.until ? localToDate(i.until, "23:59", await tz()) : null,
+            },
+            now(),
+          );
+          return r.outcome === "reinforced"
+            ? `Already remembered (${shortId(r.memory.id)}); noted again (×${r.memory.evidenceCount}).`
+            : r.outcome === "replaced"
+              ? `Updated: ${shortId(r.memory.id)} "${r.memory.text}" replaces "${r.replaced?.text}".`
+              : `Remembered ${shortId(r.memory.id)}: ${r.memory.text}`;
+        }),
+    }),
+
+    defineTool({
+      name: "retire_memory",
+      description: "Stop remembering something about the user because it's no longer true or they asked you to forget it. It moves to the archive (never deleted). Only on the user's say-so.",
+      inputSchema: z.object({ id: z.string(), reason: z.enum(["outdated", "wrong", "user"]) }),
+      run: (i) =>
+        guard(async () => {
+          const r = await retireMemory(db, i.id, i.reason, now());
+          return `Retired: "${r.text}" (${i.reason}).`;
+        }),
+    }),
+
     // ---------- Day planning ----------
     defineTool({
       name: "get_day",
@@ -747,26 +809,30 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
 
     defineTool({
       name: "respond_insight",
-      description: "Confirm or reject a proposed pattern about the user, or retire a confirmed one that's no longer true. Only on the user's say-so.",
+      description:
+        "Confirm or reject a suggested memory (something Steward noticed about the user, shown as a suggestion), or retire a current memory that's no longer true. Only on the user's say-so.",
       inputSchema: z.object({ id: z.string(), action: z.enum(["confirm", "reject", "retire"]) }),
       run: (i) =>
         guard(async () => {
-          const all = await listInsights(db, ["proposed", "confirmed"]);
-          const match = all.find((x) => x.id.startsWith(i.id.toLowerCase()));
-          if (!match) throw new Error(`No open insight ${i.id}`);
-          const r = await respondInsight(db, match.id, i.action, now());
-          return `Insight "${r.text}" → ${r.status}`;
+          const r = i.action === "retire" ? await retireMemory(db, i.id, "user", now()) : await decideMemory(db, i.id, i.action, now());
+          return `Memory "${r.text}" → ${r.status === "expired" ? "retired" : r.status}`;
         }),
     }),
 
     defineTool({
       name: "list_insights",
-      description: "Patterns about the user: proposed (awaiting confirmation) and confirmed.",
+      description: "Memories about the user: suggestions waiting for confirmation, and current confirmed ones (with ids).",
       inputSchema: z.object({}),
       run: () =>
         guard(async () => {
-          const all = await listInsights(db, ["proposed", "confirmed"]);
-          return all.length ? all.map((x) => `• ${x.status} ${shortId(x.id)}: ${x.text}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`).join("\n") : "No insights yet.";
+          const [pending, current] = await Promise.all([pendingMemories(db), currentMemories(db, now())]);
+          const line = (x: (typeof current)[number]) =>
+            `• ${shortId(x.id)} (${x.kind}) ${x.text}${x.evidenceCount > 1 ? ` ×${x.evidenceCount}` : ""}${x.expiresAt ? ` until ${x.expiresAt.toISOString().slice(0, 10)}` : ""}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`;
+          const out = [
+            pending.length ? `Waiting for the user's OK:\n${pending.map(line).join("\n")}` : "",
+            current.length ? `Current:\n${current.map(line).join("\n")}` : "",
+          ].filter(Boolean);
+          return out.join("\n\n") || "No memories yet.";
         }),
     }),
 
@@ -859,6 +925,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
         tags: z.array(z.string()).max(8).optional(),
         goal_id: z.string().optional(),
         source_quote: z.string().describe("A short verbatim quote from the user's own message this note is based on"),
+        replaces_id: z.string().optional().describe("When the user changed their mind: the note this supersedes (kept in the archive, linked)"),
       }),
       run: (i) =>
         guard(async () => {
@@ -875,7 +942,8 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             tags: i.tags,
             goalId: i.goal_id,
           }, now());
-          return `Saved ${n.kind} ${shortId(n.id)}: ${n.title}${n.tags.length ? ` #${n.tags.join(" #")}` : ""}`;
+          if (i.replaces_id) await updateNote(db, i.replaces_id, { archived: true, archivedReason: "superseded", supersededBy: n.id });
+          return `Saved ${n.kind} ${shortId(n.id)}: ${n.title}${n.tags.length ? ` #${n.tags.join(" #")}` : ""}${i.replaces_id ? ` (replaces ${i.replaces_id.slice(0, 8)}, now archived)` : ""}`;
         }),
     }),
 
@@ -908,7 +976,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
               `• ${note.kind} ${shortId(note.id)} [${formatLocalShort(note.createdAt, zone)}] ${note.title}${note.body ? `: ${note.body.slice(0, 300)}` : ""}${note.rationale ? ` | why: ${note.rationale.slice(0, 300)}` : ""}${note.tags.length ? ` #${note.tags.join(" #")}` : ""}`,
             );
           }
-          for (const m of convo) lines.push(`• chat (${m.role}) [${formatLocalShort(m.createdAt, zone)}]: ${m.snippet}`);
+          for (const m of convo) lines.push(`• chat #${m.id} (${m.role}) [${formatLocalShort(m.createdAt, zone)}]: ${m.snippet}`);
           for (const h of meaning) {
             if ((h.kind === "note" && seen.has(h.refId)) || (from && h.createdAt < from) || (to && h.createdAt > to)) continue;
             lines.push(`• related by meaning (${Math.round(h.similarity * 100)}%) [${formatLocalShort(h.createdAt, zone)}] ${h.title}${h.text ? `: ${h.text.slice(0, 240)}` : ""}`);
@@ -924,7 +992,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       inputSchema: z.object({ note_id: z.string().optional(), text: z.string().max(2000).optional() }),
       run: (i) =>
         guard(async () => {
-          if (!semantic) throw new Error("Semantic memory isn't enabled (set EMBEDDINGS_PROVIDER). Use recall for keyword search.");
+          if (!semantic) throw new Error("Semantic memory is off (turn it on under Connectors → Semantic memory). Use recall for keyword search.");
           if (!i.note_id && !i.text) throw new Error("Give a note_id or some text.");
           const zone = await tz();
           const hits = i.note_id
@@ -933,6 +1001,20 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           return hits.length
             ? hits.map((h) => `• ${Math.round(h.similarity * 100)}% ${h.title} [${formatLocalShort(h.createdAt, zone)}]${h.text ? `: ${h.text.slice(0, 200)}` : ""} (${h.kind} ${h.refId.slice(0, 8)})`).join("\n")
             : "Nothing clearly related yet.";
+        }),
+    }),
+
+    defineTool({
+      name: "read_conversation",
+      description: "Read the conversation around a past message (ids appear as #123 in recall results), to see exactly what was said and its context.",
+      inputSchema: z.object({ message_id: z.number().int().positive(), around: z.number().int().min(1).max(10).optional() }),
+      run: (i) =>
+        guard(async () => {
+          const zone = await tz();
+          const rows = await conversationAround(db, i.message_id, i.around ?? 4);
+          return rows.length
+            ? rows.map((m) => `#${m.id} ${m.role} [${formatLocalShort(m.createdAt, zone)}]: ${m.content.slice(0, 700)}`).join("\n")
+            : "No messages around that id.";
         }),
     }),
 

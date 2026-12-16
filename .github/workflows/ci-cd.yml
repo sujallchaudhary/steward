@@ -191,8 +191,10 @@ jobs:
     name: Deploy to VPS
     needs: [image, smoke, scan]
     # Runs on pushes to main after everything passed, or manually (redeploy / rollback by tag).
+    # Opt-in: set the repository variable DEPLOY_ENABLED=true (plus the VPS_* secrets) to deploy from CI.
+    # Without it, CI still checks, builds and scans; copies of this repo never fail on a missing server.
     if: >-
-      ${{ always() &&
+      ${{ always() && vars.DEPLOY_ENABLED == 'true' &&
           ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.smoke.result == 'success' && needs.scan.result == 'success') ||
            (github.event_name == 'workflow_dispatch' && inputs.image_tag != '')) }}
     runs-on: ubuntu-latest
@@ -223,9 +225,10 @@ jobs:
           HOST: ${{ secrets.VPS_HOST }}
           USER: ${{ secrets.VPS_USER }}
           PORT: ${{ secrets.VPS_PORT || '22' }}
+          DIR: ${{ vars.DEPLOY_PATH || '/opt/steward' }}
         run: |
-          tar -czf - infra scripts/backup.sh | ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=yes "$USER@$HOST" \
-            "mkdir -p /opt/steward && tar -xzf - -C /opt/steward && chmod +x /opt/steward/infra/deploy.sh /opt/steward/scripts/backup.sh"
+          tar -czf - infra scripts/compose.sh scripts/setup.sh scripts/backup.sh scripts/restore.sh | ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=yes "$USER@$HOST" \
+            "mkdir -p '$DIR' && tar -xzf - -C '$DIR' && chmod +x '$DIR'/infra/deploy.sh '$DIR'/scripts/*.sh"
       - name: Deploy (backup → swap → health check → auto-rollback)
         env:
           HOST: ${{ secrets.VPS_HOST }}
@@ -234,10 +237,11 @@ jobs:
           IMAGE: ${{ env.IMAGE_NAME }}:${{ inputs.image_tag || needs.image.outputs.tag }}
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIR: ${{ vars.DEPLOY_PATH || '/opt/steward' }}
         run: |
           # The token goes over stdin so it never appears in the server's process list.
           printf '%s\n' "$REGISTRY_TOKEN" | ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=yes "$USER@$HOST" \
-            "cd /opt/steward && REGISTRY_USER='$REGISTRY_USER' REGISTRY_TOKEN_STDIN=1 ./infra/deploy.sh '$IMAGE'"
+            "cd '$DIR' && REGISTRY_USER='$REGISTRY_USER' REGISTRY_TOKEN_STDIN=1 ./infra/deploy.sh '$IMAGE'"
       - name: Public health check
         if: ${{ vars.PUBLIC_URL != '' }}
         run: |

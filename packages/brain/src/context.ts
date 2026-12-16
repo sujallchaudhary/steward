@@ -5,7 +5,7 @@
  */
 import {
   currentWeekPriorities,
-  listInsights,
+  currentMemories,
   buildDayContext,
   renderDay,
   type DB,
@@ -67,15 +67,23 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): P
   return `<state>\n${lines.join("\n")}\n</state>`;
 }
 
-export function manualBlock(profile: Profile, confirmedInsights: Array<{ text: string }> = []): string {
+export function manualBlock(
+  profile: Profile,
+  memories: Array<{ id?: string; text: string; kind?: string; expiresAt?: Date | null; evidenceCount?: number }> = [],
+): string {
   const body = profile.manualMd.trim() || "(empty: onboarding has not captured anything yet)";
-  const patterns = confirmedInsights.length
-    ? `\n\n## Patterns the user confirmed\n${confirmedInsights.map((i) => `- ${i.text}`).join("\n")}`
+  const list = memories.length
+    ? `\n\n## What you remember about the user\nCurrent and confirmed. To correct one, call remember with replaces_id; if it's no longer true, retire_memory.\n${memories
+        .map(
+          (m) =>
+            `- ${m.id ? `[${m.id.slice(0, 8)}] ` : ""}${m.kind && m.kind !== "fact" ? `(${m.kind}) ` : ""}${m.text}${m.expiresAt ? ` (until ${m.expiresAt.toISOString().slice(0, 10)})` : ""}${m.evidenceCount && m.evidenceCount > 1 ? ` ×${m.evidenceCount}` : ""}`,
+        )
+        .join("\n")}`
     : "";
-  return `# Manual of Me (what you know about the user)\n${body}${patterns}`;
+  return `# Manual of Me (what you know about the user)\n${body}${list}`;
 }
 
-/** Manual of Me + confirmed insights (the always-loaded memory). */
-export async function memoryBlock(db: DB, profile: Profile): Promise<string> {
-  return manualBlock(profile, await listInsights(db, ["confirmed"]));
+/** Manual of Me + current confirmed memories (the always-loaded memory). */
+export async function memoryBlock(db: DB, profile: Profile, now = new Date()): Promise<string> {
+  return manualBlock(profile, await currentMemories(db, now));
 }

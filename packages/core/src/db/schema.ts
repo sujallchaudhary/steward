@@ -10,6 +10,7 @@
 import { type SQL, sql } from "drizzle-orm";
 import {
   vector,
+  bigint,
   bigserial,
   customType,
   boolean,
@@ -54,6 +55,11 @@ export type LearningItemType = (typeof LEARNING_ITEM_TYPES)[number];
 export const ACTIVITY_SOURCES = ["mac", "ios", "calendar", "manual", "inferred"] as const;
 export const ACTIVITY_INTENTS = ["planned", "unplanned", "intentional_break"] as const;
 export const INSIGHT_STATUSES = ["proposed", "confirmed", "rejected", "expired"] as const;
+/** What Steward remembers about the user (the `insights` table, loaded into every conversation once confirmed). */
+export const MEMORY_KINDS = ["fact", "preference", "pattern", "person", "routine", "plan"] as const;
+export type MemoryKind = (typeof MEMORY_KINDS)[number];
+export const RETIRE_REASONS = ["superseded", "outdated", "wrong", "expired", "duplicate", "stale", "user"] as const;
+export type RetireReason = (typeof RETIRE_REASONS)[number];
 export const NOTE_KINDS = ["thought", "idea", "decision", "learning", "question", "reference"] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
 
@@ -335,6 +341,9 @@ export const notes = pgTable(
     taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
     source: text("source").notNull().default("chat"),
     archived: boolean("archived").notNull().default(false),
+    /** Why it was archived; a superseded decision points at the note that replaced it. */
+    archivedReason: text("archived_reason"),
+    supersededBy: uuid("superseded_by"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     search: tsvector("search").generatedAlwaysAs(
@@ -535,9 +544,22 @@ export const weeklyPlans = pgTable("weekly_plans", {
 export const insights = pgTable("insights", {
   id: uuid("id").primaryKey().defaultRandom(),
   text: text("text").notNull(),
-  kind: text("kind", { enum: ["fact", "preference", "pattern"] }).notNull().default("fact"),
+  kind: text("kind", { enum: MEMORY_KINDS }).notNull().default("fact"),
   status: text("status", { enum: INSIGHT_STATUSES }).notNull().default("proposed"),
+  /** stated (the user said it), reflection (noticed in past messages), weekly_review, dashboard. */
   source: text("source").notNull().default("chat"),
+  /** The user's own words this memory is based on (verbatim). */
+  quote: text("quote"),
+  sourceMessageIds: integer("source_message_ids").array().notNull().default([]),
+  /** How many times it was stated or noticed (repeats add evidence instead of duplicating). */
+  evidenceCount: integer("evidence_count").notNull().default(1),
+  /** Corrections never delete: the old memory is retired and points at its replacement. */
+  supersededBy: uuid("superseded_by"),
+  /** A proposed correction: the memory it will retire once the user confirms it. */
+  replacesId: uuid("replaces_id"),
+  retiredReason: text("retired_reason", { enum: RETIRE_REASONS }),
+  /** Plans and temporary facts stop being loaded after this. */
+  expiresAt: ts("expires_at"),
   /** The data behind a proposed pattern ("drift peaks 14:00-16:00 on 4 of 5 weekdays"). */
   evidence: text("evidence"),
   reviewId: uuid("review_id"),
@@ -589,6 +611,13 @@ export const embeddings = pgTable(
 );
 
 // ---------- Integrations & auth ----------
+/** Progress markers for background passes (e.g. the last message memory reflection has read). */
+export const jobCursors = pgTable("job_cursors", {
+  name: text("name").primaryKey(),
+  cursor: bigint("cursor", { mode: "number" }).notNull().default(0),
+  updatedAt: updatedAt(),
+});
+
 /**
  * WhatsApp linked-device session (Baileys auth state): credentials and Signal keys, one row per
  * key, each AES-GCM encrypted with APP_SECRET. Deleting the rows unlinks the device.

@@ -5,6 +5,7 @@ import { Spinner } from "./components/ui.tsx";
 import { api } from "./lib/api.ts";
 import { usePath } from "./lib/router.tsx";
 import { Brain } from "./pages/Brain.tsx";
+import { MemoryPage } from "./pages/Memory.tsx";
 import { Connectors } from "./pages/Connectors.tsx";
 import { Goals } from "./pages/Goals.tsx";
 import { Inbox } from "./pages/Inbox.tsx";
@@ -25,6 +26,7 @@ const PAGES: Record<string, React.ComponentType> = {
   "/review": Review,
   "/time": Time,
   "/brain": Brain,
+  "/memory": MemoryPage,
   "/inbox": Inbox,
   "/usage": Usage,
   "/connectors": Connectors,

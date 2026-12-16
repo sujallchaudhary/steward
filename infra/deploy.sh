@@ -13,7 +13,9 @@ set -euo pipefail
 
 IMAGE="${1:?usage: deploy.sh <image:tag>}"
 cd "$(dirname "$0")/.."
-COMPOSE=(docker compose -f infra/docker-compose.yml --profile app)
+# The same compose setup as scripts/setup.sh cloud: repo .env loaded, HTTPS via Caddy.
+COMPOSE=(docker compose --env-file .env -f infra/docker-compose.yml --profile cloud)
+grep -qs '^DOMAIN=.' .env || { echo "Set DOMAIN in .env (or run ./scripts/setup.sh cloud <domain> once)" >&2; exit 1; }
 STATE=".deployed-image"
 PREVIOUS="$(cat "$STATE" 2>/dev/null || true)"
 log() { echo "[deploy $(date -u +%H:%M:%S)] $*"; }
@@ -42,10 +44,9 @@ done
 mkdir -p backups && chmod 700 backups
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 if grep -qs '^BACKUP_AGE_RECIPIENT=age1' .env && command -v age >/dev/null; then
-  set -a; source .env; set +a
   ./scripts/backup.sh >/dev/null && log "encrypted backup written"
 else
-  "${COMPOSE[@]}" exec -T postgres pg_dump -U steward --no-owner steward | gzip -9 > "backups/pre-deploy-$STAMP.sql.gz"
+  "${COMPOSE[@]}" exec -T postgres pg_dump -U steward --no-owner --clean --if-exists steward | gzip -9 > "backups/pre-deploy-$STAMP.sql.gz"
   chmod 600 "backups/pre-deploy-$STAMP.sql.gz"
   ls -1t backups/pre-deploy-*.sql.gz 2>/dev/null | tail -n +6 | xargs -r rm -f # keep the last 5
   log "backup: backups/pre-deploy-$STAMP.sql.gz"

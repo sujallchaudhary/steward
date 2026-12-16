@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
 import { Chat } from "../components/Chat.tsx";
@@ -151,6 +152,33 @@ function TaskLine({ t, tz }: { t: Task; tz: string }) {
   );
 }
 
+/** A fresh install starts in UTC: offer the browser's time zone once, so days, rituals and quiet hours line up. */
+function TimezoneHint({ current }: { current: string }) {
+  const qc = useQueryClient();
+  const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem("tz-hint-dismissed") === current);
+  const set = useMutation({ mutationFn: () => api.patch("/api/settings", { timezone: browser }), onSuccess: () => qc.invalidateQueries() });
+  if (!browser || browser === current || current !== "UTC" || dismissed) return null;
+  return (
+    <div className="mb-5 flex flex-wrap items-center gap-3 rounded-[14px] bg-accent-soft px-4 py-3 text-sm text-amber-900 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-900">
+      <span className="flex-1">Steward is using UTC. Your browser says you're in {browser.replace(/_/g, " ")}.</span>
+      <Button size="sm" variant="primary" onClick={() => set.mutate()} loading={set.isPending}>
+        Use {browser.split("/").at(-1)?.replace(/_/g, " ")} time
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          localStorage.setItem("tz-hint-dismissed", current);
+          setDismissed(true);
+        }}
+      >
+        Keep UTC
+      </Button>
+    </div>
+  );
+}
+
 export function Today() {
   const { data: o, isLoading, error } = useOverview();
   const qc = useQueryClient();
@@ -167,6 +195,7 @@ export function Today() {
 
   return (
     <>
+      <TimezoneHint current={tz} />
       <Briefing o={o}>
         <Button size="sm" variant="brass" onClick={() => ritual.mutate("morning")} loading={ritual.isPending && ritual.variables === "morning"}>
           <Sunrise className="size-3.5" /> Morning brief

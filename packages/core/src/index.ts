@@ -28,3 +28,4 @@ export * from "./services/approvals.ts";
 export * from "./services/timeblocks.ts";
 export * from "./services/feeds.ts";
 export * from "./services/semantic.ts";
+export * from "./services/memory.ts";
