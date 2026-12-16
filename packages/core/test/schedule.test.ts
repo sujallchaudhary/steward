@@ -94,3 +94,45 @@ describe("day scheduler", () => {
   });
 });
 
+
+describe("pinned blocks", () => {
+  it("keeps pins fixed, flows other work around them, and doesn't schedule a pinned priority twice", () => {
+    const r = buildDaySchedule({
+      ...base,
+      items: [
+        item({ key: "Write the proposal", minutes: 60, energy: "high", kind: "priority", rank: 0, taskId: "t-prop" }),
+        item({ key: "Review PRs", minutes: 90, energy: "high", kind: "priority", rank: 1 }),
+      ],
+      pins: [
+        { id: "p1", title: "Write the proposal", start: h(15), minutes: 60, taskId: "t-prop" },
+        { id: "p2", title: "Keep free", start: h(9), minutes: 120, keepFree: true },
+      ],
+    });
+    const proposal = r.blocks.filter((b) => b.title === "Write the proposal");
+    expect(proposal).toHaveLength(1); // not scheduled again by the priority
+    expect(proposal[0]).toMatchObject({ start: h(15), end: h(16), kind: "priority", pinned: true, pinId: "p1", taskId: "t-prop" });
+    expect(r.blocks.find((b) => b.kind === "free")).toMatchObject({ start: h(9), end: h(11), pinned: true });
+    // Nothing else lands in the kept-free time or on top of a pin (with buffers).
+    const prs = r.blocks.find((b) => b.title === "Review PRs")!;
+    expect(prs.start >= h(11, 10) && (prs.end <= h(14, 50) || prs.start >= h(16, 10))).toBe(true);
+    expect(r.plannedMinutes).toBe(150); // kept-free time isn't planned work
+    expect(r.warnings).toEqual([]);
+    expect(renderSchedule(r)).toContain("09:00–11:00 Keep free (pinned)");
+    expect(renderSchedule(r)).toContain("15:00–16:00 Write the proposal (pinned)");
+  });
+
+  it("allows a pin over a calendar event but warns, and a pinned lunch replaces the automatic one", () => {
+    const r = buildDaySchedule({
+      ...base,
+      busy: [[h(18), h(18, 30)]],
+      items: [],
+      pins: [
+        { id: "g", title: "Gym", start: h(18), minutes: 60 },
+        { id: "l", title: "Lunch with Priya", start: h(13, 30), minutes: 60, lunch: true },
+      ],
+    });
+    expect(r.blocks.find((b) => b.title === "Gym")).toMatchObject({ start: h(18), end: h(19), pinned: true });
+    expect(r.warnings).toEqual(['"Gym" (18:00–19:00) overlaps a calendar event (18:00–18:30)']);
+    expect(r.blocks.filter((b) => b.kind === "lunch").map((b) => b.title)).toEqual(["Lunch with Priya"]);
+  });
+});

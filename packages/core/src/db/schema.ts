@@ -206,8 +206,23 @@ export const messages = pgTable(
 // ---------- Day plans (each replan = new version) ----------
 /** A day's timetable as stored with the plan (minutes are local minutes of the day). */
 export interface StoredSchedule {
-  blocks: Array<{ start: number; end: number; title: string; kind: "priority" | "due" | "task" | "learning" | "lunch"; energy: "low" | "medium" | "high"; taskId?: string; learningItemId?: string; part?: string }>;
+  blocks: Array<{
+    start: number;
+    end: number;
+    title: string;
+    /** "free" = a pinned "keep this time free" block. */
+    kind: "priority" | "due" | "task" | "learning" | "lunch" | "free";
+    energy: "low" | "medium" | "high";
+    taskId?: string;
+    learningItemId?: string;
+    part?: string;
+    /** Pinned by the user to this time (schedule_pins): never moved by a reshuffle. */
+    pinned?: boolean;
+    pinId?: string;
+  }>;
   unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  /** Things the user should know, e.g. a pin that overlaps a calendar event. */
+  warnings?: string[];
   freeMinutes: number;
   plannedMinutes: number;
   /** How long the user's tasks take relative to estimates, learned from focus sessions. */
@@ -236,6 +251,29 @@ export const dayPlans = pgTable(
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("day_plans_date_version_uq").on(t.date, t.version)],
+);
+
+/**
+ * Blocks the user pinned to a time on a local day ("gym at 6", "keep 4–5pm free"). Keyed by date,
+ * not plan version, so they survive replans and (auto-)reshuffles. Unpinning sets removed_at.
+ */
+export const schedulePins = pgTable(
+  "schedule_pins",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    date: date("date").notNull(),
+    title: text("title").notNull(),
+    /** Local minute of the day. */
+    startMin: integer("start_min").notNull(),
+    minutes: integer("minutes").notNull(),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    learningItemId: uuid("learning_item_id").references(() => learningItems.id, { onDelete: "set null" }),
+    /** A protected empty block: nothing gets scheduled in it. */
+    keepFree: boolean("keep_free").notNull().default(false),
+    removedAt: ts("removed_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("schedule_pins_date_idx").on(t.date)],
 );
 
 // ---------- Check-ins (morning / evening) ----------

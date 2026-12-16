@@ -12,7 +12,7 @@ import {
   remember,
   retireMemory,
 } from "@steward/core";
-import { attachSchedule, buildSchedule, renderSchedule, reschedule } from "@steward/core";
+import { attachSchedule, buildSchedule, hhmmToMinute, minuteToHHmm, parseClockRange, pinBlock, renderSchedule, reschedule, unpinBlock } from "@steward/core";
 import { formatInterval, recallStatus } from "@steward/core";
 import { ToolError } from "@anthropic-ai/sdk/lib/tools/ToolError";
 import {
@@ -573,6 +573,54 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           if (!ctx.plan) throw new Error("There's no plan for today yet: make one with replan_day first.");
           const { schedule } = await reschedule(db, ctx, `reshuffled${i.reason ? `: ${i.reason}` : ""}`);
           return renderSchedule(schedule, ctx.minuteNow) || "Nothing fits in the time left today.";
+        }),
+    }),
+
+    defineTool({
+      name: "pin_block",
+      description:
+        "Pin something to a fixed time today ('put the gym at 6', 'move the proposal to 3pm', 'lunch at 1:30', 'keep 4–5pm free'). Pinned blocks never move on reshuffles; the rest of the day flows around them. Pinning the same task/title again moves it. A bare hour means the daytime one: before wake time it's pm ('6' → 18:00), and a morning hour that has already passed becomes pm. Returns the new timetable and any warnings (e.g. it overlaps a calendar event) to tell the user.",
+      inputSchema: z.object({
+        title: z.string().max(200).optional().describe("What to pin, e.g. 'Gym'. Optional with task_id."),
+        task_id: z.string().optional(),
+        learning_item_id: z.string().optional(),
+        time: z.string().describe('Start time today: "18:00", "6pm", "6", "1:30", or a range like "4–5pm" / "16:00-17:30"'),
+        minutes: z.number().int().min(5).max(720).optional().describe("Length; default: the task's estimate at the user's pace, else 60"),
+        keep_free: z.boolean().optional().describe("Protect the time as an empty block (nothing gets scheduled in it)"),
+      }),
+      run: (i) =>
+        guard(async () => {
+          const ctx = await buildDayContext(db, now());
+          const s = ctx.profile.settings;
+          const range = parseClockRange(i.time, { minuteNow: ctx.minuteNow, wake: hhmmToMinute(s.wakeTime), sleep: hhmmToMinute(s.sleepTime) });
+          if (!range) throw new Error(`Couldn't read "${i.time}" as a time. Use e.g. "18:00", "6pm" or "4-5pm".`);
+          const r = await pinBlock(db, ctx, {
+            title: i.title,
+            taskId: i.task_id,
+            learningItemId: i.learning_item_id,
+            start: range.start,
+            minutes: i.minutes ?? (range.end !== undefined ? range.end - range.start : undefined),
+            keepFree: i.keep_free,
+          });
+          const span = `${minuteToHHmm(r.pin.startMin)}–${minuteToHHmm(r.pin.startMin + r.pin.minutes)}`;
+          return [
+            `Pinned ${r.pin.keepFree ? "free time" : `"${r.pin.title}"`} ${span}${r.moved ? ` (moved from ${minuteToHHmm(r.moved.startMin)})` : ""}.`,
+            `Timetable:\n${renderSchedule(r.schedule, ctx.minuteNow) || "nothing else fits in the time left today"}`,
+            ...r.warnings.map((w) => `Warning: ${w}`),
+          ].join("\n");
+        }),
+    }),
+
+    defineTool({
+      name: "unpin_block",
+      description: "Unpin a block from today's timetable (by pin id, task id or title) so it can move again; rebuilds the rest of the day and returns the new timetable.",
+      inputSchema: z.object({ pin_id: z.string().optional(), task_id: z.string().optional(), title: z.string().optional() }),
+      run: (i) =>
+        guard(async () => {
+          if (!i.pin_id && !i.task_id && !i.title) throw new Error("Say which pin: a title or task id.");
+          const ctx = await buildDayContext(db, now());
+          const r = await unpinBlock(db, ctx, { pinId: i.pin_id, taskId: i.task_id, title: i.title });
+          return `Unpinned "${r.pin.title}".\nTimetable:\n${renderSchedule(r.schedule, ctx.minuteNow) || "nothing fits in the time left today"}`;
         }),
     }),
 

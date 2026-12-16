@@ -87,4 +87,24 @@ describe("scheduling tools", () => {
     const again = await run("reshuffle_day", { reason: "meeting ran over" });
     expect(again).toMatch(/Draft the board update/);
   });
+
+  it("pin_block reads chat times ('6' is the evening), moves on re-pin, warns on calendar overlap; unpin_block releases", async () => {
+    const { upsertCalendarEvents } = await import("@steward/core");
+    now = new Date("2026-12-18T04:30:00Z"); // Fri 10:00 IST
+    await upsertCalendarEvents(db, [{ id: "p:dinner", calendarId: "primary", summary: "Dinner", start: new Date("2026-12-18T13:30:00Z"), end: new Date("2026-12-18T14:30:00Z") }]); // 19:00–20:00
+    const gym = await run("pin_block", { title: "Gym", time: "6" });
+    expect(gym).toMatch(/^Pinned "Gym" 18:00–19:00\./);
+    expect(gym).toContain("18:00–19:00 Gym (pinned)");
+    const moved = await run("pin_block", { title: "gym", time: "6:30pm", minutes: 45 });
+    expect(moved).toMatch(/Pinned "gym" 18:30–19:15 \(moved from 18:00\)/);
+    expect(moved).toContain('Warning: "gym" (18:30–19:15) overlaps a calendar event (19:00–20:00)');
+    const free = await run("pin_block", { time: "4–5pm", keep_free: true });
+    expect(free).toMatch(/^Pinned free time 16:00–17:00\./);
+    expect(free).toContain("16:00–17:00 Keep free (pinned)");
+    await expect(run("pin_block", { title: "Gym", time: "whenever" })).rejects.toThrow(/Couldn't read "whenever"/);
+    const un = await run("unpin_block", { title: "Gym" });
+    expect(un).toMatch(/^Unpinned "gym"/);
+    expect(un).not.toContain("gym (pinned)");
+    expect(un).toContain("Keep free (pinned)");
+  });
 });

@@ -99,6 +99,22 @@ describe("auth", () => {
   });
 });
 
+describe("schedule pins", () => {
+  it("shows pinned blocks in the overview and unpins them", async () => {
+    const cookie = await login();
+    const { buildDayContext, pinBlock } = await import("@steward/core");
+    const { pin } = await pinBlock(db, await buildDayContext(db, NOW), { title: "Gym", start: 18 * 60 });
+    const overview = (await (await app.request("/api/overview", { headers: { cookie } })).json()) as {
+      day: { plan: { schedule: { blocks: Array<{ title: string; pinned?: boolean; pinId?: string }> } } };
+    };
+    expect(overview.day.plan.schedule.blocks.find((b) => b.title === "Gym")).toMatchObject({ pinned: true, pinId: pin.id });
+    const res = await app.request(`/api/schedule/pins/${pin.id}/unpin`, { method: "POST", headers: { cookie } });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { blocks: Array<{ title: string }> }).blocks.some((b) => b.title === "Gym")).toBe(false);
+    expect((await app.request(`/api/schedule/pins/${pin.id}/unpin`, { method: "POST", headers: { cookie } })).status).toBe(404);
+  });
+});
+
 describe("connectors", () => {
   it("stores the Nace key encrypted and reports status", async () => {
     const cookie = await login();
