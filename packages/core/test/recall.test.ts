@@ -114,3 +114,21 @@ describe("FSRS scheduling", () => {
     expect((await recallStatus(db, at)).suspended).toBe(1);
   });
 });
+
+describe("recall + learning sessions", () => {
+  it("uses the session's check question as the card's question", async () => {
+    const { db: d, close: c } = await (await import("../src/testing.ts")).createTestDb();
+    try {
+      const { addLearningItem, updateLearningItem } = await import("../src/services/learning.ts");
+      const { recallCards } = await import("../src/db/schema.ts");
+      const now = new Date("2026-12-16T10:00:00Z");
+      const { item } = await addLearningItem(d, { title: "Rust ownership talk", type: "video" }, now);
+      await updateLearningItem(d, item.id, { status: "done", takeaway: "Each value has one owner; borrowing lends access.", recallQuestion: "Who owns a value in Rust, and what does borrowing do?" }, now);
+      const [card] = await d.select().from(recallCards);
+      expect(card?.prompt).toBe("Who owns a value in Rust, and what does borrowing do?");
+      expect(card?.answer).toMatch(/one owner/);
+    } finally {
+      await c();
+    }
+  });
+});

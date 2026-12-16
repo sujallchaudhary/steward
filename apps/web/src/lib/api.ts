@@ -304,6 +304,11 @@ export interface LearningItem {
   source: string;
   takeaway: string | null;
   rating: number | null;
+  /** 0-based roadmap milestone the item serves. */
+  milestoneIndex: number | null;
+  sessionGoal: string | null;
+  checkQuestions: string[];
+  recallQuestion: string | null;
   finishedAt: string | null;
   createdAt: string;
 }
@@ -317,7 +322,17 @@ export interface Track {
 }
 export interface LearningResponse {
   overview: {
-    tracks: Array<Track & { queued: number; backlog: number; doneThisWeek: number; lastProgressAt: string | null }>;
+    tracks: Array<
+      Track & {
+        queued: number;
+        backlog: number;
+        doneThisWeek: number;
+        lastProgressAt: string | null;
+        currentMilestone: number | null;
+        /** Per roadmap milestone (same order). */
+        milestoneItems: Array<{ open: number; done: number }>;
+      }
+    >;
     untriaged: number;
     staleBacklog: number;
     suggested: number;

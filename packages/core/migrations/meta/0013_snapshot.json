@@ -1,5 +1,5 @@
 {
-  "id": "8c2246f9-264d-46a5-83c3-b7701de64b35",
+  "id": "4ef269d8-0135-414a-8276-c5ce7ae834d8",
   "prevId": "a087c26a-a133-4fa7-a86d-7f7a0a0cb65a",
   "version": "7",
   "dialect": "postgresql",
@@ -1424,6 +1424,31 @@
         },
         "reason": {
           "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "milestone_index": {
+          "name": "milestone_index",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "session_goal": {
+          "name": "session_goal",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "check_questions": {
+          "name": "check_questions",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "recall_question": {
+          "name": "recall_question",
           "type": "text",
           "primaryKey": false,
           "notNull": false

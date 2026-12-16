@@ -130,6 +130,8 @@ const captureDeps = {
 };
 const capture = (url: string, opts: { note?: string | null; trackId?: string | null; source?: string }) =>
   captureLink(captureDeps, url, { note: opts.note, trackId: opts.trackId, source: opts.source ?? "chat" });
+/** Cheap structured calls from button presses (learning session goals). */
+const sessionLlm = () => ({ db, client, dailyBudgetUsd: limits().dailyBudgetUsd });
 const recommendDeps = () => ({ db, client, researchClient, dailyBudgetUsd: limits().dailyBudgetUsd });
 const recommend = async (trackId: string) => {
   const items = await recommendNext(recommendDeps(), trackId);
@@ -203,6 +205,7 @@ const telegram: TelegramRuntime = new TelegramRuntime(
       capture: (url, note) => capture(url, { note, source: "telegram" }),
       onChange: () => bus.emit("all"),
       decideApproval: (id, d) => decide({ db, google, store })(id, d),
+      llm: sessionLlm,
     }),
   config,
   log,
@@ -216,7 +219,7 @@ const whatsapp = new WhatsAppRuntime({
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   ritual,
   transcribe: transcribeNote,
-  buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store })(id, d) },
+  buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store })(id, d), llm: sessionLlm },
   onChange: () => bus.emit("all"),
 });
 
@@ -269,6 +272,7 @@ const app = createHttpApp({
   chat: (text) => chat(text),
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
   recommend: (trackId) => recommendNext(recommendDeps(), trackId),
+  llm: sessionLlm,
   ritual,
   bus,
   requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),

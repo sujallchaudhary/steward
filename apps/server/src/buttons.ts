@@ -16,19 +16,23 @@ import {
   shortInterval,
   suspendRecallCard,
   syncRecallCards,
+  completeMilestone,
   completeTask,
   createTask,
   endMode,
   getProfile,
   learningItems,
+  learningTracks,
   listInsights,
   localDate,
   matters,
+  milestoneReadyToClose,
   rankedOpenTasks,
   resolveGoalId,
   resolveId,
   resolveItemId,
   resolveTaskId,
+  resolveTrackId,
   respondInsight,
   respondToMatter,
   saveWeeklyPlan,
@@ -38,14 +42,18 @@ import {
   updateProfile,
   weeklyPlanFor,
 } from "@steward/core";
-import type { Button } from "@steward/brain";
+import { type Button, type LlmDeps, startLearningSession } from "@steward/brain";
 import { eq } from "drizzle-orm";
 
 export interface ButtonDeps {
   db: DB;
   tz: () => Promise<string>;
   decideApproval?: (id: string, decision: "approve" | "decline") => Promise<{ status: string; result: string | null }>;
+  /** Cheap model for session goals; absent (or failing) = the deterministic plan. Read per press. */
+  llm?: () => LlmDeps | undefined;
 }
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export interface ButtonResult {
   toast: string;
@@ -131,18 +139,31 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
     const [item] = await deps.db.select().from(learningItems).where(eq(learningItems.id, itemId));
     if (!item) return { toast: "That item no longer exists.", replies, follow: undefined };
     if (action === "start") {
-      await updateLearningItem(deps.db, itemId, { status: "in_progress" }, at);
+      const { plan } = await startLearningSession({ db: deps.db, llm: deps.llm?.() }, itemId, at);
       await setMode(deps.db, "focus", { until: addMinutesTo(at, Math.min(item.estMin ?? 30, 120)), note: `learning: ${item.title.slice(0, 60)}`, learningItemId: itemId }, at);
       toast = "▶ Enjoy. Focus mode is on.";
       replies.push({
-        text: `${item.title}${item.url ? `\n${item.url}` : ""}`,
+        text: [`${item.title}${item.url ? `\n${item.url}` : ""}`, "", `🎯 Goal: ${plan.goal}`, ...(plan.milestone ? [`Milestone: ${plan.milestone}`] : [])].join("\n"),
         buttons: [[{ text: "✅ Finished", data: `l:${ref}:done` }, { text: "⏸ Later", data: `l:${ref}:pause` }]],
       });
     } else if (action === "done") {
       await updateLearningItem(deps.db, itemId, { status: "done" }, at);
       await endMode(deps.db, at);
       toast = "✅ Nice!";
-      replies.push({ text: `Done: ${item.title}. What's one thing you'll remember from it? (just reply)` });
+      const qs = item.checkQuestions;
+      replies.push({
+        text: qs.length
+          ? `Done: ${item.title}. Quick check, in your own words (just reply):\n${qs.map((q, i) => `${i + 1}. ${q}`).join("\n")}`
+          : `Done: ${item.title}. What's one thing you'll remember from it? (just reply)`,
+      });
+      const offer = await milestoneReadyToClose(deps.db, itemId);
+      if (offer) {
+        const data = (a: string) => `lm:${shortId(offer.trackId)}:${a}:${offer.index}`;
+        replies.push({
+          text: `That was the last open item for this milestone of ${offer.trackTitle}. Mark “${offer.title}” done?`,
+          buttons: [[{ text: "✅ Yes", data: data("yes") }, { text: "Not yet", data: data("no") }]],
+        });
+      }
     } else if (action === "pause") {
       await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
       await endMode(deps.db, at);
@@ -159,6 +180,35 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
       await updateLearningItem(deps.db, itemId, { trackId: arg }, at);
       await updateLearningItem(deps.db, itemId, { status: "queued" }, at).catch(() => {});
       toast = "📚 Filed";
+    }
+  } else if (kind === "lm" && ref && action) {
+    // Learning milestones: lm:<track>:yes|no|recs:<index>
+    const index = Number(arg);
+    if (!Number.isInteger(index) || index < 0) return { toast: "That milestone no longer exists.", replies, follow: undefined };
+    if (action === "yes") {
+      try {
+        const r = await completeMilestone(deps.db, ref, index);
+        toast = `✅ “${clip(r.completed.title, 60)}” done`;
+        if (!r.next) {
+          replies.push({ text: `That was the last milestone of ${r.track.title}. Want to close the track, or add what comes next? Just tell me.` });
+        } else if (r.next.queued === 0) {
+          replies.push({
+            text: `Next up in ${r.track.title}: “${r.next.title}”. Nothing is queued for it yet. Want resources for it? Ask me "what should I learn next?" or tap below.`,
+            buttons: [[{ text: "💡 Suggest resources", data: `lm:${ref}:recs:${r.next.index}` }]],
+          });
+        } else {
+          replies.push({ text: `Next up in ${r.track.title}: “${r.next.title}” (${r.next.queued} queued).` });
+        }
+      } catch (err) {
+        toast = (err as Error).message.slice(0, 180);
+      }
+    } else if (action === "no") {
+      toast = "Okay, it stays open";
+    } else if (action === "recs") {
+      const [t] = await deps.db.select().from(learningTracks).where(eq(learningTracks.id, await resolveTrackId(deps.db, ref)));
+      if (!t) return { toast: "That track no longer exists.", replies, follow: undefined };
+      toast = "💡 Looking for resources…";
+      follow = `What should I learn next for my ${t.title} track (${shortId(t.id)}), milestone “${t.roadmap[index]?.title ?? "next"}”? Suggest resources.`;
     }
   } else if (kind === "a" && ref && action) {
     if (!deps.decideApproval) return { toast: "Approvals aren't available here.", replies, follow: undefined };

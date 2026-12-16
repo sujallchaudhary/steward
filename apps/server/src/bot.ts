@@ -37,7 +37,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { type Captured, URL_RE } from "./capture.ts";
-import { handleButton, startQuiz } from "./buttons.ts";
+import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
 import { keyboard } from "./notifier.ts";
 
@@ -60,6 +60,8 @@ export interface BotDeps {
   now?: () => Date;
   /** Approve/decline a gated action (e.g. adding focus blocks to the calendar). */
   decideApproval?: (id: string, decision: "approve" | "decline") => Promise<{ status: string; result: string | null }>;
+  /** Cheap model for learning session goals (button presses). Absent = deterministic plan. */
+  llm?: ButtonDeps["llm"];
   /** Called after every handled update (live dashboard refresh). */
   onChange?: () => void;
   /** Voice notes: audio → transcript (throws VoiceError with a user-facing message). Absent = off. */
@@ -308,7 +310,7 @@ export function createBot(deps: BotDeps): Bot {
 
   // ---------- Buttons ----------
   bot.on("callback_query:data", async (ctx) => {
-    const r = await handleButton({ db: deps.db, tz, decideApproval: deps.decideApproval }, ctx.callbackQuery.data, now());
+    const r = await handleButton({ db: deps.db, tz, decideApproval: deps.decideApproval, llm: deps.llm }, ctx.callbackQuery.data, now());
     await ctx.answerCallbackQuery(r.toast ? { text: r.toast.slice(0, 190) } : undefined);
     // One press per message: remove the keyboard so a button can't run twice.
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});

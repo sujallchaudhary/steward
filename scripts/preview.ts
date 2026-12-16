@@ -209,14 +209,23 @@ const rustTrack = await createTrack(db, { title: "Rust for systems tools", why: 
 await updateTrack(db, rustTrack.id, { completeMilestones: [0] });
 const statsTrack = await createTrack(db, { title: "Statistics for product decisions", why: "Read experiments without fooling myself", milestones: ["Distributions", "A/B testing", "Bayesian basics"] });
 const L = async (input: Parameters<typeof addLearningItem>[1], daysAgo = 3) => (await addLearningItem(db, input, new Date(START.getTime() - daysAgo * 86_400_000))).item;
-const book = await L({ url: "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", title: "The Rust Book, ch. 4: Ownership", siteName: "doc.rust-lang.org", type: "article", estMin: 35, trackId: rustTrack.id }, 9);
+const book = await L({ url: "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", title: "The Rust Book, ch. 4: Ownership", siteName: "doc.rust-lang.org", type: "article", estMin: 35, trackId: rustTrack.id, milestoneIndex: 0 }, 9);
 await updateLearningItem(db, book.id, { status: "done", takeaway: "One &mut or many & — never both at the same time." }, at("22:00", -2));
 const traits = await L({ url: "https://doc.rust-lang.org/rust-by-example/trait.html", title: "Rust By Example: Traits", siteName: "doc.rust-lang.org", type: "article", estMin: 25, trackId: rustTrack.id });
-await updateLearningItem(db, traits.id, { status: "in_progress" }, START);
+await updateLearningItem(
+  db,
+  traits.id,
+  {
+    status: "in_progress",
+    sessionGoal: "Write a small trait with a default method and implement it for two types, so you can explain when to reach for generics vs trait objects.",
+    checkQuestions: ["What does a default method on a trait buy you?", "When would you pick a trait object over a generic?"],
+  },
+  START,
+);
 await L({ url: "https://github.com/rust-lang/rustlings", title: "Rustlings exercises", siteName: "GitHub", type: "project", estMin: 180, trackId: rustTrack.id });
 await L({ url: "https://www.youtube.com/watch?v=rAl-9HwD858", title: "Crust of Rust: Lifetime Annotations", siteName: "YouTube", author: "Jon Gjengset", type: "video", estMin: 93, trackId: rustTrack.id, source: "youtube" });
 await L({ url: "https://exercism.org/tracks/rust", title: "Exercism Rust track", siteName: "exercism.org", type: "project", estMin: 60, trackId: rustTrack.id, status: "suggested", reason: "Hands-on practice for traits & generics, your next milestone", source: "recommendation" }, 0);
-await L({ url: "https://www.evanmiller.org/ab-testing/sample-size.html", title: "Evan Miller: How not to run an A/B test", siteName: "evanmiller.org", type: "article", estMin: 12, trackId: statsTrack.id });
+await L({ url: "https://www.evanmiller.org/ab-testing/sample-size.html", title: "Evan Miller: How not to run an A/B test", siteName: "evanmiller.org", type: "article", estMin: 12, trackId: statsTrack.id, milestoneIndex: 1 });
 await L({ url: "https://seeing-theory.brown.edu/", title: "Seeing Theory: visual probability", siteName: "brown.edu", type: "course", estMin: 120 }, 41);
 await L({ url: "https://paulgraham.com/greatwork.html", title: "How to Do Great Work", siteName: "paulgraham.com", type: "article", estMin: 55, note: "weekend read" }, 1);
 

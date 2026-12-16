@@ -102,9 +102,11 @@ describe("capture", () => {
       callback_query: { id: String(id), chat_instance: "c", data, from: { id: 7, is_bot: false, first_name: "U" }, message: { message_id: 9, date: 0, chat: { id: 7, type: "private" as const, first_name: "U" }, text: "x" } },
     });
     await bot.handleUpdate(cb(start, 2));
+    // No model wired in: the deterministic session goal is shown and the check questions are stored.
+    expect(sent.at(-1)?.text).toMatch(/🎯 Goal: Read “The Rust Book ch\. 4” in about 25 minutes/);
     const done = sent.at(-1)!.reply_markup!.inline_keyboard[0]![0]!.callback_data;
     expect(done).toMatch(/:done$/);
     await bot.handleUpdate(cb(done, 3));
-    expect(sent.at(-1)?.text).toMatch(/one thing you'll remember/);
+    expect(sent.at(-1)?.text).toMatch(/Quick check, in your own words[\s\S]*1\. What's the main idea/);
   });
 });
