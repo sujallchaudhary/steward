@@ -97,6 +97,22 @@ export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCand
     }
   }
 
+  // 4b. The timetable was reshuffled because a block slipped: tell the user once per reshuffle.
+  const plan = ctx.plan;
+  if (plan?.rationale?.startsWith("auto-reshuffle:") && plan.schedule && now.getTime() - plan.createdAt.getTime() < 2 * HOUR) {
+    const title = plan.rationale.match(/"(.+)"/)?.[1] ?? "a planned block";
+    const moved = plan.schedule.blocks.find((b) => b.title === title);
+    const dropped = plan.schedule.unscheduled.map((u) => u.title);
+    out.push({
+      key: `plan_slipping:${ctx.day}:v${plan.version}`,
+      type: "plan_slipping",
+      impact: "low",
+      deadline: null,
+      evidence: { day: ctx.day, version: plan.version },
+      summary: `"${title}" slipped, so the rest of today was reshuffled: ${moved ? `it's now ${minuteToHHmm(moved.start)}–${minuteToHHmm(moved.end)}` : "it no longer fits today"}${dropped.length ? `; doesn't fit today: ${dropped.join(", ")}` : ""}`,
+    });
+  }
+
   // 5. Goals untouched for 10+ days: at most once a week per goal.
   for (const g of ctx.neglectedGoals) {
     const since = g.lastTouchedAt ?? g.createdAt;

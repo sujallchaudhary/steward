@@ -77,3 +77,14 @@ describe("semantic recall", () => {
     await expect(without.run({ text: "x" })).rejects.toThrow(/Semantic memory is off/);
   });
 });
+
+describe("scheduling tools", () => {
+  it("replan_day returns a timetable, and reshuffle_day rebuilds it from now", async () => {
+    const { createTask } = await import("@steward/core");
+    const t = await createTask(db, { title: "Draft the board update", estMin: 45, energy: "high" }, now);
+    const out = await run("replan_day", { priorities: [{ task_id: t.id.slice(0, 8), title: t.title }] });
+    expect(out).toMatch(/Timetable:\n\d\d:\d\d–\d\d:\d\d Draft the board update/);
+    const again = await run("reshuffle_day", { reason: "meeting ran over" });
+    expect(again).toMatch(/Draft the board update/);
+  });
+});

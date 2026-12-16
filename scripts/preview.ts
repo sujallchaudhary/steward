@@ -43,6 +43,9 @@ import {
   weekStartOf,
   nextWeekStart,
   remember,
+  attachSchedule,
+  buildDayContext,
+  buildSchedule,
 } from "@steward/core";
 import { createTestDb } from "@steward/core/testing";
 import { TZDate } from "@date-fns/tz";
@@ -127,6 +130,11 @@ await upsertCalendarEvents(db, [
   { id: "p:review", calendarId: "primary", summary: "Design review", start: at("16:00"), end: at("17:00") },
   { id: "p:1on1", calendarId: "primary", summary: "1:1 with Maya", start: at("11:00", 1), end: at("11:30", 1) },
 ]);
+// Today's timetable, built the way the morning brief does (from 08:30, so the whole day shows).
+{
+  const ctx = await buildDayContext(db, at("08:30"));
+  if (ctx.plan) await attachSchedule(db, ctx.plan.id, await buildSchedule(db, ctx));
+}
 
 await createNote(db, { kind: "idea", title: "AI tutor that teaches maths through stories", body: "Voice-first, adapts to the child's pace. Start with 8-year-olds.", tags: ["ai", "education"] }, at("20:00", -32));
 await createNote(db, { kind: "decision", title: "AI tutor: start with Hindi", rationale: "My nephew speaks it, so there's an easy first tester.", tags: ["ai"] }, at("20:10", -30));

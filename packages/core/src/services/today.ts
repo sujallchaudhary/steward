@@ -16,6 +16,7 @@ import { type DayPlan, checkInFor, latestPlan } from "./plans.ts";
 import { type Profile, getProfile } from "./profile.ts";
 import { type Task, completionsBetween, rankedOpenTasks } from "./tasks.ts";
 import { type ActivitySummary, activitySummary, renderActivity } from "./activity.ts";
+import { renderSchedule } from "../planning/schedule.ts";
 import { type LearningItem, learningOverview, listLearningItems, type LearningOverview } from "./learning.ts";
 
 export interface DayContext {
@@ -185,6 +186,12 @@ export function renderDay(ctx: DayContext, opts: { short?: boolean } = {}): stri
   lines.push(`Free from now: ${ctx.gaps.map((g) => `${minuteToHHmm(g.start)}-${minuteToHHmm(g.end)}`).join(", ") || "none"}`);
   if (ctx.plan) {
     lines.push(`Today's plan (v${ctx.plan.version}): ${ctx.plan.priorities.map((p, i) => `${i + 1}. ${p.title}`).join("  ") || "-"}`);
+    const s = ctx.plan.schedule;
+    if (s) {
+      const rest = renderSchedule({ blocks: s.blocks.filter((b) => b.end > ctx.minuteNow), unscheduled: s.unscheduled });
+      const pace = s.pace.samples >= 3 ? `tasks take ${s.pace.multiplier}× their estimates` : "pace not learned yet";
+      lines.push(`Timetable (${pace}; best focus hours ${s.energy.bestHours}${s.energy.source === "default" ? ", assumed" : ""}):\n${rest || "• nothing left today"}`);
+    }
   } else {
     lines.push("Today's plan: not made yet");
   }

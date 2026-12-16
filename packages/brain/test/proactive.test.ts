@@ -215,6 +215,22 @@ describe("rituals", () => {
     const plan = await latestPlan(db, "2026-12-16");
     expect(plan?.priorities[0]?.taskId).toBe(t.id);
     expect(plan?.priorities[1]?.taskId).toBeUndefined(); // unknown ids are dropped, not trusted
+    // The timetable is built in code from the chosen priorities and appended to the message.
+    expect(plan?.schedule?.blocks.some((b) => b.title === "Write proposal")).toBe(true);
+    expect(r.text).toMatch(/Your day:\n\d\d:\d\d–\d\d:\d\d Write proposal/);
+  });
+
+  it("tells the model the day's real capacity: free time, pace and best hours", async () => {
+    const t = await createTask(db, { title: "Deep work", estMin: 60 });
+    let seen = "";
+    const { client } = fakeClient((_system, user) => {
+      seen = user;
+      return { day_shape: "open", priorities: [{ task_id: t.id.slice(0, 8), title: "Deep work", why: "x" }], message: "Go." };
+    });
+    await morningBrief({ db, client }, at("2026-12-16T08:00:00"));
+    expect(seen).toMatch(/Free time left today: \d+h \d+m/);
+    expect(seen).toMatch(/pace isn't learned yet/);
+    expect(seen).toMatch(/Best focus hours: \d\d:\d\d–\d\d:\d\d \(assumed\)/);
   });
 
   it("falls back to a deterministic brief and check-out when the model is unavailable", async () => {

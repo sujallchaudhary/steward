@@ -12,6 +12,7 @@ import {
   remember,
   retireMemory,
 } from "@steward/core";
+import { attachSchedule, buildSchedule, renderSchedule, reschedule } from "@steward/core";
 import { ToolError } from "@anthropic-ai/sdk/lib/tools/ToolError";
 import {
   type DB,
@@ -552,7 +553,24 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             queue: (i.queue ?? []).map((q) => ({ taskId: resolve(q.task_id), title: q.title })),
             rationale: i.rationale,
           });
-          return `Saved plan v${plan.version} for ${plan.date}: ${plan.priorities.map((p, n) => `${n + 1}. ${p.title}`).join("  ")}`;
+          // The timetable follows from the priorities (deterministic scheduler: pace, energy, buffers).
+          const schedule = await buildSchedule(db, { ...ctx, plan });
+          await attachSchedule(db, plan.id, schedule);
+          return `Saved plan v${plan.version} for ${plan.date}: ${plan.priorities.map((p, n) => `${n + 1}. ${p.title}`).join("  ")}\nTimetable:\n${renderSchedule(schedule, ctx.minuteNow) || "nothing fits in the time left today"}`;
+        }),
+    }),
+
+    defineTool({
+      name: "reshuffle_day",
+      description:
+        "Rebuild the rest of today's timetable from now, keeping the same priorities: after a meeting ran over, the user started late, or they ask to reshuffle. Returns the new timetable to tell them (changes and what no longer fits).",
+      inputSchema: z.object({ reason: z.string().max(200).optional() }),
+      run: (i) =>
+        guard(async () => {
+          const ctx = await buildDayContext(db, now());
+          if (!ctx.plan) throw new Error("There's no plan for today yet: make one with replan_day first.");
+          const { schedule } = await reschedule(db, ctx, `reshuffled${i.reason ? `: ${i.reason}` : ""}`);
+          return renderSchedule(schedule, ctx.minuteNow) || "Nothing fits in the time left today.";
         }),
     }),
 

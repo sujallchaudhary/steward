@@ -127,7 +127,7 @@ export interface Overview {
     mode: Mode | null;
     events: CalendarEvent[];
     gaps: Array<{ start: number; end: number }>;
-    plan: { version: number; priorities: PlanPriority[]; rationale: string | null } | null;
+    plan: { version: number; priorities: PlanPriority[]; rationale: string | null; schedule: Schedule | null } | null;
     completedToday: Array<{ title: string; completedAt: string }>;
     dueNow: Task[];
     waitingOn: Task[];
@@ -400,4 +400,26 @@ export interface MemoryResponse {
   archive: Memory[];
   /** The longer Manual of Me (edited in Settings). */
   manualMd: string;
+}
+
+/** Today's timetable (server: core/services/schedule.ts). Minutes are local minutes of the day. */
+export interface ScheduleBlock {
+  start: number;
+  end: number;
+  title: string;
+  kind: "priority" | "due" | "task" | "learning" | "lunch";
+  energy: "low" | "medium" | "high";
+  taskId?: string;
+  learningItemId?: string;
+  part?: string;
+}
+export interface Schedule {
+  blocks: ScheduleBlock[];
+  unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  freeMinutes: number;
+  plannedMinutes: number;
+  pace: { multiplier: number; samples: number };
+  energy: { source: "learned" | "default"; bestHours: string };
+  builtAt: string;
+  from: number;
 }

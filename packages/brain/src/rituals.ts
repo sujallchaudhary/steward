@@ -19,6 +19,12 @@ import {
   renderDay,
   savePlan,
   shortId,
+  type DayPlan,
+  attachSchedule,
+  buildSchedule,
+  energyProfile,
+  learnedPace,
+  renderSchedule,
 } from "@steward/core";
 import { z } from "zod";
 import { memoryBlock } from "./context.ts";
@@ -54,8 +60,21 @@ const BriefSchema = z.object({
   message: z.string(),
 });
 
+/** Build and save the timetable for a fresh plan, and the lines to append to the message. */
+async function timetableFor(deps: LlmDeps, ctx: DayContext, plan: DayPlan): Promise<string> {
+  const schedule = await buildSchedule(deps.db, { ...ctx, plan });
+  await attachSchedule(deps.db, plan.id, schedule);
+  const table = renderSchedule(schedule, ctx.minuteNow);
+  return table ? `\n\nYour day:\n${table}` : "";
+}
+
 export async function morningBrief(deps: LlmDeps, now = (deps.now ?? (() => new Date()))()): Promise<RitualResult> {
   const ctx = await buildDayContext(deps.db, now);
+  const [pace, energy] = await Promise.all([learnedPace(deps.db, now), energyProfile(deps.db, ctx.profile, now)]);
+  const freeMin = ctx.gaps.reduce((n, g) => n + (g.end - g.start), 0);
+  const capacity = `Free time left today: ${Math.floor(freeMin / 60)}h ${freeMin % 60}m (before buffers and lunch). ${
+    pace.samples >= 3 ? `The user's tasks take about ${pace.multiplier}× their estimates (learned from ${pace.samples} tasks): plan for that.` : "Their pace isn't learned yet: be conservative."
+  } Best focus hours: ${energy.bestHours}${energy.source === "default" ? " (assumed)" : ""}.`;
   const yesterday = localDate(new Date(now.getTime() - 86_400_000), ctx.tz);
   const lastEvening = await checkInFor(deps.db, yesterday, "evening");
   const weekly = await currentWeekPriorities(deps.db, now);
@@ -65,13 +84,15 @@ export async function morningBrief(deps: LlmDeps, now = (deps.now ?? (() => new 
       route: ROUTES.plan,
       routeName: "morning_brief",
       system: `You are Steward, the user's chief of staff, writing their morning brief.
-Decide the day's shape (open / moderate / stacked) from the calendar, then pick at most 3 priorities that fit the free time: overdue items and promises to people first, then high-urgency tasks, then one step on a neglected goal if there is room. A stacked day gets fewer priorities. Use task ids from the list when a priority is an existing task (task_id = the id in brackets), else null.
+Decide the day's shape (open / moderate / stacked) from the calendar, then pick at most 3 priorities that genuinely fit the free time at the user's real pace (a timetable is built from them afterwards and appended to your message, so don't list times yourself): overdue items and promises to people first, then high-urgency tasks, then one step on a neglected goal if there is room. A stacked day gets fewer priorities. Use task ids from the list when a priority is an existing task (task_id = the id in brackets), else null.
 The message: one line on the day's shape, the priorities as bullets with a few words of why, then a heads-up only if something needs it (back-to-back meetings, a promise due with no time for it, waiting-on items to chase). End by inviting a 👍 or changes.
 ${STYLE}`,
       user: `${await memoryBlock(deps.db, ctx.profile)}
 
 Now: ${formatLocal(now, ctx.tz)} (${ctx.tz})
 ${renderDay(ctx)}
+
+${capacity}
 
 Open tasks by urgency:
 ${taskLines(ctx) || "• none"}
@@ -83,8 +104,8 @@ ${lastEvening?.text ? `\nLast evening's check-out notes: ${lastEvening.text}` : 
       const match = p.task_id ? ctx.ranked.find((t) => shortId(t.id) === p.task_id!.slice(0, 8)) : undefined;
       return { taskId: match && valid.has(shortId(match.id)) ? match.id : undefined, title: p.title, why: p.why };
     });
-    await savePlan(deps.db, ctx.day, { priorities, rationale: `morning brief (${out.day_shape} day)` });
-    return { text: out.message, fallback: false, priorities };
+    const plan = await savePlan(deps.db, ctx.day, { priorities, rationale: `morning brief (${out.day_shape} day)` });
+    return { text: out.message + (await timetableFor(deps, ctx, plan)), fallback: false, priorities };
   } catch {
     return deterministicBrief(deps, ctx);
   }
@@ -92,14 +113,15 @@ ${lastEvening?.text ? `\nLast evening's check-out notes: ${lastEvening.text}` : 
 
 async function deterministicBrief(deps: LlmDeps, ctx: DayContext): Promise<RitualResult> {
   const priorities: PlanPriority[] = ctx.ranked.slice(0, 3).map((t) => ({ taskId: t.id, title: t.title, why: "top by urgency" }));
-  if (priorities.length) await savePlan(deps.db, ctx.day, { priorities, rationale: "deterministic fallback brief" });
+  const plan = priorities.length ? await savePlan(deps.db, ctx.day, { priorities, rationale: "deterministic fallback brief" }) : null;
   const events = ctx.events.length ? `${ctx.events.length} event${ctx.events.length > 1 ? "s" : ""} on the calendar.` : "Calendar is clear.";
   const lines = [`Good morning. ${events}`];
   if (priorities.length) lines.push("Suggested focus:", ...priorities.map((p) => `• ${p.title}`));
   else lines.push("No open tasks. A good day to move a goal forward.");
   if (ctx.dueNow.length) lines.push(`Due today: ${ctx.dueNow.map((t) => t.title).join("; ")}`);
   lines.push("(Simple brief today: smart replies are paused.)");
-  return { text: lines.join("\n"), fallback: true, priorities };
+  const table = plan ? await timetableFor(deps, ctx, plan) : "";
+  return { text: lines.join("\n") + table, fallback: true, priorities };
 }
 
 // ---------- Evening check-out ----------

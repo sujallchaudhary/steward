@@ -204,6 +204,19 @@ export const messages = pgTable(
 );
 
 // ---------- Day plans (each replan = new version) ----------
+/** A day's timetable as stored with the plan (minutes are local minutes of the day). */
+export interface StoredSchedule {
+  blocks: Array<{ start: number; end: number; title: string; kind: "priority" | "due" | "task" | "learning" | "lunch"; energy: "low" | "medium" | "high"; taskId?: string; learningItemId?: string; part?: string }>;
+  unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  freeMinutes: number;
+  plannedMinutes: number;
+  /** How long the user's tasks take relative to estimates, learned from focus sessions. */
+  pace: { multiplier: number; samples: number };
+  energy: { source: "learned" | "default"; bestHours: string };
+  builtAt: string;
+  /** Minute of the day the timetable starts from. */
+  from: number;
+}
 export interface PlanPriority {
   taskId?: string;
   title: string;
@@ -218,6 +231,8 @@ export const dayPlans = pgTable(
     priorities: jsonb("priorities").$type<PlanPriority[]>().notNull().default([]),
     queue: jsonb("queue").$type<PlanPriority[]>().notNull().default([]),
     rationale: text("rationale"),
+    /** The timetable built for this plan version (services/schedule.ts); null until scheduled. */
+    schedule: jsonb("schedule").$type<StoredSchedule>(),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("day_plans_date_version_uq").on(t.date, t.version)],

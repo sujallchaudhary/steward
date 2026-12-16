@@ -87,6 +87,7 @@ import {
   remember,
   restoreMemory,
   retireMemory,
+  reschedule,
 } from "@steward/core";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -520,6 +521,13 @@ export function createHttpApp(deps: HttpDeps) {
     } catch (err) {
       throw new HttpError(409, (err as Error).message);
     }
+  });
+  /** Rebuild today's timetable from now (same priorities): the dashboard's "Reshuffle" button. */
+  api.post("/schedule/rebuild", async (c) => {
+    const ctx = await buildDayContext(deps.db, now());
+    if (!ctx.plan) throw new HttpError(409, "There's no plan for today yet. Run the morning brief, or tell Steward what matters today.");
+    const { schedule } = await reschedule(deps.db, ctx, "reshuffled from the dashboard");
+    return c.json(schedule);
   });
   api.post("/time-blocks/propose", async (c) => {
     const ctx = await buildDayContext(deps.db, now());

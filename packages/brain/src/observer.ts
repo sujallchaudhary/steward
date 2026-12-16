@@ -8,6 +8,7 @@
  *        → proactive budget check (worst case) → prepare (LLM) → send with buttons
  */
 import {
+  reshuffleIfSlipped,
   DETECTOR_TYPES,
   type Matter,
   buildDayContext,
@@ -102,7 +103,7 @@ async function prepare(deps: ObserverDeps, ctx: DayContext, m: Matter) {
     system: `You are Steward's background observer. A detector flagged a matter for the user. Decide whether it is worth interrupting them now, and prepare the work so acting on it takes seconds.
 - interrupt=false if acting now wouldn't change anything, or it is routine. Silence is the default.
 - message: one or two sentences (max 40 words) stating the concrete finding and why now. No guilt, no lectures.
-- prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step. For a stalled learning track: name the single next queued item and the smallest first step. For drift: no judgement at all; offer the single easiest way back in (the smallest next step of the top planned item), and make clear a break is a fine answer.
+- prepared: the actual help (max 120 words). For a promise to a person: a ready-to-send draft message. For a due task: the first 2-3 concrete steps. For a free gap: one specific suggestion that fits the time. For a slipping plan: if the timetable in the data was just reshuffled, present that timetable for the rest of the day (don't invent different times) and say in one line what moved or no longer fits; otherwise a realistic rescue plan for the rest of the day. For a neglected goal: one 30-minute next step. For a stalled learning track: name the single next queued item and the smallest first step. For drift: no judgement at all; offer the single easiest way back in (the smallest next step of the top planned item), and make clear a break is a fine answer.
 Plain text for Telegram, "•" bullets, absolute dates. Never invent facts not in the data.`,
     user: `${await memoryBlock(deps.db, ctx.profile)}
 
@@ -118,8 +119,11 @@ ${renderDay(ctx)}`,
 export async function observerTick(deps: ObserverDeps, now = (deps.now ?? (() => new Date()))()): Promise<TickReport> {
   const { db } = deps;
   const report: TickReport = { candidates: 0, due: 0, sent: [], deferred: [], held: [] };
-  const ctx = await buildDayContext(db, now);
+  let ctx = await buildDayContext(db, now);
   if (ctx.mode?.kind === "paused") return { ...report, skipped: "paused" };
+
+  // 0. A planned block slipped? Reshuffle the rest of the day (code only); the detector below tells the user.
+  if (await reshuffleIfSlipped(db, ctx)) ctx = await buildDayContext(db, now);
 
   // 1. Detect (code only) and reconcile matters.
   const candidates = await detectMatters(db, ctx);

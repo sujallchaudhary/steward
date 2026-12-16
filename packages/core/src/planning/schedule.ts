@@ -1,0 +1,178 @@
+/**
+ * The day scheduler: fits the day's work into real free time. Pure and deterministic (no LLM):
+ * the model decides *what* matters today; this decides *when*, the way a good assistant would:
+ *  - hard work goes into the user's high-energy hours, easy work into the dips
+ *  - deadlines today are respected; priorities go first and early
+ *  - buffers between blocks, long work split into ≤90-minute stretches, a lunch break
+ *  - whatever doesn't fit is reported, never silently dropped
+ */
+import type { Energy } from "../db/schema.ts";
+import { type DayRange, type Span, SLOT_MINUTES, minuteToHHmm, snapUp } from "./slots.ts";
+export type ScheduleKind = "priority" | "due" | "task" | "learning" | "lunch";
+
+export interface ScheduleItem {
+  key: string;
+  title: string;
+  minutes: number;
+  kind: Exclude<ScheduleKind, "lunch">;
+  /** How demanding the work is. */
+  energy: Energy;
+  /** Lower goes first. */
+  rank: number;
+  taskId?: string;
+  learningItemId?: string;
+  /** Minute of the day it must be finished by (a deadline today). */
+  dueMinute?: number;
+}
+
+export interface ScheduleBlock {
+  start: number;
+  end: number;
+  title: string;
+  kind: ScheduleKind;
+  energy: Energy;
+  taskId?: string;
+  learningItemId?: string;
+  /** "part 1/2" for split work. */
+  part?: string;
+}
+
+export interface ScheduleInput {
+  /** Earliest start (minute of the day). */
+  from: number;
+  range: DayRange;
+  /** Calendar events and anything else already taken. */
+  busy: Span[];
+  items: ScheduleItem[];
+  /** The user's energy at a minute of the day. */
+  energyAt: (minute: number) => Energy;
+  bufferMin?: number;
+  /** Longest single block; longer work is split. */
+  maxBlockMin?: number;
+  lunch?: { earliest: number; latest: number; minutes: number } | null;
+}
+
+export interface ScheduleResult {
+  blocks: ScheduleBlock[];
+  unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  /** Free minutes available after calendar events and lunch. */
+  freeMinutes: number;
+  plannedMinutes: number;
+}
+
+const FIT: Record<Energy, Record<Energy, number>> = {
+  // item energy → slot energy → score: demanding work wants high-energy slots, easy work leaves them free.
+  high: { high: 3, medium: 1, low: -2 },
+  medium: { high: 1, medium: 2, low: 0 },
+  low: { high: -1, medium: 1, low: 2 },
+};
+
+const TIGHT_DEADLINE_MIN = 180;
+/** How much each kind of work prefers earlier slots (per hour): priorities early, due items just before their deadline. */
+const EARLY: Record<ScheduleItem["kind"], number> = { priority: 0.5, due: 0.15, task: 0.2, learning: 0.1 };
+
+const free = (taken: Span[], start: number, minutes: number) => !taken.some(([a, b]) => start < b && start + minutes > a);
+
+/** Split long work into stretches of at most `max` minutes (no tiny leftover). */
+function chunks(item: ScheduleItem, max: number): Array<ScheduleItem & { part?: string }> {
+  if (item.minutes <= max) return [item];
+  const n = Math.ceil(item.minutes / max);
+  const each = snapUp(Math.ceil(item.minutes / n));
+  return Array.from({ length: n }, (_, i) => ({ ...item, key: `${item.key}#${i + 1}`, minutes: each, part: `${i + 1}/${n}` }));
+}
+
+export function buildDaySchedule(input: ScheduleInput): ScheduleResult {
+  const buffer = input.bufferMin ?? 10;
+  const maxBlock = input.maxBlockMin ?? 90;
+  const from = Math.max(snapUp(input.from), input.range.start);
+  const end = input.range.end;
+  // Calendar events keep a small margin; placed work keeps the buffer around it.
+  const taken: Span[] = input.busy.map(([a, b]) => [a - 5, b + 5] as Span);
+  const blocks: ScheduleBlock[] = [];
+
+  // Lunch first, as a person would protect it: the earliest free stretch in the lunch window.
+  if (input.lunch && end > input.lunch.earliest && from < input.lunch.latest) {
+    for (let s = Math.max(from, input.lunch.earliest); s + input.lunch.minutes <= input.lunch.latest; s += SLOT_MINUTES) {
+      if (free(taken, s, input.lunch.minutes)) {
+        blocks.push({ start: s, end: s + input.lunch.minutes, title: "Lunch", kind: "lunch", energy: "low" });
+        taken.push([s, s + input.lunch.minutes]);
+        break;
+      }
+    }
+  }
+
+  let freeMinutes = 0;
+  for (let s = from; s < end; s += SLOT_MINUTES) if (free(taken, s, SLOT_MINUTES)) freeMinutes += SLOT_MINUTES;
+
+  const unscheduled: ScheduleResult["unscheduled"] = [];
+  // Tight deadlines (within 3 hours) first, so a priority can't take the only slot before them;
+  // everything else by rank. "Due by tonight" isn't urgent and shouldn't grab prime time.
+  const tight = (i: ScheduleItem) => i.dueMinute !== undefined && i.dueMinute - from <= TIGHT_DEADLINE_MIN;
+  const queue = [...input.items].sort((a, b) => Number(tight(b)) - Number(tight(a)) || (tight(a) ? a.dueMinute! - b.dueMinute! : 0) || a.rank - b.rank);
+  for (const item of queue) {
+    const parts = chunks(item, maxBlock);
+    const placed: ScheduleBlock[] = [];
+    let fits = true;
+    for (const part of parts) {
+      let best: { start: number; score: number } | null = null;
+      const lastStart = end - part.minutes;
+      const earliest = placed.length ? placed.at(-1)!.end + buffer : from;
+      for (let s = snapUp(earliest); s <= lastStart; s += SLOT_MINUTES) {
+        if (!free(taken, s, part.minutes)) continue;
+        const padded = free(taken, s - buffer, part.minutes + 2 * buffer);
+        const finish = s + part.minutes;
+        if (part.dueMinute !== undefined && finish > part.dueMinute) continue;
+        const mid = s + Math.floor(part.minutes / 2);
+        const hoursLater = (s - from) / 60;
+        const score =
+          FIT[part.energy][input.energyAt(mid)] -
+          hoursLater * EARLY[part.kind] -
+          (padded ? 0 : 1.5); // back-to-back with no breathing room is a last resort
+        if (!best || score > best.score) best = { start: s, score };
+      }
+      if (!best) {
+        fits = false;
+        break;
+      }
+      const block: ScheduleBlock = {
+        start: best.start,
+        end: best.start + part.minutes,
+        title: part.title,
+        kind: part.kind,
+        energy: part.energy,
+        ...(part.taskId && { taskId: part.taskId }),
+        ...(part.learningItemId && { learningItemId: part.learningItemId }),
+        ...(part.part && { part: part.part }),
+      };
+      placed.push(block);
+      taken.push([block.start - buffer, block.end + buffer]);
+    }
+    if (fits) {
+      blocks.push(...placed);
+    } else {
+      // Undo partial placement of split work: half a task in the plan helps nobody.
+      for (const b of placed) {
+        const i = taken.findIndex(([a, z]) => a === b.start - buffer && z === b.end + buffer);
+        if (i >= 0) taken.splice(i, 1);
+      }
+      unscheduled.push({
+        key: item.key,
+        title: item.title,
+        minutes: item.minutes,
+        reason: item.dueMinute !== undefined ? `no free ${item.minutes} min before ${minuteToHHmm(item.dueMinute)}` : `no free ${Math.min(item.minutes, maxBlock)} min left today`,
+      });
+    }
+  }
+
+  blocks.sort((a, b) => a.start - b.start);
+  return { blocks, unscheduled, freeMinutes, plannedMinutes: blocks.filter((b) => b.kind !== "lunch").reduce((n, b) => n + (b.end - b.start), 0) };
+}
+
+/** A compact timetable for chat: "09:30–11:00 Write the proposal". */
+export function renderSchedule(r: Pick<ScheduleResult, "blocks" | "unscheduled">, from = 0): string {
+  const lines = r.blocks
+    .filter((b) => b.end > from)
+    .map((b) => `${minuteToHHmm(b.start)}–${minuteToHHmm(b.end)} ${b.kind === "lunch" ? "Lunch" : b.title}${b.part ? ` (part ${b.part})` : ""}`);
+  if (r.unscheduled.length) lines.push(`Doesn't fit today: ${r.unscheduled.map((u) => u.title).join("; ")}`);
+  return lines.join("\n");
+}

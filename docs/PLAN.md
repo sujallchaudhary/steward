@@ -346,3 +346,10 @@ Use each phase for **at least a week** before building the next one. Real usage 
 - Nightly model-free upkeep: expire dated memories, merge exact duplicates, drop suggestions unanswered for 30 days.
 - Recall shows message ids; `read_conversation` opens the surrounding messages. Notes gained `replaces` (a changed decision archives the old one).
 - Skipped from nod: the two-call model that picks memories each turn (pgvector covers meaning-based recall), learned skills, and a separate writer model (the quote check already blocks planted facts).
+
+### Smarter scheduling (2026-12-16)
+- The morning brief picks priorities with real capacity in its prompt (free time, learned pace, best hours); a deterministic scheduler then builds the timetable and appends it to the message.
+- Scheduler rules: tight deadlines (≤3 h) first, then by rank; demanding work matched to high-energy hours and easy work to dips; buffers; lunch protected; work split at 90 minutes; unfit items reported.
+- Pace = median of actual ÷ estimated minutes over finished tasks with focus sessions (3+ samples, clamped 0.6–2.5). Energy = productive tracked seconds by hour over 28 days (5+ days, 10+ hours), else a wake-time-based default.
+- A slipped priority/due block triggers an automatic reshuffle (≥1 h after the last plan, ≤3 a day, not while off/paused); the user hears about it through the normal proactive rules.
+- Next candidates: pinning a block to a time from chat, per-category pace, and learning the user's real lunch and end-of-day times.

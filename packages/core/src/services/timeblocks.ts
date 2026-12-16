@@ -24,8 +24,26 @@ function busySpans(ctx: DayContext): Span[] {
   return blockedSpans([], toSpans(ctx.events, ctx.day, ctx.tz));
 }
 
-/** Fit today's unfinished plan priorities into free gaps, earliest first. */
+const isoAt = (ctx: DayContext, minute: number) =>
+  localToDate(ctx.day, `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`, ctx.tz).toISOString();
+
+/**
+ * Focus blocks for today's unfinished priorities. Uses the plan's timetable when there is one
+ * (energy-aware, at the user's real pace); otherwise fits them into free gaps, earliest first.
+ */
 export function proposeBlocksForPlan(ctx: DayContext, opts: { maxBlocks?: number; defaultMinutes?: number } = {}): FocusBlock[] {
+  const s = ctx.plan?.schedule;
+  if (s) {
+    const done = new Set(ctx.completedToday.map((c) => c.title.toLowerCase()));
+    return s.blocks
+      .filter((b) => (b.kind === "priority" || b.kind === "due" || b.kind === "learning") && b.start > ctx.minuteNow && !done.has(b.title.toLowerCase()))
+      .slice(0, opts.maxBlocks ?? 4)
+      .map((b) => ({ title: b.part ? `${b.title} (${b.part})` : b.title, start: isoAt(ctx, b.start), end: isoAt(ctx, b.end), ...(b.taskId && { taskId: b.taskId }) }));
+  }
+  return gapBlocks(ctx, opts);
+}
+
+function gapBlocks(ctx: DayContext, opts: { maxBlocks?: number; defaultMinutes?: number }): FocusBlock[] {
   const spans = busySpans(ctx);
   const range = { start: hhmmToMinute(ctx.profile.settings.wakeTime), end: Math.min(24 * 60, hhmmToMinute(ctx.profile.settings.sleepTime) || 24 * 60) };
   const done = new Set(ctx.completedToday.map((c) => c.title));

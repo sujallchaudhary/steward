@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Play, Sunrise, Sunset, Target, Zap } from "lucide-react";
+import { CalendarDays, CheckCircle2, Circle, Clock, Coffee, GraduationCap, Hourglass, Play, Shuffle, Sunrise, Sunset, Target, Zap } from "lucide-react";
 import { Chat } from "../components/Chat.tsx";
 import { DayStrip, KindLegend } from "../components/DayStrip.tsx";
 import { PendingApprovals } from "../components/Approvals.tsx";
@@ -13,39 +13,80 @@ function useOverview() {
   return useQuery({ queryKey: ["overview"], queryFn: () => api.get<Overview>("/api/overview"), refetchInterval: 60_000 });
 }
 
+const KIND_STYLE: Record<string, string> = {
+  priority: "border-l-accent bg-accent-soft/50 dark:bg-amber-950/30",
+  due: "border-l-red-400 bg-red-50/70 dark:bg-red-950/30",
+  learning: "border-l-violet-400 bg-violet-50/70 dark:bg-violet-950/30",
+  task: "border-l-stone-300 bg-stone-50 dark:bg-stone-900",
+  lunch: "border-l-stone-200 bg-transparent dark:border-l-stone-700",
+};
+const KIND_LABEL: Record<string, string> = { priority: "Priority", due: "Due today", learning: "Learning", task: "Task", lunch: "Break" };
+const ENERGY_DOT: Record<string, string> = { high: "bg-accent", medium: "bg-stone-400", low: "bg-stone-300 dark:bg-stone-600" };
+
 function Agenda({ o }: { o: Overview }) {
   const tz = o.profile.timezone;
+  const schedule = o.day.plan?.schedule ?? null;
+  const done = new Set(o.day.completedToday.map((c) => c.title.toLowerCase()));
   const minute = (iso: string) => {
     const [h, m] = time(iso, tz).split(":").map(Number);
     return (h ?? 0) * 60 + (m ?? 0);
   };
-  type Row = { start: number; node: React.ReactNode; key: string };
+  type Row = { start: number; end: number; node: React.ReactNode; key: string };
   const rows: Row[] = [
     ...o.day.events.map((e) => ({
       key: e.id,
       start: e.allDay ? -1 : minute(e.start),
+      end: e.allDay ? -1 : minute(e.end),
       node: (
         <div className={cn("flex items-start gap-3 rounded-xl px-3 py-2.5", e.busy ? "bg-sky-50 dark:bg-sky-950/40" : "bg-stone-50 dark:bg-stone-900")}>
           <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500 dark:text-stone-400">
             {e.allDay ? "All day" : `${time(e.start, tz)}–${time(e.end, tz)}`}
           </span>
           <span className="text-sm">{e.summary ?? "(busy)"}</span>
-          {!e.busy && <Badge className="ml-auto">free</Badge>}
+          <Badge className="ml-auto">{e.busy ? "calendar" : "free"}</Badge>
         </div>
       ),
     })),
-    ...o.day.gaps.map((g) => ({
-      key: `gap-${g.start}`,
-      start: g.start,
-      node: (
-        <div className="flex items-center gap-3 rounded-xl border border-dashed border-stone-300 px-3 py-2 dark:border-stone-700">
-          <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500">
-            {hhmm(g.start)}–{hhmm(g.end)}
-          </span>
-          <span className="text-sm text-stone-500 dark:text-stone-400">Free · {Math.round((g.end - g.start) / 5) * 5} min</span>
-        </div>
-      ),
-    })),
+    ...(schedule
+      ? schedule.blocks.map((b) => {
+          const past = b.end <= o.day.minuteNow;
+          const finished = done.has(b.title.toLowerCase());
+          return {
+            key: `s-${b.start}-${b.title}`,
+            start: b.start,
+            end: b.end,
+            node: (
+              <div className={cn("flex items-center gap-3 rounded-xl border-l-[3px] px-3 py-2.5", KIND_STYLE[b.kind], (past || finished) && "opacity-55")}>
+                <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500 dark:text-stone-400">
+                  {hhmm(b.start)}–{hhmm(b.end)}
+                </span>
+                <span className={cn("min-w-0 flex-1 text-sm", b.kind === "lunch" && "text-stone-500", finished && "line-through")}>
+                  {b.title}
+                  {b.part && <span className="ml-1.5 text-xs text-stone-500">part {b.part}</span>}
+                </span>
+                {b.kind !== "lunch" && (
+                  <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-stone-500" title={`${b.energy} energy work`}>
+                    <span className={cn("size-1.5 rounded-full", ENERGY_DOT[b.energy])} />
+                    {KIND_LABEL[b.kind]}
+                  </span>
+                )}
+              </div>
+            ),
+          };
+        })
+      : o.day.gaps.map((g) => ({
+          key: `gap-${g.start}`,
+          start: g.start,
+          end: g.end,
+          node: (
+            <div className="flex items-center gap-3 rounded-xl border border-dashed border-stone-300 px-3 py-2 dark:border-stone-700">
+              <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500">
+                {hhmm(g.start)}–{hhmm(g.end)}
+              </span>
+              <span className="text-sm text-stone-500 dark:text-stone-400">Free · {Math.round((g.end - g.start) / 5) * 5} min</span>
+            </div>
+          ),
+        }))),
   ].sort((a, b) => a.start - b.start);
 
   const nowIndex = rows.findIndex((r) => r.start > o.day.minuteNow);
@@ -55,17 +96,35 @@ function Agenda({ o }: { o: Overview }) {
       <span className="h-px flex-1 bg-accent/40" />
     </div>
   );
-  if (rows.length === 0) return <Empty>Nothing scheduled and no free time left today.</Empty>;
   return (
-    <div className="space-y-1.5">
-      {rows.map((r, i) => (
-        <div key={r.key}>
-          {i === nowIndex && nowLine}
-          {r.node}
+    <>
+      {rows.length === 0 ? (
+        <Empty>{schedule ? "Nothing left to schedule today." : "Nothing scheduled and no free time left today."}</Empty>
+      ) : (
+        <div className="space-y-1.5">
+          {rows.map((r, i) => (
+            <div key={r.key}>
+              {i === nowIndex && nowLine}
+              {r.node}
+            </div>
+          ))}
+          {nowIndex === -1 && nowLine}
         </div>
-      ))}
-      {nowIndex === -1 && nowLine}
-    </div>
+      )}
+      {schedule && schedule.unscheduled.length > 0 && (
+        <p className="mt-3 rounded-lg bg-stone-50 px-3 py-2 text-[12.5px] text-stone-600 dark:bg-stone-900 dark:text-stone-400">
+          Doesn't fit today: {schedule.unscheduled.map((u) => u.title).join(" · ")}
+        </p>
+      )}
+      {schedule && (
+        <p className="mt-3 text-[11.5px] text-stone-500">
+          {schedule.pace.samples >= 3 ? `Planned at your pace: things take ${schedule.pace.multiplier}× your estimates.` : "Planned with your estimates; Steward learns your real pace from focus sessions."}{" "}
+          Best focus hours {schedule.energy.bestHours}
+          {schedule.energy.source === "default" ? " (assumed until there's tracking data)" : " (from your tracked activity)"}.
+        </p>
+      )}
+      {!schedule && o.day.plan && <p className="mt-3 text-[11.5px] text-stone-500">Press Reshuffle to turn today's plan into a timetable.</p>}
+    </>
   );
 }
 
@@ -184,6 +243,7 @@ function TimezoneHint({ current }: { current: string }) {
 export function Today() {
   const { data: o, isLoading, error } = useOverview();
   const qc = useQueryClient();
+  const reshuffle = useMutation({ mutationFn: () => api.post("/api/schedule/rebuild"), onSuccess: () => qc.invalidateQueries({ queryKey: ["overview"] }) });
   const block = useMutation({ mutationFn: () => api.post("/api/time-blocks/propose"), onSuccess: () => qc.invalidateQueries({ queryKey: ["approvals"] }) });
   const ritual = useMutation({
     mutationFn: (kind: "morning" | "evening") => api.post<{ result: string }>(`/api/rituals/${kind}/run`),
@@ -247,8 +307,20 @@ export function Today() {
           </Card>
 
           <Card>
-            <CardTitle icon={<CalendarDays className="size-4 text-sky-600" />}>Your day</CardTitle>
+            <CardTitle
+              icon={<CalendarDays className="size-4 text-sky-600" />}
+              action={
+                o.day.plan && (
+                  <Button size="sm" variant="ghost" onClick={() => reshuffle.mutate()} loading={reshuffle.isPending} title="Rebuild the rest of today's timetable from now">
+                    <Shuffle className="size-3.5" /> Reshuffle
+                  </Button>
+                )
+              }
+            >
+              Your day
+            </CardTitle>
             <Agenda o={o} />
+            {reshuffle.error && <ErrorNote error={reshuffle.error} />}
           </Card>
 
           {o.day.activity.trackedMinutes > 0 && (
