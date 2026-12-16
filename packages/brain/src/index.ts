@@ -3,6 +3,7 @@ export * from "./context.ts";
 export * from "./models.ts";
 export * from "./prompts.ts";
 export * from "./tools.ts";
+export * from "./tools-calendar.ts";
 export * from "./llm.ts";
 export * from "./decider.ts";
 export * from "./rituals.ts";

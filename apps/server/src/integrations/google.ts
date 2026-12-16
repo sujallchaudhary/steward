@@ -193,15 +193,26 @@ export async function canWriteCalendar(c: GoogleConfig, store: IntegrationStore)
   return integ?.status === "connected" && ((integ.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE);
 }
 
+export const CALENDAR_WRITE_HINT = "Steward can't write to your calendar yet: Connectors → Google Calendar → Enable time-blocking.";
+
+/** The slice of the Calendar API the write path uses (a fake in tests). */
+export type CalendarApi = Pick<calendar_v3.Calendar, "events">;
+
+async function writableCalendar(c: GoogleConfig, store: IntegrationStore, api?: CalendarApi): Promise<CalendarApi> {
+  if (!(await canWriteCalendar(c, store))) throw new Error(CALENDAR_WRITE_HINT);
+  const cal = api ?? (await authedCalendar(c, store));
+  if (!cal) throw new Error("Google Calendar isn't connected.");
+  return cal;
+}
+
 export async function insertFocusBlocks(
   c: GoogleConfig,
   store: IntegrationStore,
   blocks: Array<{ title: string; start: string; end: string }>,
   approvalId: string,
+  api?: CalendarApi,
 ): Promise<string> {
-  if (!(await canWriteCalendar(c, store))) throw new Error("Time-blocking isn't enabled: Connectors → Google → Enable time-blocking.");
-  const cal = await authedCalendar(c, store);
-  if (!cal) throw new Error("Google Calendar isn't connected.");
+  const cal = await writableCalendar(c, store, api);
   const created: string[] = [];
   for (const b of blocks) {
     const res = await cal.events.insert({
@@ -218,4 +229,94 @@ export async function insertFocusBlocks(
     created.push(res.data.id ?? "?");
   }
   return `Added ${created.length} block${created.length > 1 ? "s" : ""} to Google Calendar.`;
+}
+
+export interface StewardEventInput {
+  title: string;
+  start: string; // ISO
+  end: string; // ISO
+  description?: string;
+  location?: string;
+}
+
+/** One event the user asked for (appointment, a blocked morning), tagged as created by Steward. */
+export async function insertStewardEvent(c: GoogleConfig, store: IntegrationStore, ev: StewardEventInput, approvalId: string, api?: CalendarApi): Promise<string> {
+  const cal = await writableCalendar(c, store, api);
+  await cal.events.insert({
+    calendarId: "primary",
+    requestBody: {
+      summary: ev.title,
+      description: [ev.description, "Added by Steward after you approved it."].filter(Boolean).join("\n\n"),
+      ...(ev.location && { location: ev.location }),
+      start: { dateTime: ev.start },
+      end: { dateTime: ev.end },
+      transparency: "opaque",
+      extendedProperties: { private: { steward: "event", approval: approvalId } },
+    },
+  });
+  return `Added "${ev.title}" to Google Calendar.`;
+}
+
+/** Steward's tag on events it created (focus blocks and approved events). */
+const stewardTag = (e: calendar_v3.Schema$Event) => e.extendedProperties?.private?.steward ?? null;
+
+/** Read one event from Google: whether Steward created it. null when it no longer exists or Google isn't connected. */
+export async function stewardEventInfo(
+  c: GoogleConfig,
+  store: IntegrationStore,
+  calendarId: string,
+  eventId: string,
+  api?: CalendarApi,
+): Promise<{ stewardCreated: boolean } | null> {
+  const cal = api ?? (await authedCalendar(c, store));
+  if (!cal) return null;
+  try {
+    const res = await cal.events.get({ calendarId, eventId });
+    if (res.data.status === "cancelled") return null;
+    return { stewardCreated: stewardTag(res.data) !== null };
+  } catch (err) {
+    const e = err as { code?: number | string; status?: number; response?: { status?: number } };
+    if ([e.code, e.status, e.response?.status].some((x) => x === 404 || x === 410 || x === "404" || x === "410")) return null;
+    throw err;
+  }
+}
+
+export interface StewardEventChange {
+  calendarId: string;
+  eventId: string;
+  action: "move" | "delete";
+  start?: string; // ISO, for move
+  end?: string;
+}
+
+/** Move or delete an event, only if Steward created it (re-checked against Google at execution time). */
+export async function changeStewardEvent(c: GoogleConfig, store: IntegrationStore, ch: StewardEventChange, api?: CalendarApi): Promise<string> {
+  const cal = await writableCalendar(c, store, api);
+  const { data } = await cal.events.get({ calendarId: ch.calendarId, eventId: ch.eventId });
+  if (stewardTag(data) === null) throw new Error("That event wasn't created by Steward, so Steward won't change it.");
+  const title = data.summary ?? "event";
+  if (ch.action === "delete") {
+    await cal.events.delete({ calendarId: ch.calendarId, eventId: ch.eventId });
+    return `Removed "${title}" from Google Calendar.`;
+  }
+  if (!ch.start || !ch.end) throw new Error("A move needs a new start and end.");
+  await cal.events.patch({ calendarId: ch.calendarId, eventId: ch.eventId, requestBody: { start: { dateTime: ch.start }, end: { dateTime: ch.end } } });
+  return `Moved "${title}" on Google Calendar.`;
+}
+
+/** For the assistant's sync_calendar / calendar tools: sync now, or say why it can't. */
+export async function syncCalendarNow(
+  c: GoogleConfig,
+  store: IntegrationStore,
+  db: DB,
+  now = new Date(),
+): Promise<{ ok: true; events: number } | { ok: false; reason: string }> {
+  if (!googleConfigured(c)) return { ok: false, reason: "Google isn't set up: add the Google client id and secret in Settings, then connect it under Connectors → Google Calendar." };
+  const integ = await store.get("google");
+  if (!integ?.credentials) return { ok: false, reason: "Google Calendar isn't connected: Connectors → Google Calendar → Sign in with Google." };
+  if (integ.status !== "connected") return { ok: false, reason: "Google needs reconnecting (access was revoked or expired): Connectors → Google Calendar → Reconnect." };
+  const events = await syncGoogleCalendar(c, store, db, now);
+  const after = await store.get("google");
+  if (after?.status !== "connected") return { ok: false, reason: "Google needs reconnecting (access was revoked or expired): Connectors → Google Calendar → Reconnect." };
+  return { ok: true, events };
 }

@@ -40,6 +40,7 @@ export const SYSTEM_PROMPT = `You are Steward, the user's personal chief of staf
 
 # Calendar
 - You can propose focus blocks for the user's priorities with propose_focus_blocks; they're only added after the user approves. Offer it when a day has clear priorities and free gaps, don't push it.
+- Calendar requests: read with calendar_events, find slots with find_free_time (sync_calendar if things look stale). To add, move or remove an event, always propose it (propose_calendar_event / propose_calendar_change, Steward-created events only) and say it's waiting for their OK; never claim it's on the calendar until they've approved.
 
 # Weekly review
 - The weekly review proposes next week's priorities and candidate patterns. Discuss them; save priorities with set_week_priorities once the user agrees (they may edit them); confirm or reject patterns only on the user's word (respond_insight).

@@ -8,7 +8,7 @@ import pino from "pino";
 import { createBot } from "./bot.ts";
 import { loadEnv } from "./env.ts";
 import { createHttpApp, createLoginLink } from "./http.ts";
-import type { GoogleConfig } from "./integrations/google.ts";
+import { type GoogleConfig, canWriteCalendar, stewardEventInfo, syncCalendarNow } from "./integrations/google.ts";
 import { IntegrationStore } from "./integrations/store.ts";
 import { type JobDeps, onWake, runDigest, runRitual, runWeeklyReview, startJobs } from "./jobs.ts";
 import { createNotifier } from "./notifier.ts";
@@ -117,6 +117,17 @@ const google: GoogleConfig = {
   publicUrl: env.PUBLIC_URL,
 };
 
+/** Google Calendar access for the chat's calendar tools (writes still go through approvals). */
+const calendarAccess = {
+  sync: async () => {
+    const r = await syncCalendarNow(google, store, db, new Date());
+    if (r.ok) bus.emit("all");
+    return r;
+  },
+  canWrite: () => canWriteCalendar(google, store),
+  stewardEvent: (calendarId: string, eventId: string) => stewardEventInfo(google, store, calendarId, eventId),
+};
+
 const captureDeps = {
   db,
   client,
@@ -151,6 +162,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => 
       recommend,
       requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
       semantic: semantic(),
+      calendar: calendarAccess,
     },
     text,
     meta,
