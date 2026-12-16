@@ -4,7 +4,7 @@
  * `buildDaySchedule(genCase(seed))`, then `violations(input, result)`.
  */
 import type { Energy } from "../src/db/schema.ts";
-import type { ScheduleInput, ScheduleItem, ScheduleResult } from "../src/planning/schedule.ts";
+import { type ScheduleHabit, type ScheduleInput, type ScheduleItem, type ScheduleResult, WORK_KINDS } from "../src/planning/schedule.ts";
 import { MINUTES_PER_DAY, SLOT_MINUTES, type Span, snapUp } from "../src/planning/slots.ts";
 
 // ---------- Seeded PRNG (mulberry32) ----------
@@ -80,7 +80,41 @@ export function genCase(seed: number): ScheduleInput {
   const input: ScheduleInput = { from, range, busy, items, energyAt, lunch };
   if (r.chance(0.5)) input.bufferMin = r.pick([0, 5, 10, 15]);
   if (r.chance(0.3)) input.maxBlockMin = r.pick([45, 60, 90, 120]);
+
+  // Drawn after everything above, so the older fields of each seed's day stay as they were.
+  // Habits: soft items with a window (sometimes before the day starts or after it ends), an ideal time, min..max.
+  if (r.chance(0.45)) {
+    const habits: ScheduleHabit[] = [];
+    const n = r.int(1, 3);
+    for (let i = 0; i < n; i++) {
+      const earliest = r.chance(0.8) ? r.int(Math.max(0, start - 120), Math.min(MINUTES_PER_DAY - 15, end + 60)) : r.pick([6 * 60, 7 * 60, 18 * 60, 21 * 60]);
+      const latest = Math.min(MINUTES_PER_DAY, earliest + r.pick([20, 30, 60, 90, 120, 180, 300]));
+      const minMinutes = r.chance(0.15) ? r.int(5, 50) : r.pick([10, 15, 20, 30, 45]);
+      const maxMinutes = minMinutes + r.pick([0, 0, 15, 30, 45, 60]);
+      const h: ScheduleHabit = { key: `h${i}`, title: `habit ${i}`, habitId: `hid${i}`, earliest, latest, minMinutes, maxMinutes, energy: r.pick(ENERGIES), rank: r.chance(0.7) ? 19.5 : r.int(0, 40) };
+      if (r.chance(0.7)) h.ideal = r.int(earliest, latest);
+      habits.push(h);
+    }
+    input.habits = habits;
+  }
+  if (r.chance(0.35)) input.postMeetingBufferMin = r.pick([0, 5, 10, 15, 30]);
+  // Working hours for work items: usually inside the day, sometimes a day off (null).
+  if (r.chance(0.3)) {
+    if (r.chance(0.2)) input.workHours = null;
+    else {
+      const ws = r.int(start, Math.max(start, end - 60));
+      input.workHours = { start: ws, end: Math.min(end, ws + r.pick([60, 180, 300, 480, 600])) };
+    }
+  }
   return input;
+}
+
+/** The window a unit may use in the scheduler: [lo, hi) before its deadline (work hours for work items). */
+function itemWindow(input: ScheduleInput, item: ScheduleItem, earliest: number): [number, number] {
+  const wh = input.workHours;
+  if (wh === undefined || !WORK_KINDS.has(item.kind)) return [earliest, input.range.end];
+  if (wh === null) return [earliest, earliest];
+  return [Math.max(earliest, snapUp(wh.start)), Math.min(input.range.end, wh.end)];
 }
 
 // ---------- Invariants ----------
@@ -95,10 +129,17 @@ export function violations(input: ScheduleInput, r: ScheduleResult): string[] {
   const fmt = (b: { start: number; end: number; title: string }) => `${b.title} [${b.start},${b.end})`;
 
   for (let i = 1; i < r.blocks.length; i++) if (r.blocks[i]!.start < r.blocks[i - 1]!.start) out.push("blocks not sorted by start");
+  const post = Math.max(5, input.postMeetingBufferMin ?? 0);
   for (const b of r.blocks) {
     if (b.end <= b.start) out.push(`empty or negative block ${fmt(b)}`);
-    if (b.start < earliest) out.push(`${fmt(b)} starts before ${earliest} (from/range start)`);
-    if (b.end > input.range.end) out.push(`${fmt(b)} ends after range end ${input.range.end}`);
+    if (b.kind !== "habit" && b.start < earliest) out.push(`${fmt(b)} starts before ${earliest} (from/range start)`);
+    if (b.kind !== "habit" && b.end > input.range.end) out.push(`${fmt(b)} ends after range end ${input.range.end}`);
+    if (!b.pinned) for (const [, z] of input.busy) if (overlap(b.start, b.end, z, z + post)) out.push(`${fmt(b)} inside the post-meeting buffer after ${z} (${post} min)`);
+    // Work stays inside today's working hours (none on a day off).
+    if (!b.pinned && input.workHours !== undefined && (b.kind === "priority" || b.kind === "due" || b.kind === "task")) {
+      if (input.workHours === null) out.push(`${fmt(b)} is work on a day with no working hours`);
+      else if (b.start < input.workHours.start || b.end > input.workHours.end) out.push(`${fmt(b)} outside working hours [${input.workHours.start},${input.workHours.end})`);
+    }
     if (b.start % SLOT_MINUTES !== 0) out.push(`${fmt(b)} start off the 15-minute grid`);
     for (const [a, z] of input.busy) if (overlap(b.start, b.end, a - 5, z + 5)) out.push(`${fmt(b)} overlaps busy [${a},${z}) (+5 margin)`);
   }
@@ -120,6 +161,30 @@ export function violations(input: ScheduleInput, r: ScheduleResult): string[] {
 
   const byTitle = new Map<string, typeof r.blocks>();
   for (const b of r.blocks) if (b.kind !== "lunch") byTitle.set(b.title, [...(byTitle.get(b.title) ?? []), b]);
+
+  // Habits: one block at most, inside its window and after "now", between min and max minutes; else skipped.
+  for (const h of input.habits ?? []) {
+    const blocks = byTitle.get(h.title) ?? [];
+    const sk = (r.skipped ?? []).filter((x) => x.key === h.key);
+    if (r.unscheduled.some((u) => u.key === h.key)) out.push(`habit ${h.key} reported as unscheduled (should be skipped)`);
+    if (sk.length > 1) out.push(`habit ${h.key} skipped ${sk.length} times`);
+    if (sk.length && blocks.length) out.push(`habit ${h.key} both skipped and placed`);
+    const m = Math.min(h.minMinutes, h.maxMinutes);
+    const gone = snapUp(Math.max(input.from, h.earliest)) + m > h.latest && snapUp(h.earliest) + m <= h.latest; // its window is over: left out
+    if (!sk.length && !blocks.length && !gone) out.push(`habit ${h.key} silently dropped`);
+    if (gone && (sk.length || blocks.length)) out.push(`habit ${h.key} with a window that's over still listed`);
+    if (blocks.length > 1) out.push(`habit ${h.key} placed ${blocks.length} times`);
+    for (const b of blocks) {
+      if (b.kind !== "habit") out.push(`habit ${h.key} placed as ${b.kind}`);
+      if (b.habitId !== h.habitId) out.push(`habit ${h.key} block lost its habitId`);
+      if (b.start < h.earliest || b.end > h.latest) out.push(`habit ${fmt(b)} outside its window [${h.earliest},${h.latest})`);
+      if (b.start < snapUp(input.from)) out.push(`habit ${fmt(b)} starts before now ${input.from}`);
+      if (b.end - b.start < Math.min(h.minMinutes, h.maxMinutes) || b.end - b.start > h.maxMinutes) out.push(`habit ${fmt(b)} length outside ${h.minMinutes}..${h.maxMinutes}`);
+      if (!b.why?.startsWith("habit")) out.push(`habit ${fmt(b)} why "${b.why}"`);
+    }
+  }
+  for (const x of r.skipped ?? []) if (!(input.habits ?? []).some((h) => h.key === x.key)) out.push(`skipped lists unknown ${x.key}`);
+  for (const b of r.blocks) if (b.kind === "habit" && !(input.habits ?? []).some((h) => h.title === b.title)) out.push(`habit block ${fmt(b)} for no habit`);
   for (const item of input.items) {
     const blocks = byTitle.get(item.title) ?? [];
     const un = r.unscheduled.filter((u) => u.key === item.key);
@@ -152,7 +217,7 @@ export function violations(input: ScheduleInput, r: ScheduleResult): string[] {
   // No wasted room: an unscheduled item must not fit into the *final* timetable either. Everything
   // placed after it only took more time, so if it fits now, the scheduler gave up on it wrongly.
   const taken: Span[] = [
-    ...input.busy.map(([a, z]): Span => [a - 5, z + 5]),
+    ...input.busy.map(([a, z]): Span => [a - 5, z + post]),
     ...r.blocks.map((b): Span => (b.kind === "lunch" ? [b.start, b.end] : [b.start - buffer, b.end + buffer])),
   ];
   const fits = (s: number, m: number) => !taken.some(([a, z]) => s < z && s + m > a);
@@ -160,9 +225,10 @@ export function violations(input: ScheduleInput, r: ScheduleResult): string[] {
     const item = input.items.find((i) => i.key === u.key)!;
     const n = item.minutes <= maxBlock ? 1 : Math.ceil(item.minutes / maxBlock);
     const parts = splitMinutes(item.minutes, n);
-    const limit = Math.min(input.range.end, item.dueMinute ?? Infinity);
+    const [lo, hi] = itemWindow(input, item, earliest);
+    const limit = Math.min(hi, item.dueMinute ?? Infinity);
     // Earliest-fit is optimal for placing ordered parts into fixed free time.
-    let cursor = earliest;
+    let cursor = lo;
     let ok = true;
     let pushed = 0;
     for (const m of parts) {
@@ -178,6 +244,17 @@ export function violations(input: ScheduleInput, r: ScheduleResult): string[] {
     }
     taken.splice(taken.length - pushed, pushed);
     if (ok) out.push(`${item.key} (${item.minutes} min) reported unscheduled but fits in the final timetable`);
+  }
+  // Likewise a skipped habit must not fit (at its minimum) anywhere in its window in the final timetable.
+  for (const x of r.skipped ?? []) {
+    const h = (input.habits ?? []).find((y) => y.key === x.key);
+    if (!h) continue;
+    const m = Math.min(h.minMinutes, h.maxMinutes);
+    for (let s = snapUp(Math.max(input.from, h.earliest)); s + m <= h.latest; s += SLOT_MINUTES)
+      if (fits(s, m)) {
+        out.push(`habit ${h.key} skipped but ${m} min fit at ${s}`);
+        break;
+      }
   }
   return out;
 }

@@ -7,10 +7,12 @@
 import { TZDate } from "@date-fns/tz";
 import { and, eq, gte, inArray, isNotNull, isNull, like, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
-import { type Energy, type StoredSchedule, activityBlocks, dayPlans, goals, modes, schedulePins, tasks } from "../db/schema.ts";
+import { type Energy, type StoredSchedule, activityBlocks, dayPlans, goals, habits, modes, schedulePins, tasks } from "../db/schema.ts";
 import { CATEGORIES } from "../planning/categories.ts";
 import { type Pace, type PaceBucket, type PaceSubject, paceFor, paceFromSamples } from "../planning/pace.ts";
 import { workEndFrom } from "../planning/rhythm.ts";
+import { habitsForDay, weekdayOf } from "../planning/habits.ts";
+import { rangeWithWorkHours, workHoursOn } from "../planning/workhours.ts";
 import { type PinnedItem, type PreviousSchedule, type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
 import { SLOT_MINUTES, blockedSpans, hhmmToMinute, minuteToHHmm, snapUp } from "../planning/slots.ts";
 import { localDate } from "../time.ts";
@@ -154,11 +156,12 @@ const minuteOf = (d: Date, ctx: DayContext) => {
  * `previous` (the last stored timetable) keeps the new one close to it: see `buildDaySchedule`.
  */
 export async function buildSchedule(db: DB, ctx: DayContext, opts: { previous?: PreviousSchedule } = {}): Promise<StoredSchedule> {
-  const [pace, energy, rhythm, pinRows] = await Promise.all([
+  const [pace, energy, rhythm, pinRows, habitRows] = await Promise.all([
     learnedPace(db, ctx.now),
     energyProfile(db, ctx.profile, ctx.now),
     learnedRhythm(db, ctx.profile, ctx.now),
     db.select().from(schedulePins).where(and(eq(schedulePins.date, ctx.day), isNull(schedulePins.removedAt))),
+    db.select().from(habits).where(and(eq(habits.active, true), isNull(habits.archivedAt))).orderBy(habits.createdAt, habits.id),
   ]);
   const used = new Map<string, PaceBucket & { items: number }>();
   // Free-text priorities have no task, but their title still says what kind of work they are.
@@ -222,15 +225,22 @@ export async function buildSchedule(db: DB, ctx: DayContext, opts: { previous?: 
   const workEnd = workEndFrom(rhythm, ctx.profile.settings, from);
   // A lunch already on today's calendar is busy time; don't add a second one.
   const lunchOnCalendar = ctx.events.some((e) => !e.allDay && /lunch/i.test(e.summary ?? ""));
+  // Habits, per-weekday working hours and the post-meeting buffer (Settings): see planning/habits.ts, workhours.ts.
+  const settings = ctx.profile.settings;
+  const workHours = workHoursOn(settings, weekdayOf(ctx.day));
+  const dayHabits = habitsForDay(habitRows, ctx.day, { wake, sleep: hhmmToMinute(settings.sleepTime) });
   const r = buildDaySchedule({
     from,
-    range: { start: wake, end: workEnd.minute },
+    range: rangeWithWorkHours({ start: wake, end: workEnd.minute }, workHours),
     busy,
     items,
     energyAt: energy.at,
     lunch: lunchOnCalendar ? null : { earliest: rhythm.lunch.earliest, latest: rhythm.lunch.latest, minutes: rhythm.lunch.minutes },
     pins,
     ...(opts.previous && { previous: opts.previous }),
+    ...(dayHabits.length > 0 && { habits: dayHabits }),
+    ...(workHours !== undefined && { workHours }),
+    postMeetingBufferMin: settings.postMeetingBufferMin ?? 0,
   });
   const byType = [...used.values()].map(({ key, label, multiplier, samples, items }) => ({ key, label, multiplier, samples, items }));
   return {
@@ -240,6 +250,7 @@ export async function buildSchedule(db: DB, ctx: DayContext, opts: { previous?: 
     rhythm: {
       lunch: lunchOnCalendar ? null : { start: rhythm.lunch.start, minutes: rhythm.lunch.minutes, source: rhythm.lunch.source },
       workEnd: { minute: workEnd.minute, source: workEnd.source },
+      ...(workHours !== undefined && { workHours }),
     },
     builtAt: ctx.now.toISOString(),
     from,

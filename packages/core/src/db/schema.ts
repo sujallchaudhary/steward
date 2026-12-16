@@ -103,7 +103,19 @@ export interface ProfileSettings {
   reflectiveCheckins?: boolean;
   /** At most this many check-ins per local day (1-6). Absent = 6. */
   maxBeatsPerDay?: number;
+  // ---- Working hours + post-meeting buffer (habits/work-hours feature) ----
+  /**
+   * Per-weekday working hours ("HH:mm"), keyed MO..SU. A day with hours bounds work items
+   * (priorities, due, queue) to them; null = no work that day; absent = wake time to the learned end of day.
+   */
+  workHours?: Partial<Record<WeekdayCode, { start: string; end: string } | null>> | null;
+  /** Minutes kept free right after each calendar event (the margin after a meeting is at least 5). */
+  postMeetingBufferMin: number;
 }
+
+/** Weekday codes, as in recurrence rules (planning/recurrence.ts): index = JS getDay() (0 = Sunday). */
+export const WEEKDAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] as const;
+export type WeekdayCode = (typeof WEEKDAY_CODES)[number];
 
 export const DEFAULT_SETTINGS: ProfileSettings = {
   wakeTime: "07:30",
@@ -120,6 +132,7 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   digestTime: "10:00",
   recallDailyCap: 10,
   recallRetention: 0.9,
+  postMeetingBufferMin: 10,
 };
 
 // ---------- Profile (single row, id = 1) ----------
@@ -253,10 +266,11 @@ export interface StoredSchedule {
     end: number;
     title: string;
     /** "free" = a pinned "keep this time free" block. */
-    kind: "priority" | "due" | "task" | "learning" | "lunch" | "free";
+    kind: "priority" | "due" | "task" | "learning" | "habit" | "lunch" | "free";
     energy: "low" | "medium" | "high";
     taskId?: string;
     learningItemId?: string;
+    habitId?: string;
     part?: string;
     /** Pinned by the user to this time (schedule_pins): never moved by a reshuffle. */
     pinned?: boolean;
@@ -265,6 +279,8 @@ export interface StoredSchedule {
     why?: string;
   }>;
   unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  /** Habits that didn't fit today (soft: skipped quietly, never a failure). */
+  skipped?: Array<{ key: string; title: string; habitId?: string; reason: string }>;
   /** Things the user should know, e.g. a pin that overlaps a calendar event. */
   warnings?: string[];
   freeMinutes: number;
@@ -281,6 +297,8 @@ export interface StoredSchedule {
   rhythm?: {
     lunch: { start: number; minutes: number; source: "override" | "calendar" | "activity" | "default" } | null;
     workEnd: { minute: number; source: "override" | "activity" | "default" };
+    /** Today's working hours from Settings (minutes of the day); null = a day off from work. Absent = not set. */
+    workHours?: { start: number; end: number } | null;
   };
   builtAt: string;
   /** Minute of the day the timetable starts from. */
@@ -345,6 +363,35 @@ export const scheduleOutlook = pgTable("schedule_outlook", {
   inputHash: text("input_hash").notNull(),
   computedAt: ts("computed_at").notNull().defaultNow(),
 });
+// ---------- Habits (soft recurring items the scheduler fits around everything else) ----------
+/**
+ * A habit ("run 30–45 min around 07:00 on weekdays"). On a matching day it's a soft item in the
+ * timetable: near its ideal time, inside its window, shrinking toward min_min, skipped quietly if it
+ * doesn't fit. No streaks. Never deleted: archived_at hides it.
+ */
+export const habits = pgTable(
+  "habits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    /** Which days, in the recurrence vocabulary: "daily" | "weekdays" | "weekly:MO,WE,FR". */
+    days: text("days").notNull().default("daily"),
+    /** "HH:mm" local; optional. */
+    idealTime: text("ideal_time"),
+    /** "HH:mm" local window; null = from wake time / until bedtime. */
+    windowStart: text("window_start"),
+    windowEnd: text("window_end"),
+    minMin: integer("min_min").notNull().default(30),
+    maxMin: integer("max_min").notNull().default(30),
+    energy: text("energy", { enum: ENERGY_LEVELS }).notNull().default("medium"),
+    /** Paused habits stay listed but aren't scheduled. */
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [index("habits_archived_idx").on(t.archivedAt)],
+);
 
 // ---------- Reminders (fire at an exact minute, with a run ledger) ----------
 /** message = send the text as is · prompt = at fire time, Steward answers the stored instruction. */

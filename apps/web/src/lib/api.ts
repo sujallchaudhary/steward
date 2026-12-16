@@ -149,6 +149,10 @@ export interface Settings {
   /** Reflective check-ins (absent = on) and at most this many a day (1-6, absent = 6). */
   reflectiveCheckins?: boolean;
   maxBeatsPerDay?: number;
+  /** Per-weekday working hours keyed MO..SU ("HH:mm"); null = no work that day; a missing day = learned. */
+  workHours?: Partial<Record<WeekdayCode, { start: string; end: string } | null>> | null;
+  /** Minutes kept free right after each calendar event. */
+  postMeetingBufferMin?: number;
 }
 
 /** GET /api/heartbeats: one row per reflective check-in that passed the gate. */
@@ -176,6 +180,25 @@ export interface WatchItem {
   source: string;
   active: boolean;
   createdAt: string;
+  archivedAt: string | null;
+}
+export type WeekdayCode = "SU" | "MO" | "TU" | "WE" | "TH" | "FR" | "SA";
+
+/** A habit (server: core/services/habits.ts): a soft recurring block in the timetable. */
+export interface Habit {
+  id: string;
+  title: string;
+  /** "daily" | "weekdays" | "weekly:MO,WE,FR" */
+  days: string;
+  idealTime: string | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+  minMin: number;
+  maxMin: number;
+  energy: "low" | "medium" | "high";
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
   archivedAt: string | null;
 }
 
@@ -608,10 +631,11 @@ export interface ScheduleBlock {
   end: number;
   title: string;
   /** "free" = a pinned "keep this time free" block. */
-  kind: "priority" | "due" | "task" | "learning" | "lunch" | "free";
+  kind: "priority" | "due" | "task" | "learning" | "habit" | "lunch" | "free";
   energy: "low" | "medium" | "high";
   taskId?: string;
   learningItemId?: string;
+  habitId?: string;
   part?: string;
   /** Pinned to this time by the user; unpin with POST /api/schedule/pins/:pinId/unpin. */
   pinned?: boolean;
@@ -622,6 +646,8 @@ export interface ScheduleBlock {
 export interface Schedule {
   blocks: ScheduleBlock[];
   unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  /** Habits that didn't fit today (soft, not a failure). */
+  skipped?: Array<{ key: string; title: string; habitId?: string; reason: string }>;
   /** E.g. a pin that overlaps a calendar event. */
   warnings?: string[];
   freeMinutes: number;
@@ -635,6 +661,8 @@ export interface Schedule {
   rhythm?: {
     lunch: { start: number; minutes: number; source: RhythmSource } | null;
     workEnd: { minute: number; source: Exclude<RhythmSource, "calendar"> };
+    /** Today's working hours from Settings; null = a day off from work. */
+    workHours?: { start: number; end: number } | null;
   };
   builtAt: string;
   from: number;

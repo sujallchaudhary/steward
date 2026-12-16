@@ -6,6 +6,7 @@ import { type Rhythm, type Settings as S, type SettingsResponse, api } from "../
 import { hhmm } from "../lib/format.ts";
 import { ConfigForm } from "../components/ConfigForm.tsx";
 import { ReflectiveSettings } from "../components/Reflective.tsx";
+import { WorkHours } from "../components/WorkHours.tsx";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -161,6 +162,20 @@ export function Settings() {
                     <ClearButton show={Boolean(s.workEndTime)} onClear={() => setS({ ...s, workEndTime: null })} />
                   </div>
                 </Field>
+                <Field label="Free after meetings (min)" hint="Kept clear after each calendar event; 0 = just a 5-min margin">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={s.postMeetingBufferMin ?? 10}
+                    onChange={(e) => setS({ ...s, postMeetingBufferMin: Math.min(60, Math.max(0, Math.round(Number(e.target.value) || 0))) })}
+                  />
+                </Field>
+                <div className="sm:col-span-2">
+                  <span className="text-sm font-medium">Working hours</span>
+                  <span className="mb-1.5 block text-xs text-stone-500 dark:text-stone-400">Priorities and tasks stay inside these; learning and habits don't. Off = no work that day.</span>
+                  <WorkHours value={s.workHours} onChange={(workHours) => setS({ ...s, workHours })} />
+                </div>
               </div>
             );
           })()}

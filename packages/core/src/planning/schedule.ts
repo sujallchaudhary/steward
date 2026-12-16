@@ -20,16 +20,23 @@
  *     against its previous start). If nothing fits, bounded repair ejects up to 2 placed items with more
  *     slack (or no deadline), places the stuck one and reinserts them; accepted only if all fit again.
  *  5. A final pass retries what didn't fit (repairs can open room), so nothing that fits is left out.
+ *
+ * Habits are soft items: placed by rank like the rest (the service ranks them after priorities and
+ * deadlines), near their ideal time inside their window, at max minutes if there's room, shrinking toward
+ * min; under the same guard, so they never cost a guaranteed deadline, and never repaired for (a stuck
+ * item may still move one). One that doesn't fit is reported in `skipped`, never as unscheduled; one
+ * whose window has already gone by today is left out. With `workHours`, work items (WORK_KINDS) stay
+ * inside them; learning and habits don't. `postMeetingBufferMin` keeps the minutes after each busy span free.
  */
 import type { Energy } from "../db/schema.ts";
-import { type DayRange, type Span, SLOT_MINUTES, minuteToHHmm, snapUp } from "./slots.ts";
-export type ScheduleKind = "priority" | "due" | "task" | "learning" | "lunch" | "free";
+import { type DayRange, type Span, MINUTES_PER_DAY, SLOT_MINUTES, minuteToHHmm, snapUp } from "./slots.ts";
+export type ScheduleKind = "priority" | "due" | "task" | "learning" | "habit" | "lunch" | "free";
 
 export interface ScheduleItem {
   key: string;
   title: string;
   minutes: number;
-  kind: Exclude<ScheduleKind, "lunch" | "free">;
+  kind: Exclude<ScheduleKind, "lunch" | "free" | "habit">;
   /** How demanding the work is. */
   energy: Energy;
   /** Lower goes first. */
@@ -48,6 +55,7 @@ export interface ScheduleBlock {
   energy: Energy;
   taskId?: string;
   learningItemId?: string;
+  habitId?: string;
   /** "part 1/2" for split work. */
   part?: string;
   /** Pinned by the user: fixed in place. */
@@ -56,6 +64,28 @@ export interface ScheduleBlock {
   /** Why it's here, from the dominant reasons: "peak energy · due 17:00 · 2 h slack", "pinned by you". */
   why?: string;
 }
+
+/**
+ * A habit on a matching day: one block inside [earliest, latest], as close to `ideal` as fits, maxMinutes
+ * if there's room, else shorter down to minMinutes; skipped (not unscheduled) when even that doesn't fit.
+ */
+export interface ScheduleHabit {
+  key: string;
+  title: string;
+  habitId?: string;
+  /** Window (minutes of the day); not bounded by `range` (evening habits sit after work). */
+  earliest: number;
+  latest: number;
+  ideal?: number;
+  minMinutes: number;
+  maxMinutes: number;
+  energy: Energy;
+  /** Same scale as items' rank: lower goes first. */
+  rank: number;
+}
+
+/** Work: with `workHours`, items of these kinds are placed only inside them. */
+export const WORK_KINDS: ReadonlySet<ScheduleItem["kind"]> = new Set(["priority", "due", "task"]);
 
 /** A block the user pinned to a time ("gym at 6", "keep 4–5pm free"). Never moved. */
 export interface PinnedItem {
@@ -73,7 +103,7 @@ export interface PinnedItem {
 }
 
 /** A block from the last stored timetable (matched to items by task, learning item, else title). */
-export type PreviousBlock = Pick<ScheduleBlock, "start" | "end" | "title" | "taskId" | "learningItemId" | "part" | "pinned" | "why"> & { kind?: ScheduleKind };
+export type PreviousBlock = Pick<ScheduleBlock, "start" | "end" | "title" | "taskId" | "learningItemId" | "habitId" | "part" | "pinned" | "why"> & { kind?: ScheduleKind };
 
 export interface PreviousSchedule {
   blocks: PreviousBlock[];
@@ -100,11 +130,19 @@ export interface ScheduleInput {
   pins?: PinnedItem[];
   /** The last timetable: a small penalty for moving work away from it, or (with `keep`) keep what's still valid. */
   previous?: PreviousSchedule;
+  /** Soft recurring items for today (see ScheduleHabit). */
+  habits?: ScheduleHabit[];
+  /** Working hours for work items (WORK_KINDS), inside `range`; null = no work today; absent = all of `range`. */
+  workHours?: { start: number; end: number } | null;
+  /** Minutes kept free after each busy span (the margin after one is max(5, this)). */
+  postMeetingBufferMin?: number;
 }
 
 export interface ScheduleResult {
   blocks: ScheduleBlock[];
   unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
+  /** Habits that didn't fit (only present when there were habits that didn't). */
+  skipped?: Array<{ key: string; title: string; habitId?: string; reason: string }>;
   /** Free minutes available after calendar events and lunch. */
   freeMinutes: number;
   plannedMinutes: number;
@@ -197,6 +235,8 @@ export interface DeadlineJob {
   due: number;
   /** Tie-break between equal deadlines: lower first. */
   rank?: number;
+  /** Can't start before this (e.g. working hours start); default `from`. */
+  release?: number;
 }
 
 export interface FeasibilityOptions {
@@ -216,7 +256,7 @@ export interface DeadlineCheck {
   minutes: number;
   /** This job's minutes plus every earlier-or-equal deadline's, in deadline order. */
   demandBefore: number;
-  /** Free minutes between `from` and the deadline. */
+  /** Free minutes between `from` (or the job's release) and the deadline. */
   capacityBefore: number;
   /** capacityBefore − demandBefore: negative means the deadlines up to here can't all be met. */
   slack: number;
@@ -260,8 +300,9 @@ export function deadlineFeasibility(jobs: DeadlineJob[], opts: FeasibilityOption
   const out: DeadlineCheck[] = [];
   for (const j of ordered) {
     demand += j.minutes;
-    const capacity = minutesIn(merged, opts.from, j.due);
-    const blocks = j.minutes > 0 ? earliestFit(taken, splitMinutes(j.minutes, maxBlock), snapUp(opts.from), j.due, buffer) : [];
+    const start = Math.max(opts.from, j.release ?? -Infinity);
+    const capacity = minutesIn(merged, start, j.due);
+    const blocks = j.minutes > 0 ? earliestFit(taken, splitMinutes(j.minutes, maxBlock), snapUp(start), j.due, buffer) : [];
     if (blocks) taken.push(...padded(blocks, buffer));
     out.push({ key: j.key, due: j.due, minutes: j.minutes, demandBefore: demand, capacityBefore: capacity, slack: capacity - demand, fits: !!blocks, blocks: blocks ?? [] });
   }
@@ -270,6 +311,25 @@ export function deadlineFeasibility(jobs: DeadlineJob[], opts: FeasibilityOption
 }
 
 // ---------- The day ----------
+
+/** An item or a habit as the day schedules it, with the window it may use. */
+interface Unit {
+  key: string;
+  title: string;
+  /** The work (a habit: its max minutes). */
+  minutes: number;
+  kind: ScheduleItem["kind"] | "habit";
+  energy: Energy;
+  rank: number;
+  taskId?: string;
+  learningItemId?: string;
+  dueMinute?: number;
+  /** Set for habits (min/max normalised). */
+  habit?: ScheduleHabit;
+  /** Earliest start and latest end it may use (the day, working hours, a habit's window), before any deadline. */
+  lo: number;
+  hi: number;
+}
 
 interface Day {
   from: number;
@@ -281,8 +341,8 @@ interface Day {
   fixed: ScheduleBlock[];
   warnings: string[];
   pinnedItem: (i: ScheduleItem) => PinnedItem | undefined;
-  /** Items left to schedule (not placed by a pin). */
-  items: ScheduleItem[];
+  /** Items left to schedule (not placed by a pin), then habits. */
+  items: Unit[];
 }
 
 function prepareDay(input: ScheduleInput): Day {
@@ -290,8 +350,9 @@ function prepareDay(input: ScheduleInput): Day {
   const maxBlock = input.maxBlockMin ?? 90;
   const from = snapUp(Math.max(input.from, input.range.start));
   const end = input.range.end;
-  // Calendar events keep a small margin; placed work keeps the buffer around it.
-  const taken: Span[] = input.busy.map(([a, b]) => [a - 5, b + 5] as Span);
+  // Calendar events keep a small margin (and the post-meeting buffer after them); placed work keeps the buffer around it.
+  const after = Math.max(5, input.postMeetingBufferMin ?? 0);
+  const taken: Span[] = input.busy.map(([a, b]) => [a - 5, b + after] as Span);
   const fixed: ScheduleBlock[] = [];
   const warnings: string[] = [];
   const span = (a: number, b: number) => `${minuteToHHmm(a)}–${minuteToHHmm(b)}`;
@@ -332,12 +393,28 @@ function prepareDay(input: ScheduleInput): Day {
       }
     }
   }
-  return { from, end, buffer, maxBlock, baseTaken: taken, fixed, warnings, pinnedItem, items: input.items.filter((i) => !pinnedItem(i)) };
+
+  // Each item's window: the day, or working hours for work (none on a day off); a habit's own window.
+  const wh = input.workHours;
+  const unit = (i: ScheduleItem): Unit =>
+    wh !== undefined && WORK_KINDS.has(i.kind) ? { ...i, lo: wh ? Math.max(from, snapUp(wh.start)) : from, hi: wh ? Math.min(end, wh.end) : from } : { ...i, lo: from, hi: end };
+  const habitUnit = (h: ScheduleHabit): Unit => {
+    const max = Math.max(1, Math.round(h.maxMinutes));
+    const habit = { ...h, maxMinutes: max, minMinutes: Math.max(1, Math.min(Math.round(h.minMinutes), max)) };
+    return { key: h.key, title: h.title, minutes: max, kind: "habit", energy: h.energy, rank: h.rank, habit, lo: snapUp(Math.max(input.from, h.earliest)), hi: Math.min(h.latest, MINUTES_PER_DAY) };
+  };
+  // A habit whose window has already gone by today is past, not skipped: it's left out.
+  const past = (u: Unit) => snapUp(u.lo) + u.habit!.minMinutes > u.hi && snapUp(u.habit!.earliest) + u.habit!.minMinutes <= u.hi;
+  const items = [...input.items.filter((i) => !pinnedItem(i)).map(unit), ...(input.habits ?? []).map(habitUnit).filter((u) => !past(u))];
+  return { from, end, buffer, maxBlock, baseTaken: taken, fixed, warnings, pinnedItem, items };
 }
 
-/** Deadline jobs of a day for `deadlineFeasibility` (items not placed by a pin, deadlines capped at the end of the day). */
+/** Latest end for a unit: its window, capped by its deadline. */
+const limitOf = (u: Unit) => Math.min(u.hi, u.dueMinute ?? Infinity);
+
+/** Deadline jobs of a day for `deadlineFeasibility` (items not placed by a pin, deadlines capped at the end of their window). */
 function dayJobs(day: Day): DeadlineJob[] {
-  return day.items.filter((i) => i.dueMinute !== undefined).map((i) => ({ key: i.key, minutes: i.minutes, due: Math.min(i.dueMinute!, day.end), rank: i.rank }));
+  return day.items.filter((i) => i.dueMinute !== undefined).map((i) => ({ key: i.key, minutes: i.minutes, due: limitOf(i), rank: i.rank, release: i.lo }));
 }
 
 /**
@@ -350,7 +427,7 @@ export function dayFeasibility(input: ScheduleInput): Feasibility {
 }
 
 interface Placed {
-  item: ScheduleItem;
+  item: Unit;
   spans: Span[];
   /** Kept exactly where the previous timetable had it. */
   kept?: boolean;
@@ -401,21 +478,22 @@ function schedule(input: ScheduleInput): ScheduleResult {
   };
 
   // Previous timetable: each item's previous part starts (only when the split still matches).
-  const identity = (x: { taskId?: string; learningItemId?: string; title: string }) => (x.taskId ? `t:${x.taskId}` : x.learningItemId ? `l:${x.learningItemId}` : `title:${x.title}`);
+  const identity = (x: { taskId?: string; learningItemId?: string; habitId?: string; title: string }) =>
+    x.taskId ? `t:${x.taskId}` : x.learningItemId ? `l:${x.learningItemId}` : x.habitId ? `h:${x.habitId}` : `title:${x.title}`;
   const prevBlocks = new Map<string, PreviousBlock[]>();
   for (const b of input.previous?.blocks ?? []) prevBlocks.set(identity(b), [...(prevBlocks.get(identity(b)) ?? []), b]);
-  const previousOf = (item: ScheduleItem): PreviousBlock[] | undefined => {
-    const prev = [...(prevBlocks.get(identity(item)) ?? [])].sort((a, b) => a.start - b.start);
-    return prev.length && prev.length === splitMinutes(item.minutes, maxBlock).length ? prev : undefined;
+  const previousOf = (item: Unit): PreviousBlock[] | undefined => {
+    const prev = [...(prevBlocks.get(identity({ ...item, ...(item.habit?.habitId && { habitId: item.habit.habitId }) })) ?? [])].sort((a, b) => a.start - b.start);
+    return prev.length && prev.length === (item.habit ? 1 : splitMinutes(item.minutes, maxBlock).length) ? prev : undefined;
   };
 
   /** Free time left in the current state. */
   const freeNow = (s: State) => freeSpans(takenNow(s), from, end);
   /** Slack: free minutes before the deadline minus the work (and the breaks between its parts); ∞ without one. */
-  const slackOf = (s: State, item: ScheduleItem, spans = freeNow(s)) => {
+  const slackOf = (s: State, item: Unit, spans = freeNow(s)) => {
     if (item.dueMinute === undefined) return Infinity;
     const parts = splitMinutes(item.minutes, maxBlock);
-    return minutesIn(spans, from, Math.min(item.dueMinute, end)) - item.minutes - (parts.length - 1) * buffer;
+    return minutesIn(spans, item.lo, limitOf(item)) - item.minutes - (parts.length - 1) * buffer;
   };
 
   /**
@@ -434,7 +512,7 @@ function schedule(input: ScheduleInput): ScheduleResult {
     for (const k of witnessOrder) {
       if (k === self || !witness.has(k)) continue;
       const item = byKey.get(k)!;
-      const fit = earliestFit(t, splitMinutes(item.minutes, maxBlock), from, Math.min(item.dueMinute!, end), buffer);
+      const fit = earliestFit(t, splitMinutes(item.minutes, maxBlock), item.lo, limitOf(item), buffer);
       if (!fit) return null;
       next.set(k, fit);
       t.push(...padded(fit, buffer));
@@ -452,12 +530,43 @@ function schedule(input: ScheduleInput): ScheduleResult {
   const movePenalty = (prevStart: number | undefined, s: number) =>
     prevStart === undefined || prevStart === s ? 0 : MOVE_BASE + MOVE_PER_HOUR * Math.min(Math.abs(s - prevStart) / 60, MOVE_CAP_HOURS);
 
+  /**
+   * A habit: one block in its window. Longer beats nearer (15 minutes shorter costs as much as 30 minutes
+   * from the ideal time), energy fit and breathing room break ties, then a small move penalty, then earlier.
+   */
+  const findHabitPlacement = (s: State, item: Unit, h: ScheduleHabit): { spans: Span[]; witness: Map<string, Span[]> } | null => {
+    const base = takenNow(s);
+    const prevStart = previousOf(item)?.[0]?.start;
+    const lengths: number[] = [];
+    for (let m = h.maxMinutes; m > h.minMinutes; m -= SLOT_MINUTES) lengths.push(m);
+    lengths.push(h.minMinutes);
+    const candidates: Array<{ start: number; minutes: number; score: number }> = [];
+    for (const m of lengths)
+      for (let st = snapUp(item.lo); st + m <= item.hi; st += SLOT_MINUTES) {
+        if (!free(base, st, m)) continue;
+        const roomy = free(base, st - buffer, m + 2 * buffer);
+        const drift = h.ideal === undefined ? 0 : Math.abs(st - h.ideal);
+        const moved = prevStart === undefined || prevStart === st ? 0 : 10 + Math.min(Math.abs(st - prevStart), 150) / 6;
+        candidates.push({ start: st, minutes: m, score: m - drift / 2 + 5 * fitOver(h.energy, st, m) - (roomy ? 0 : 20) - moved });
+      }
+    candidates.sort((a, b) => b.score - a.score || a.start - b.start || b.minutes - a.minutes);
+    const budget = { repacks: MAX_GUARD_REPACKS };
+    for (const c of candidates) {
+      const span: Span = [c.start, c.start + c.minutes];
+      const w = guard(s.witness, item.key, base, [span], budget);
+      if (w) return { spans: [span], witness: w };
+    }
+    return null;
+  };
+
   /** Best placement for an item in state `s` (scored, guarded), or null. Commits nothing. */
-  const findPlacement = (s: State, item: ScheduleItem): { spans: Span[]; witness: Map<string, Span[]> } | null => {
+  const findPlacement = (s: State, item: Unit): { spans: Span[]; witness: Map<string, Span[]> } | null => {
+    if (item.habit) return findHabitPlacement(s, item, item.habit);
+    const kind = item.kind as ScheduleItem["kind"];
     const parts = splitMinutes(item.minutes, maxBlock);
     const prev = previousOf(item);
     const base = takenNow(s);
-    const limit = Math.min(end, item.dueMinute ?? Infinity);
+    const limit = limitOf(item);
     const attempt = (earliestFirst: boolean) => {
       const taken = [...base];
       const spans: Span[] = [];
@@ -467,14 +576,14 @@ function schedule(input: ScheduleInput): ScheduleResult {
         const m = parts[p]!;
         // Leave room after this part for the parts still to come.
         const rest = parts.slice(p + 1).reduce((n, q) => n + q + buffer, 0);
-        const earliest = spans.length ? spans.at(-1)![1] + buffer : from;
+        const earliest = spans.length ? spans.at(-1)![1] + buffer : item.lo;
         const candidates: Array<{ start: number; score: number }> = [];
         for (let st = snapUp(earliest); st + m + rest <= limit; st += SLOT_MINUTES) {
           if (!free(taken, st, m)) continue;
           const roomy = free(taken, st - buffer, m + 2 * buffer);
           const score =
             fitOver(item.energy, st, m) -
-            Math.min((st - from) / 60, EARLY_CAP_HOURS) * EARLY[item.kind] -
+            Math.min((st - from) / 60, EARLY_CAP_HOURS) * EARLY[kind] -
             (roomy ? 0 : 1.5) - // back-to-back with no breathing room is a last resort
             movePenalty(prev?.[p]?.start, st);
           candidates.push({ start: st, score });
@@ -508,7 +617,7 @@ function schedule(input: ScheduleInput): ScheduleResult {
     return null;
   };
 
-  const commit = (s: State, item: ScheduleItem, found: { spans: Span[]; witness: Map<string, Span[]> }, extra: Partial<Placed> = {}) => {
+  const commit = (s: State, item: Unit, found: { spans: Span[]; witness: Map<string, Span[]> }, extra: Partial<Placed> = {}) => {
     s.placed.set(item.key, { item, spans: found.spans, ...extra });
     s.witness = new Map(found.witness);
     s.witness.delete(item.key);
@@ -521,10 +630,10 @@ function schedule(input: ScheduleInput): ScheduleResult {
    * (placements always meet their deadlines and keep the guaranteed ones packable). Deterministic order:
    * least important (highest rank, then key) ejected first.
    */
-  const repair = (s: State, item: ScheduleItem): State | null => {
+  const repair = (s: State, item: Unit): State | null => {
     const mySlack = slackOf(s, item);
-    const window: Span = [from, Math.min(end, item.dueMinute ?? end)];
-    const freeInWindow = minutesIn(freeSpans(takenNow(s), from, window[1]), from, window[1]);
+    const window: Span = [item.lo, limitOf(item)];
+    const freeInWindow = minutesIn(freeSpans(takenNow(s), from, window[1]), window[0], window[1]);
     const eligible = [...s.placed.values()]
       .filter((p) => {
         if (!p.spans.some((sp) => overlaps(sp, window))) return false; // ejecting it frees nothing useful
@@ -569,14 +678,16 @@ function schedule(input: ScheduleInput): ScheduleResult {
   if (input.previous?.keep) {
     const anchors = day.items
       .map((item) => ({ item, prev: previousOf(item) }))
-      .filter((a): a is { item: ScheduleItem; prev: PreviousBlock[] } => !!a.prev)
+      .filter((a): a is { item: Unit; prev: PreviousBlock[] } => !!a.prev)
       .sort((a, b) => a.prev[0]!.start - b.prev[0]!.start || cmpKey(a.item.key, b.item.key));
     for (const { item, prev } of anchors) {
       const parts = splitMinutes(item.minutes, maxBlock);
       const spans: Span[] = prev.map((b) => [b.start, b.end]);
       const taken = takenNow(s);
+      // A habit keeps any length it may have; work keeps its exact split.
+      const length = (len: number, i: number) => (item.habit ? len >= item.habit.minMinutes && len <= item.habit.maxMinutes : len === parts[i]);
       const valid =
-        spans.every(([a, b], i) => b - a === parts[i] && a % SLOT_MINUTES === 0 && a >= from && b <= end && b <= (item.dueMinute ?? Infinity) && free(taken, a, b - a)) &&
+        spans.every(([a, b], i) => length(b - a, i) && a % SLOT_MINUTES === 0 && a >= item.lo && b <= limitOf(item) && free(taken, a, b - a)) &&
         spans.every((sp, i) => i === 0 || sp[0] - spans[i - 1]![1] >= buffer);
       if (!valid) continue;
       const w = guard(s.witness, item.key, taken, spans, { repacks: MAX_GUARD_REPACKS });
@@ -586,10 +697,10 @@ function schedule(input: ScheduleInput): ScheduleResult {
     }
   }
 
-  const failed: ScheduleItem[] = [];
+  const failed: Unit[] = [];
   while (pending.size) {
     // Dynamic least slack: tight deadlines first (by slack), everything else by rank; ties by rank, then key.
-    let next: { item: ScheduleItem; urgent: boolean; slack: number } | null = null;
+    let next: { item: Unit; urgent: boolean; slack: number } | null = null;
     const spans = freeNow(s);
     for (const key of pending) {
       const item = byKey.get(key)!;
@@ -607,23 +718,44 @@ function schedule(input: ScheduleInput): ScheduleResult {
       commit(s, item, found);
       continue;
     }
-    const repaired = repair(s, item);
+    // A habit that doesn't fit is skipped quietly; it never pushes work around to make room.
+    const repaired = item.habit ? null : repair(s, item);
     if (repaired) s = repaired;
     else failed.push(item);
   }
 
   // Repairs may have opened room for something that didn't fit earlier.
   const unscheduled: ScheduleResult["unscheduled"] = [];
+  const skipped: NonNullable<ScheduleResult["skipped"]> = [];
+  const span = (a: number, b: number) => `${minuteToHHmm(a)}–${minuteToHHmm(b)}`;
   for (const item of failed) {
     const found = findPlacement(s, item);
     if (found) commit(s, item, found);
-    else
+    else if (item.habit) {
+      const h = item.habit;
+      skipped.push({
+        key: item.key,
+        title: item.title,
+        ...(h.habitId && { habitId: h.habitId }),
+        reason: snapUp(item.lo) + h.minMinutes > item.hi ? `its window ${span(h.earliest, h.latest)} is shorter than ${h.minMinutes} min` : `no free ${h.minMinutes} min in ${span(h.earliest, h.latest)}`,
+      });
+    } else {
+      const hours = input.workHours;
+      const work = hours !== undefined && WORK_KINDS.has(item.kind as ScheduleItem["kind"]);
       unscheduled.push({
         key: item.key,
         title: item.title,
         minutes: item.minutes,
-        reason: item.dueMinute !== undefined ? `no free ${item.minutes} min before ${minuteToHHmm(item.dueMinute)}` : `no free ${Math.min(item.minutes, maxBlock)} min left today`,
+        reason:
+          work && !hours
+            ? "no working hours today"
+            : item.dueMinute !== undefined
+              ? `no free ${item.minutes} min before ${minuteToHHmm(item.dueMinute)}${work ? " in working hours" : ""}`
+              : work
+                ? `no free ${Math.min(item.minutes, maxBlock)} min in working hours (${span(hours!.start, hours!.end)})`
+                : `no free ${Math.min(item.minutes, maxBlock)} min left today`,
       });
+    }
   }
 
   const blocks: ScheduleBlock[] = [...day.fixed];
@@ -631,7 +763,7 @@ function schedule(input: ScheduleInput): ScheduleResult {
     const n = p.spans.length;
     const prev = previousOf(p.item);
     p.spans.forEach(([a, b], i) => {
-      const why = (p.kept && prev?.[i]?.why) || explain(p, a, b, i === n - 1, prev?.[i]?.start);
+      const why = (p.kept && prev?.[i]?.why) || (p.item.habit ? explainHabit(p, p.item.habit, a, b) : explain(p, a, b, i === n - 1, prev?.[i]?.start));
       blocks.push({
         start: a,
         end: b,
@@ -640,10 +772,20 @@ function schedule(input: ScheduleInput): ScheduleResult {
         energy: p.item.energy,
         ...(p.item.taskId && { taskId: p.item.taskId }),
         ...(p.item.learningItemId && { learningItemId: p.item.learningItemId }),
+        ...(p.item.habit?.habitId && { habitId: p.item.habit.habitId }),
         ...(n > 1 && { part: `${i + 1}/${n}` }),
         ...(why && { why }),
       });
     });
+  }
+
+  /** "habit · ideal 07:00", "habit · ideal 07:00 · 20 of 30 min", "habit · moved to fit X". */
+  function explainHabit(p: Placed, h: ScheduleHabit, a: number, b: number): string {
+    const reasons = ["habit"];
+    if (p.madeRoomFor) reasons.push(`moved to fit ${p.madeRoomFor}`);
+    reasons.push(h.ideal !== undefined ? `ideal ${minuteToHHmm(h.ideal)}` : `window ${span(h.earliest, h.latest)}`);
+    if (b - a < h.maxMinutes) reasons.push(`${b - a} of ${h.maxMinutes} min`);
+    return reasons.slice(0, 3).join(" · ");
   }
 
   function explain(p: Placed, a: number, b: number, last: boolean, prevStart: number | undefined): string {
@@ -672,7 +814,15 @@ function schedule(input: ScheduleInput): ScheduleResult {
   blocks.sort((x, y) => x.start - y.start);
   const order = new Map(day.items.map((i, n) => [i.key, n]));
   unscheduled.sort((x, y) => order.get(x.key)! - order.get(y.key)!); // as listed in the plan
-  return { blocks, unscheduled, freeMinutes, plannedMinutes: blocks.filter((x) => x.kind !== "lunch" && x.kind !== "free").reduce((n, x) => n + (x.end - x.start), 0), warnings: day.warnings };
+  skipped.sort((x, y) => order.get(x.key)! - order.get(y.key)!);
+  return {
+    blocks,
+    unscheduled,
+    ...(skipped.length > 0 && { skipped }),
+    freeMinutes,
+    plannedMinutes: blocks.filter((x) => x.kind !== "lunch" && x.kind !== "free").reduce((n, x) => n + (x.end - x.start), 0),
+    warnings: day.warnings,
+  };
 }
 
 /** "45 min", "2 h", "2 h 30". */
@@ -683,10 +833,11 @@ function duration(minutes: number): string {
 }
 
 /** A compact timetable for chat: "09:30–11:00 Write the proposal". */
-export function renderSchedule(r: Pick<ScheduleResult, "blocks" | "unscheduled">, from = 0): string {
+export function renderSchedule(r: Pick<ScheduleResult, "blocks" | "unscheduled" | "skipped">, from = 0): string {
   const lines = r.blocks
     .filter((b) => b.end > from)
-    .map((b) => `${minuteToHHmm(b.start)}–${minuteToHHmm(b.end)} ${b.kind === "lunch" ? (b.pinned ? b.title : "Lunch") : b.kind === "free" ? `Keep free${b.title && b.title !== "Keep free" ? `: ${b.title}` : ""}` : b.title}${b.part ? ` (part ${b.part})` : ""}${b.pinned ? " (pinned)" : ""}`);
+    .map((b) => `${minuteToHHmm(b.start)}–${minuteToHHmm(b.end)} ${b.kind === "lunch" ? (b.pinned ? b.title : "Lunch") : b.kind === "free" ? `Keep free${b.title && b.title !== "Keep free" ? `: ${b.title}` : ""}` : b.title}${b.part ? ` (part ${b.part})` : ""}${b.kind === "habit" ? " (habit)" : ""}${b.pinned ? " (pinned)" : ""}`);
   if (r.unscheduled.length) lines.push(`Doesn't fit today: ${r.unscheduled.map((u) => u.title).join("; ")}`);
+  if (r.skipped?.length) lines.push(`Habits skipped today (no room): ${r.skipped.map((u) => u.title).join("; ")}`);
   return lines.join("\n");
 }

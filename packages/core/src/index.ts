@@ -45,3 +45,6 @@ export * from "./services/traces.ts";
 export * from "./services/alerts.ts";
 export * from "./services/watch.ts";
 export * from "./services/heartbeat.ts";
+export * from "./planning/habits.ts";
+export * from "./planning/workhours.ts";
+export * from "./services/habits.ts";

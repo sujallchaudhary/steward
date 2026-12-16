@@ -19,10 +19,11 @@ const KIND_STYLE: Record<string, string> = {
   due: "border-l-red-400 bg-red-50/70 dark:bg-red-950/30",
   learning: "border-l-violet-400 bg-violet-50/70 dark:bg-violet-950/30",
   task: "border-l-stone-300 bg-stone-50 dark:bg-stone-900",
+  habit: "border-l-emerald-400 bg-emerald-50/60 dark:bg-emerald-950/30",
   lunch: "border-l-stone-200 bg-transparent dark:border-l-stone-700",
   free: "border-l-stone-400 border border-dashed border-stone-300 bg-transparent dark:border-stone-700",
 };
-const KIND_LABEL: Record<string, string> = { priority: "Priority", due: "Due today", learning: "Learning", task: "Task", lunch: "Break", free: "Kept free" };
+const KIND_LABEL: Record<string, string> = { priority: "Priority", due: "Due today", learning: "Learning", task: "Task", habit: "Habit", lunch: "Break", free: "Kept free" };
 const ENERGY_DOT: Record<string, string> = { high: "bg-accent", medium: "bg-stone-400", low: "bg-stone-300 dark:bg-stone-600" };
 
 /** "writing takes you 1.6× longer than you estimate" (mirrors paceLine in core). */
@@ -154,6 +155,11 @@ function Agenda({ o }: { o: Overview }) {
       {schedule && schedule.unscheduled.length > 0 && (
         <p className="mt-3 rounded-lg bg-stone-50 px-3 py-2 text-[12.5px] text-stone-600 dark:bg-stone-900 dark:text-stone-400">
           Doesn't fit today: {schedule.unscheduled.map((u) => u.title).join(" · ")}
+        </p>
+      )}
+      {schedule?.skipped && schedule.skipped.length > 0 && (
+        <p className="mt-2 text-[12px] text-stone-500" title={schedule.skipped.map((x) => `${x.title}: ${x.reason}`).join("\n")}>
+          Habits skipped today (no room): {schedule.skipped.map((x) => x.title).join(" · ")}
         </p>
       )}
       {schedule && (

@@ -4,8 +4,10 @@
  * hold for *every* timetable, whatever the scoring decides. Generator and rules: schedule-gen.ts.
  */
 import { describe, expect, it } from "vitest";
+import { WEEKDAY_CODES } from "../src/db/schema.ts";
+import { type HabitLike, habitWeekdays, habitsForDay, normalizeHabitDays, weekdayOf } from "../src/planning/habits.ts";
 import { buildDaySchedule, dayFeasibility } from "../src/planning/schedule.ts";
-import { genCase, violations } from "./schedule-gen.ts";
+import { genCase, rng, violations } from "./schedule-gen.ts";
 
 const CASES = 10_000;
 
@@ -14,11 +16,20 @@ describe("day scheduler properties", () => {
     const failures: string[] = [];
     let placed = 0;
     let unscheduled = 0;
+    let habitsPlaced = 0;
+    let habitsShortened = 0;
+    let habitsSkipped = 0;
+    let workHoursDays = 0;
     for (let seed = 1; seed <= CASES; seed++) {
       const input = genCase(seed);
       const r = buildDaySchedule(input);
       placed += r.blocks.length;
       unscheduled += r.unscheduled.length;
+      const hb = r.blocks.filter((b) => b.kind === "habit");
+      habitsPlaced += hb.length;
+      habitsShortened += hb.filter((b) => b.end - b.start < input.habits!.find((h) => h.title === b.title)!.maxMinutes).length;
+      habitsSkipped += r.skipped?.length ?? 0;
+      if (input.workHours !== undefined && r.blocks.some((b) => b.kind === "priority" || b.kind === "task" || b.kind === "due")) workHoursDays++;
       const v = violations(input, r);
       if (v.length) failures.push(`seed ${seed}: ${v.join("; ")}`);
       if (failures.length >= 10) break;
@@ -27,6 +38,40 @@ describe("day scheduler properties", () => {
     // The generator must exercise both outcomes, or the test proves nothing.
     expect(placed).toBeGreaterThan(CASES);
     expect(unscheduled).toBeGreaterThan(CASES / 4);
+    expect(habitsPlaced).toBeGreaterThan(CASES / 5);
+    expect(habitsShortened).toBeGreaterThan(50);
+    expect(habitsSkipped).toBeGreaterThan(CASES / 20);
+    expect(workHoursDays).toBeGreaterThan(CASES / 20);
+  });
+
+  it("puts habits only on their days (and only active, unarchived ones)", () => {
+    const r = rng(42);
+    const rules = ["daily", "weekdays", "weekends", "weekly:MO", "weekly:TU,TH", "weekly:SA", "weekly:MO,WE,FR,SU", "WEEKLY:fr,mo"];
+    for (let n = 0; n < 2000; n++) {
+      const day = new Date(Date.UTC(2026, 0, 1) + r.int(0, 800) * 86_400_000).toISOString().slice(0, 10);
+      const habits: HabitLike[] = Array.from({ length: r.int(1, 4) }, (_, i) => ({
+        id: `h${i}`,
+        title: `habit ${i}`,
+        days: r.pick(rules),
+        idealTime: r.chance(0.5) ? "07:00" : null,
+        windowStart: r.chance(0.5) ? "06:00" : null,
+        windowEnd: r.chance(0.5) ? "09:00" : null,
+        minMin: 15,
+        maxMin: 30,
+        energy: "medium",
+        active: r.chance(0.85),
+        archivedAt: r.chance(0.1) ? new Date(0) : null,
+      }));
+      const got = habitsForDay(habits, day, { wake: 7 * 60, sleep: 23 * 60 }).map((h) => h.habitId);
+      const code = WEEKDAY_CODES[weekdayOf(day)]!;
+      const runsOn = (rule: string) => {
+        const nrm = normalizeHabitDays(rule);
+        return nrm === "daily" || (nrm === "weekdays" ? !["SA", "SU"].includes(code) : nrm.slice(7).split(",").includes(code));
+      };
+      const want = habits.filter((h) => h.active && !h.archivedAt && runsOn(h.days)).map((h) => h.id);
+      expect(got, `${day} (${code})`).toEqual(want);
+      for (const h of habits) expect(habitWeekdays(h.days).includes(weekdayOf(day))).toBe(runsOn(h.days));
+    }
   });
 
   it("is deterministic: the same day gives the same timetable", () => {

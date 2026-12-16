@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Badge, Button, Card, Empty, ErrorNote, Input, PageHeader, Select, Spinner } from "../components/ui.tsx";
 import { type Goal, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
+import { Habits } from "../components/Habits.tsx";
 
 export function Goals() {
   const qc = useQueryClient();
@@ -30,7 +31,7 @@ export function Goals() {
 
   return (
     <>
-      <PageHeader title="Goals" subtitle="What you're working toward. Steward notices when one goes quiet for a while and suggests a small next step." />
+      <PageHeader title="Goals" subtitle="What you're working toward, and the habits that get you there. Steward notices when a goal goes quiet and suggests a small next step." />
       <Card className="mb-6">
         <form
           className="grid gap-2 md:grid-cols-[2fr_2fr_1fr_1fr_auto]"
@@ -103,6 +104,8 @@ export function Goals() {
           </div>
         </div>
       )}
+
+      <Habits />
     </>
   );
 }
