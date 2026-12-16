@@ -21,6 +21,7 @@ import { TelegramRuntime, validateBotToken } from "./telegram.ts";
 import { WhatsAppRuntime } from "./whatsapp.ts";
 import { VoiceError, createTranscriber, transcribeVoice } from "./integrations/voice.ts";
 import type { Notifier } from "@steward/brain";
+import { checkpointIfDue } from "@steward/brain";
 import { getProfile } from "@steward/core";
 import { recoverApprovals, syncRecallCards } from "@steward/core";
 
@@ -176,6 +177,12 @@ const chat = async (text: string, meta: { telegramMessageId?: number } = {}) => 
     "agent replied",
   );
   bus.emit("all");
+  // Rolling conversation checkpoint, off the hot path: the reply goes out without waiting for it.
+  if (!reply.blocked) {
+    void checkpointIfDue({ db, client, ...limits() })
+      .then((r) => r.saved && log.info({ from: r.saved.fromMessageId, to: r.saved.toMessageId }, "conversation checkpoint"))
+      .catch((err) => log.warn({ err: String(err) }, "conversation checkpoint failed"));
+  }
   return reply.text;
 };
 

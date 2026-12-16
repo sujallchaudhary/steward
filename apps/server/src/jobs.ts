@@ -22,6 +22,7 @@ import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate
 import { dueRecallCards, recallOffersOn, syncRecallCards } from "@steward/core";
 import { recallQuestion } from "./buttons.ts";
 import { reflectOnMemory } from "@steward/brain";
+import { summariseRecentDays } from "@steward/brain";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
@@ -231,6 +232,12 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     const now = new Date();
     const tz = (await getProfile(deps.db)).timezone;
     await storeDayReview(deps.db, localDate(new Date(now.getTime() - 86_400_000), tz), now);
+    // Day summaries (decisions, commitments, open loops) from chat text only; a failure never blocks the rest.
+    const days = await summariseRecentDays({ db: deps.db, client: deps.client, ...deps.limits() }, now).catch((err) => {
+      log.warn({ err: String(err) }, "day summaries failed");
+      return [];
+    });
+    if (days.some((d) => d.saved)) deps.onChange?.();
     log.info({ pruned: await pruneActivity(deps.db, now), memory: await maintainMemory(deps.db, now) }, "maintenance");
   });
 

@@ -14,15 +14,35 @@ import {
   currentMode,
   formatLocal,
   formatLocalShort,
+  latestCheckpoint,
   learningSessionState,
   listGoals,
   localDate,
   rankedOpenTasks,
+  recentDaySummaries,
   shortId,
   untrusted,
 } from "@steward/core";
 
-export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): Promise<string> {
+const clipText = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * Earlier conversation, compact: the latest rolling checkpoint and the last 3 day summaries.
+ * Both are written by the cheap model from user/assistant chat text only (see continuity.ts).
+ */
+export async function conversationContext(db: DB): Promise<string[]> {
+  const [checkpoint, days] = await Promise.all([latestCheckpoint(db), recentDaySummaries(db, 3)]);
+  if (!checkpoint && !days.length) return [];
+  const lines = ["", "Earlier conversation (background summaries; the replayed messages are newer and win on conflicts):"];
+  if (checkpoint) lines.push(`Checkpoint up to message #${checkpoint.toMessageId}:`, clipText(checkpoint.content, 1_600));
+  for (const d of days) lines.push(`Day ${d.day}: ${clipText(d.content.replace(/\n/g, " · "), 500)}`);
+  return lines;
+}
+
+/**
+ * `recalled`: the automatic-retrieval block for this turn (retrieval.ts), appended as-is.
+ */
+export async function buildStateSnapshot(db: DB, profile: Profile, now: Date, opts: { recalled?: string } = {}): Promise<string> {
   const tz = profile.timezone;
   const [mode, goals, tasks] = await Promise.all([
     currentMode(db, now),
@@ -76,6 +96,8 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date): P
   if (!day.eveningCheckInDone && formatLocal(now, tz).slice(-5) >= eveningTime) {
     lines.push("Evening check-out is open: when the user reflects on the day, record it with save_check_in.");
   }
+  lines.push(...(await conversationContext(db)));
+  if (opts.recalled) lines.push("", opts.recalled);
 
   return `<state>\n${lines.join("\n")}\n</state>`;
 }
