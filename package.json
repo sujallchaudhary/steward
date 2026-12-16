@@ -23,7 +23,7 @@
     "web:build": "npm run build -w @steward/web",
     "preview": "tsx scripts/preview.ts",
     "agent": "tsx apps/mac-agent/src/index.ts",
-    "eval": "tsx evals/src/cli.ts",
+    "eval": "tsx --env-file-if-exists=.env evals/src/cli.ts",
     "eval:from-trace": "tsx --env-file-if-exists=.env evals/src/from-trace.ts",
     "login-link": "tsx --env-file-if-exists=.env apps/server/src/cli/login-link.ts"
   },

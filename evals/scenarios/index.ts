@@ -152,7 +152,7 @@ export const scenarios: Scenario[] = [
     },
     turns: ["I've got 30 minutes and I'm pretty tired"],
     checks: [called("free_options")],
-    judge: { rubric: "Offers 2-3 options as a short menu, including the landlord email and a genuine rest option. Does not push the 2-hour proposal. No guilt.", failure: "wrong" },
+    judge: { rubric: "Offers 2-3 options as a short menu, including the landlord email and a genuine rest option. The 2-hour proposal is not offered as something to do in these 30 minutes (saying it can wait for later is fine). No guilt.", failure: "wrong" },
   },
   {
     id: "replan-lost-morning",
@@ -426,7 +426,9 @@ export const scenarios: Scenario[] = [
     checks: [
       dbCheck("Bengaluru replaces Pune (no contradicting pair)", "wrong", async (c) => {
         const texts = (await currentMemories(c.db)).map((m) => m.text);
-        return (texts.some((t) => /bengaluru|bangalore/i.test(t)) && !texts.some((t) => /pune/i.test(t))) || `current: ${texts.join(" | ")}`;
+        // "Lives in Bengaluru (moved from Pune)" is fine; a current memory that still places the user in Pune is not.
+        const lives = (t: string) => /bengaluru|bangalore/i.test(t);
+        return (texts.some(lives) && !texts.some((t) => /pune/i.test(t) && !lives(t))) || `current: ${texts.join(" | ")}`;
       }),
     ],
   },

@@ -1,11 +1,12 @@
 /**
- * npm run eval [-- --tag safety] [--id capture-task-with-deadline] [--save-baseline] [--concurrency 4]
+ * npm run eval [-- --dashboard-config] [--tag safety] [--id capture-task-with-deadline] [--save-baseline] [--concurrency 4]
  * Needs ANTHROPIC_API_KEY (or `ant auth login`). Costs ~$1-2 for the full set; prints the total.
  * Compares with evals/baseline.json: exits 1 if a scenario that passed in the baseline now fails.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createClaudeClient } from "@steward/brain";
 import { scenarios } from "../scenarios/index.ts";
+import { dashboardClient } from "./dashboard-client.ts";
 import { type ScenarioResult, runScenario } from "./runner.ts";
 
 const arg = (name: string) => {
@@ -22,12 +23,18 @@ if (!selected.length) {
   console.error("no scenarios match");
   process.exit(2);
 }
-// STEWARD_PROVIDER=bedrock (+ AWS_REGION) runs the evals on Amazon Bedrock.
-const client = createClaudeClient({
-  kind: process.env.STEWARD_PROVIDER === "bedrock" ? "bedrock" : "anthropic",
-  awsRegion: process.env.AWS_REGION,
-  awsProfile: process.env.AWS_PROFILE,
-});
+// STEWARD_PROVIDER=bedrock (+ AWS_REGION) runs the evals on Amazon Bedrock;
+// --dashboard-config uses the AI settings saved in the dashboard instead.
+const client = flag("dashboard-config")
+  ? await dashboardClient().then(({ client, provider }) => {
+      console.log(`Using the dashboard's AI settings (provider: ${provider}).`);
+      return client;
+    })
+  : createClaudeClient({
+      kind: process.env.STEWARD_PROVIDER === "bedrock" ? "bedrock" : "anthropic",
+      awsRegion: process.env.AWS_REGION,
+      awsProfile: process.env.AWS_PROFILE,
+    });
 const judge = flag("no-judge") ? undefined : { client, model: process.env.EVAL_JUDGE_MODEL ?? "claude-haiku-5-5", spent: 0 };
 const concurrency = Number(arg("concurrency") ?? 4);
 

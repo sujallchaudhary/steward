@@ -151,7 +151,7 @@ Rules and numbers are code; the model writes language and makes judgment calls o
 Early. Steward is a single-user project that works end to end and has a broad automated test suite (including a property suite over 10,000 random days for the scheduler), but be aware:
 
 - It has **not yet been battle-tested in daily use** over weeks; expect rough edges in prompts and proactive timing.
-- The **eval harness** (`npm run eval`, 35 conversation scenarios) exists but **has not been baselined against a live model** yet; there is no `evals/baseline.json` in the repo.
+- The **eval harness** (`npm run eval`, 35 conversation scenarios) is baselined against Claude Opus 5.5 in `evals/baseline.json` (35/35, about $0.55 per full run with prompt caching). One judged scenario has been flaky before; rerun a single failure with `--id` before treating it as a regression.
 - Non-Claude providers, WhatsApp and the Mac agent have unit tests but little real-world mileage.
 - There is no multi-user support, and none is planned.
 
@@ -170,7 +170,7 @@ npm run typecheck   # server packages + web app
 npm run web:build   # build the dashboard
 npm run preview     # dashboard on demo data (after web:build)
 npm run db:generate # after editing packages/core/src/db/schema.ts
-npm run eval        # LLM eval scenarios against the real agent (costs a little; needs Claude credentials)
+npm run eval        # LLM eval scenarios against the real agent (costs ~$0.55; needs Claude credentials, or add -- --dashboard-config to use the AI settings saved in the dashboard)
 ```
 
 To work on the UI, set `PUBLIC_URL=http://localhost:5173` and run `npm run web:dev` next to `npm run dev`. See [docs/development.md](docs/development.md).

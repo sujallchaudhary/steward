@@ -33,7 +33,7 @@ The server migrates the database on start and prints a one-time sign-in link on 
 | `npm run preview` | Dashboard on demo data with PGlite; scripted, or live with `ANTHROPIC_API_KEY`. The quickest visual check. |
 | `npm run dev` / `npm start` | Run the server (with or without file watching). |
 | `npm run db:generate` | Generate a migration after editing `packages/core/src/db/schema.ts`. |
-| `npm run eval` | LLM eval scenarios against the real agent. |
+| `npm run eval` | LLM eval scenarios against the real agent; compares with `evals/baseline.json`. `-- --dashboard-config` uses the AI settings saved in the dashboard (reads `DATABASE_URL` and `APP_SECRET`, read-only), `--id <scenario>` runs one, `--save-baseline` records a new baseline. |
 | `npm run agent -- <cmd>` | The Mac agent CLI (`install`, `status`, `sync --dry-run`, `uninstall`). |
 | `npm run login-link` | Print a one-time dashboard sign-in link. |
 

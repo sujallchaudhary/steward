@@ -174,12 +174,20 @@ describe("respond()", () => {
 });
 
 describe("toHistory", () => {
-  it("drops leading assistant turns", () => {
+  it("keeps leading assistant turns as context in a first user turn", () => {
     expect(
       toHistory([
+        { role: "assistant", content: "Proposed: A, B, C. Accept?" },
         { role: "assistant", content: "hi" },
         { role: "user", content: "yo" },
       ]),
-    ).toEqual([{ role: "user", content: "yo" }]);
+    ).toEqual([
+      { role: "user", content: "[Earlier messages from Steward, for context]\n\nProposed: A, B, C. Accept?\n\nhi" },
+      { role: "user", content: "yo" },
+    ]);
+  });
+  it("leaves a history that starts with the user unchanged", () => {
+    const rows = [{ role: "user" as const, content: "a" }, { role: "assistant" as const, content: "b" }];
+    expect(toHistory(rows)).toEqual(rows);
   });
 });

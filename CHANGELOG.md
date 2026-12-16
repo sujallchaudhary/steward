@@ -19,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Smarter timetable: deadlines can't be squeezed out (least-slack ordering, a feasibility guard and bounded repair), reshuffles keep what still works, and each block says why it's there.
 - The typing indicator stays on for the whole of a long reply on Telegram and WhatsApp.
 
+### Fixed
+- Messages Steward sent before your first message in the replayed history (a weekly review, a brief, a nudge you're answering) were dropped from the conversation, so replies like "swap the running one, rest is good" lost their context. They're now kept as context.
+- Evals: first baseline (`evals/baseline.json`, 35/35); `npm run eval -- --dashboard-config` runs them with the dashboard's AI settings.
+
 ### Upgrade notes
 - Migration `0014_round2_wave1` replaces the one-card-per-takeaway unique index on `recall_cards` with (`learning_item_id`, `lens`). Rolling back to 0.1.0 after it has run breaks recall card creation in the old code; restore a backup instead of rolling back past this release.
 

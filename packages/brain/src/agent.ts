@@ -77,9 +77,16 @@ export function extractText(message: BetaMessage): string {
 }
 
 /** Plain-text history as API messages; drops a leading assistant turn (first message must be user). */
+/**
+ * The API needs a user turn first. Messages Steward sent before the first user message in the window
+ * (a weekly review, a brief, a nudge the user is now answering) are kept, folded into one leading
+ * user turn as quoted context, instead of being dropped. Deterministic, so the cached prefix holds.
+ */
 export function toHistory(rows: Array<{ role: "user" | "assistant"; content: string }>): BetaMessageParam[] {
   const out: BetaMessageParam[] = rows.map((r) => ({ role: r.role, content: r.content }));
-  while (out[0] && out[0].role !== "user") out.shift();
+  const lead: string[] = [];
+  while (out[0] && out[0].role !== "user") lead.push(String(out.shift()!.content));
+  if (lead.length) out.unshift({ role: "user", content: `[Earlier messages from Steward, for context]\n\n${lead.join("\n\n")}` });
   return out;
 }
 
