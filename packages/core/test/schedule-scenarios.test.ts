@@ -1,11 +1,11 @@
 /**
- * Day scheduler: regression tests for bugs the property suite found, quality scenarios, and the
- * greedy scheduler's known limitations (as `it.fails`: they start passing, and so fail, once fixed).
+ * Day scheduler: regression tests for bugs the property suite found, quality scenarios, former
+ * limitations of the greedy scheduler, stability, explanations and deadline feasibility.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DB } from "../src/db/client.ts";
 import type { Energy } from "../src/db/schema.ts";
-import { type ScheduleInput, type ScheduleItem, buildDaySchedule } from "../src/planning/schedule.ts";
+import { type ScheduleInput, type ScheduleItem, buildDaySchedule, dayFeasibility, deadlineFeasibility } from "../src/planning/schedule.ts";
 import { savePlan } from "../src/services/plans.ts";
 import { updateProfile } from "../src/services/profile.ts";
 import { buildSchedule } from "../src/services/schedule.ts";
@@ -115,24 +115,38 @@ describe("scheduler quality", () => {
 });
 
 /**
- * Known limitations of the greedy scheduler (one item at a time, never moving what's placed).
- * Fixing these needs backtracking or a small search (see the report in the commit); until then
- * they're documented here. `it.fails` passes while the limitation exists.
+ * Former limitations of the one-at-a-time greedy scheduler, fixed by dynamic least-slack ordering, the
+ * deadline witness guard and bounded repair (planning/schedule.ts header).
  */
-describe("scheduler known limitations", () => {
-  it.fails("two tight deadlines: the first takes its best-energy slot and squeezes out the second", () => {
-    // A (due 10:00) takes 09:00–10:00 for the high energy; B (due 10:15) can't fit. A at 08:00 + B at 09:15 would.
-    const r = buildDaySchedule(
+describe("scheduler former limitations (fixed)", () => {
+  it("two tight deadlines: the first no longer takes its best-energy slot and squeezes out the second", () => {
+    // Was: A (due 10:00) took 09:00–10:00 for the high energy and B (due 10:15) couldn't fit. A at 08:00 + B at 09:15 does.
+    const r = run(
       day({ energyAt: peak(h(9), h(10)), items: [item({ key: "A", minutes: 60, energy: "high", kind: "due", dueMinute: h(10) }), item({ key: "B", minutes: 60, energy: "low", kind: "due", dueMinute: h(10, 15) })] }),
     );
     expect(r.unscheduled).toEqual([]);
+    expect(parts(r, "A")[0]!.end).toBeLessThanOrEqual(h(10));
+    expect(parts(r, "B")[0]!.end).toBeLessThanOrEqual(h(10, 15));
   });
 
-  it.fails("a deadline more than 3 hours away can be crowded out by higher-ranked priorities", () => {
-    // Six 1-hour priorities fill 08:00–15:15; the 15:00 deadline (not "tight") is missed though they could move after it.
+  it("a deadline more than 3 hours away is no longer crowded out by higher-ranked priorities", () => {
+    // Was: six 1-hour priorities filled 08:00–15:15 and the 15:00 deadline (not "tight") was missed.
     const priorities = Array.from({ length: 6 }, (_, i) => item({ key: `P${i}`, minutes: 60, kind: "priority", rank: i }));
-    const r = buildDaySchedule(day({ range: { start: h(7), end: h(18) }, items: [...priorities, item({ key: "Invoice", minutes: 60, kind: "due", rank: 10, dueMinute: h(15) })] }));
+    const r = run(day({ range: { start: h(7), end: h(18) }, items: [...priorities, item({ key: "Invoice", minutes: 60, kind: "due", rank: 10, dueMinute: h(15) })] }));
     expect(r.unscheduled).toEqual([]);
+    expect(parts(r, "Invoice")[0]!.end).toBeLessThanOrEqual(h(15));
+    // It waited its turn: the top priorities still went first.
+    expect(parts(r, "P0")[0]!.start).toBeLessThan(parts(r, "Invoice")[0]!.start);
+  });
+
+  it("bounded repair: a block that fragments the only long stretch moves so a bigger item fits", () => {
+    // "Short" takes the 09:00 peak first (rank 0), splitting 08:00–11:00 so 90 minutes no longer fit anywhere;
+    // repair ejects it, places "Long", and puts "Short" back.
+    const r = run(
+      day({ range: { start: h(7), end: h(11) }, energyAt: peak(h(9), h(9, 30)), items: [item({ key: "Short", minutes: 30, kind: "priority", energy: "high", rank: 0 }), item({ key: "Long", minutes: 90, rank: 1 })] }),
+    );
+    expect(r.unscheduled).toEqual([]);
+    expect(parts(r, "Short")[0]!.why).toContain("moved to fit Long");
   });
 
   it("night owls: a high-energy evening beats a low-energy morning for demanding work (fixed: earliness capped at 4 h)", () => {
@@ -140,6 +154,99 @@ describe("scheduler known limitations", () => {
     const owl = (m: number): Energy => (m >= h(20) ? "high" : m < h(12) ? "low" : "medium");
     const r = buildDaySchedule(day({ from: h(7), range: { start: h(7), end: h(23) }, energyAt: owl, items: [item({ key: "Write", minutes: 90, kind: "priority", energy: "high", rank: 0 })] }));
     expect(owl(r.blocks[0]!.start)).toBe("high");
+  });
+});
+
+describe("stability", () => {
+  const plain = (r: ReturnType<typeof buildDaySchedule>) => r.blocks.map((b) => [b.title, b.start, b.end]);
+
+  it("keeps an unchanged timetable as it is, and adding work doesn't move the rest without a clear gain", () => {
+    const a = item({ key: "A", minutes: 60, rank: 0 });
+    // Fresh, A would go first thing (08:00); last time it was at 10:00.
+    expect(parts(run(day({ items: [a] })), "A")[0]!.start).toBe(h(8));
+    const previous = { blocks: [{ start: h(10), end: h(11), title: "A", kind: "task" as const }] };
+    expect(plain(run(day({ items: [a], previous })))).toEqual([["A", h(10), h(11)]]);
+    // A new item: rebuilt with the move penalty, and A's two-hour gain (0.4) doesn't beat moving it (0.85).
+    const r = run(day({ items: [a, item({ key: "B", minutes: 30, rank: 1 })], previous }));
+    expect(parts(r, "A")[0]!.start).toBe(h(10));
+    expect(parts(r, "B")).toHaveLength(1);
+  });
+
+  it("after a slip, keeps still-valid blocks in place and reflows only the slipped work", () => {
+    const items = [item({ key: "Report", minutes: 60, kind: "priority", energy: "high", rank: 0 }), item({ key: "Email", minutes: 30, rank: 1 }), item({ key: "Read", minutes: 45, kind: "learning", rank: 2 })];
+    const before = run(day({ from: h(8), items }));
+    const report = parts(before, "Report")[0]!;
+    // It's now after the report's block: it slipped.
+    const from = report.end + 30;
+    const r = run(day({ from, items, previous: { blocks: before.blocks, keep: true, slipped: "Report" } }));
+    for (const b of before.blocks.filter((x) => x.start >= from)) expect(r.blocks).toContainEqual(expect.objectContaining({ title: b.title, start: b.start, end: b.end }));
+    const moved = parts(r, "Report")[0]!;
+    expect(moved.start).toBeGreaterThanOrEqual(from);
+    expect(moved.why).toContain(`slipped from`);
+  });
+});
+
+describe("explanations", () => {
+  it("says why each block is where it is", () => {
+    const r = run(
+      day({
+        energyAt: peak(h(9), h(11)),
+        items: [item({ key: "Write", minutes: 60, kind: "priority", energy: "high", rank: 0 }), item({ key: "Invoice", minutes: 30, kind: "due", rank: 10, dueMinute: h(17) })],
+        pins: [{ id: "g", title: "Gym", start: h(18), minutes: 60 }],
+      }),
+    );
+    expect(parts(r, "Write")[0]!.why).toBe("peak energy · top priority");
+    expect(parts(r, "Invoice")[0]!.why).toMatch(/^steady energy · due 17:00 · \d+ h( \d+)? slack$/);
+    expect(parts(r, "Gym")[0]!.why).toBe("pinned by you");
+  });
+});
+
+describe("deadline feasibility", () => {
+  it("checks capacity in deadline order and packs the jobs onto the grid with buffers", () => {
+    const f = deadlineFeasibility(
+      [
+        { key: "b", minutes: 60, due: h(12) },
+        { key: "a", minutes: 30, due: h(10) },
+      ],
+      { from: h(9), free: [[h(9), h(13)]] },
+    );
+    expect(f.feasible).toBe(true);
+    expect(f.jobs.map((j) => [j.key, j.demandBefore, j.capacityBefore, j.slack])).toEqual([
+      ["a", 30, 60, 30],
+      ["b", 90, 180, 90],
+    ]);
+    expect(f.jobs[0]!.blocks).toEqual([[h(9), h(9, 30)]]);
+    expect(f.jobs[1]!.blocks).toEqual([[h(9, 45), h(10, 45)]]); // 10-min buffer, back on the grid
+  });
+
+  it("catches free time that's enough in total but too fragmented, and one impossible job doesn't doom the rest", () => {
+    // 100 free minutes before 10:00, but no 60 in one piece.
+    const frag = deadlineFeasibility([{ key: "x", minutes: 60, due: h(10) }], { from: h(8), free: [[h(8), h(8, 50)], [h(9, 10), h(10)]] });
+    expect(frag.jobs[0]).toMatchObject({ slack: 40, fits: false });
+    expect(frag).toMatchObject({ feasible: false, late: ["x"] });
+    const mixed = deadlineFeasibility(
+      [
+        { key: "impossible", minutes: 120, due: h(9) },
+        { key: "fine", minutes: 30, due: h(11) },
+      ],
+      { from: h(8), free: [[h(8), h(18)]] },
+    );
+    expect(mixed.late).toEqual(["impossible"]);
+    expect(mixed.jobs.find((j) => j.key === "fine")!.fits).toBe(true);
+  });
+
+  it("works on any clock, e.g. minutes since the start of a week", () => {
+    const day2 = 24 * 60;
+    const f = deadlineFeasibility([{ key: "essay", minutes: 240, due: day2 + h(12) }], { from: h(20), free: [[h(20), h(22)], [day2 + h(9), day2 + h(12)]] });
+    expect(f.feasible).toBe(true); // 90 + 90 + 60: split as the scheduler splits it
+    expect(f.jobs[0]!.blocks).toHaveLength(3);
+  });
+
+  it("dayFeasibility sees the day as the scheduler does (pins and lunch count as taken)", () => {
+    const input = day({ from: h(11), pins: [{ id: "c", title: "Call", start: h(12), minutes: 60 }], items: [item({ key: "Due", minutes: 60, dueMinute: h(13) })] });
+    expect(dayFeasibility(input).feasible).toBe(false); // 11:00–12:00 minus the buffer before the pinned call isn't 60 minutes
+    expect(dayFeasibility({ ...input, pins: [] }).feasible).toBe(true);
+    expect(dayFeasibility({ ...input, pins: [], lunch: { earliest: h(11), latest: h(13), minutes: 60 } }).feasible).toBe(true); // lunch at 11:00 leaves 12:00–13:00
   });
 });
 

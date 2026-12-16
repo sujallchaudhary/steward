@@ -223,6 +223,8 @@ export interface StoredSchedule {
     /** Pinned by the user to this time (schedule_pins): never moved by a reshuffle. */
     pinned?: boolean;
     pinId?: string;
+    /** Why it's here (scheduler's dominant reasons), e.g. "peak energy · due 17:00 · 2 h slack", "pinned by you". */
+    why?: string;
   }>;
   unscheduled: Array<{ key: string; title: string; minutes: number; reason: string }>;
   /** Things the user should know, e.g. a pin that overlaps a calendar event. */

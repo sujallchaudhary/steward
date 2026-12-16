@@ -11,7 +11,7 @@ import { type Energy, type StoredSchedule, activityBlocks, dayPlans, goals, mode
 import { CATEGORIES } from "../planning/categories.ts";
 import { type Pace, type PaceBucket, type PaceSubject, paceFor, paceFromSamples } from "../planning/pace.ts";
 import { workEndFrom } from "../planning/rhythm.ts";
-import { type PinnedItem, type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
+import { type PinnedItem, type PreviousSchedule, type ScheduleItem, buildDaySchedule, renderSchedule } from "../planning/schedule.ts";
 import { SLOT_MINUTES, blockedSpans, hhmmToMinute, minuteToHHmm, snapUp } from "../planning/slots.ts";
 import { localDate } from "../time.ts";
 import { toSpans } from "./calendar.ts";
@@ -140,8 +140,11 @@ const minuteOf = (d: Date, ctx: DayContext) => {
   return local.getHours() * 60 + local.getMinutes();
 };
 
-/** Build today's timetable from the plan, what's due today, the learning queue and the user's pins. */
-export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSchedule> {
+/**
+ * Build today's timetable from the plan, what's due today, the learning queue and the user's pins.
+ * `previous` (the last stored timetable) keeps the new one close to it: see `buildDaySchedule`.
+ */
+export async function buildSchedule(db: DB, ctx: DayContext, opts: { previous?: PreviousSchedule } = {}): Promise<StoredSchedule> {
   const [pace, energy, rhythm, pinRows] = await Promise.all([
     learnedPace(db, ctx.now),
     energyProfile(db, ctx.profile, ctx.now),
@@ -218,6 +221,7 @@ export async function buildSchedule(db: DB, ctx: DayContext): Promise<StoredSche
     energyAt: energy.at,
     lunch: lunchOnCalendar ? null : { earliest: rhythm.lunch.earliest, latest: rhythm.lunch.latest, minutes: rhythm.lunch.minutes },
     pins,
+    ...(opts.previous && { previous: opts.previous }),
   });
   const byType = [...used.values()].map(({ key, label, multiplier, samples, items }) => ({ key, label, multiplier, samples, items }));
   return {
@@ -237,10 +241,17 @@ export async function attachSchedule(db: DB, planId: string, schedule: StoredSch
   await db.update(dayPlans).set({ schedule }).where(eq(dayPlans.id, planId));
 }
 
-/** Save a new plan version that keeps today's priorities but gets a fresh timetable. */
-export async function reschedule(db: DB, ctx: DayContext, rationale: string): Promise<{ plan: DayPlan; schedule: StoredSchedule }> {
+/**
+ * Save a new plan version that keeps today's priorities but gets a fresh timetable. The current
+ * timetable is the starting point: unchanged input gives the same plan, and work only moves when it
+ * has to or gains clearly (a small move penalty). `keep` (after a slip) keeps every still-valid block
+ * exactly where it was and reflows only the rest; `slipped` names the block that slipped, for "moved: X slipped".
+ */
+export async function reschedule(db: DB, ctx: DayContext, rationale: string, opts: { keep?: boolean; slipped?: string } = {}): Promise<{ plan: DayPlan; schedule: StoredSchedule }> {
+  const stored = ctx.plan?.schedule;
+  const previous: PreviousSchedule | undefined = stored?.blocks.length ? { blocks: stored.blocks, ...(opts.keep && { keep: true }), ...(opts.slipped && { slipped: opts.slipped }) } : undefined;
   const plan = await savePlan(db, ctx.day, { priorities: ctx.plan?.priorities ?? [], queue: ctx.plan?.queue ?? [], rationale });
-  const schedule = await buildSchedule(db, { ...ctx, plan });
+  const schedule = await buildSchedule(db, { ...ctx, plan }, previous ? { previous } : {});
   await attachSchedule(db, plan.id, schedule);
   return { plan: { ...plan, schedule }, schedule };
 }
@@ -276,7 +287,8 @@ export async function reshuffleIfSlipped(db: DB, ctx: DayContext): Promise<{ sli
     .from(dayPlans)
     .where(and(eq(dayPlans.date, ctx.day), like(dayPlans.rationale, "auto-reshuffle:%")));
   if (autoToday.length >= MAX_AUTO_RESHUFFLES) return null; // the day has moved on; don't keep chasing it
-  const r = await reschedule(db, ctx, `auto-reshuffle: "${slipped.title}" slipped`);
+  // Reflow only after the slip: blocks that still work stay put.
+  const r = await reschedule(db, ctx, `auto-reshuffle: "${slipped.title}" slipped`, { keep: true, slipped: slipped.title });
   return { slipped: slipped.title, schedule: r.schedule };
 }
 

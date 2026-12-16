@@ -75,7 +75,7 @@ function Agenda({ o }: { o: Overview }) {
             start: b.start,
             end: b.end,
             node: (
-              <div className={cn("flex items-center gap-3 rounded-xl border-l-[3px] px-3 py-2.5", KIND_STYLE[b.kind], (past || finished) && "opacity-55")}>
+              <div title={b.why} className={cn("flex items-center gap-3 rounded-xl border-l-[3px] px-3 py-2.5", KIND_STYLE[b.kind], (past || finished) && "opacity-55")}>
                 <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500 dark:text-stone-400">
                   {hhmm(b.start)}–{hhmm(b.end)}
                 </span>
@@ -83,6 +83,7 @@ function Agenda({ o }: { o: Overview }) {
                   {b.pinned && <Pin className="mr-1.5 inline size-3.5 -translate-y-px text-stone-500" aria-label="Pinned" />}
                   {b.title}
                   {b.part && <span className="ml-1.5 text-xs text-stone-500">part {b.part}</span>}
+                  {b.why && <span className="mt-0.5 block truncate text-[11px] text-stone-500 dark:text-stone-400">{b.why}</span>}
                 </span>
                 {b.kind !== "lunch" && (
                   <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-stone-500" title={b.kind === "free" ? "Protected free time" : `${b.energy} energy work`}>

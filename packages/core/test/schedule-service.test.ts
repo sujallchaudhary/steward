@@ -111,6 +111,31 @@ describe("today's timetable", () => {
   });
 });
 
+describe("stable reshuffles", () => {
+  it("after a slip keeps still-valid blocks where they were and says what moved; reshuffling again changes nothing", async () => {
+    const proposal = await createTask(db, { title: "Write the proposal", estMin: 60, energy: "high" }, NOW);
+    const plants = await createTask(db, { title: "Water plants", estMin: 30, energy: "low" }, NOW);
+    const plan = await savePlan(db, "2026-12-16", { priorities: [{ taskId: proposal.id, title: proposal.title }], queue: [{ taskId: plants.id, title: plants.title }] });
+    await db.update(dayPlans).set({ createdAt: at("08:00") }).where(eq(dayPlans.id, plan.id));
+    const before = await buildSchedule(db, await buildDayContext(db, at("08:00")));
+    await attachSchedule(db, plan.id, before);
+    expect(before.blocks.find((b) => b.title === "Write the proposal")!.why).toContain("peak energy");
+
+    const r = await reshuffleIfSlipped(db, await buildDayContext(db, at("12:30")));
+    expect(r?.slipped).toBe("Write the proposal");
+    const work = (s: { blocks: Array<{ title: string; start: number; end: number; kind: string }> }, after: number) =>
+      s.blocks.filter((b) => b.kind !== "lunch" && b.start >= after && b.title !== "Write the proposal").map((b) => [b.title, b.start, b.end]);
+    const kept = work(before, 12 * 60 + 45);
+    expect(kept.length).toBeGreaterThan(0); // the plants were planned for the afternoon dip
+    expect(work(r!.schedule, 12 * 60 + 45)).toEqual(kept);
+    expect(r!.schedule.blocks.find((b) => b.title === "Write the proposal")!.why).toMatch(/^slipped from \d\d:\d\d/);
+
+    // A manual reshuffle with nothing changed gives the identical timetable.
+    const again = await reschedule(db, await buildDayContext(db, at("12:30")), "reshuffled");
+    expect(again.schedule.blocks).toEqual(r!.schedule.blocks);
+  });
+});
+
 describe("pins", () => {
   const h = (hh: number, mm = 0) => hh * 60 + mm;
   const pinnedOf = (s: { blocks: Array<{ title: string; start: number; pinned?: boolean }> }, title: string) => s.blocks.filter((b) => b.title === title);
