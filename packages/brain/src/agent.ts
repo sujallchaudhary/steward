@@ -41,6 +41,7 @@ export interface AgentDeps {
   requestApproval?: ToolContext["requestApproval"];
   semantic?: ToolContext["semantic"];
   ops?: ToolContext["ops"];
+  calendar?: ToolContext["calendar"];
 }
 
 export interface AgentReply {
@@ -106,7 +107,7 @@ export async function respond(deps: AgentDeps, userText: string, meta: { telegra
   await appendMessage(db, "user", userText, meta.telegramMessageId, at);
 
   const route = ROUTES.chat;
-  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops };
+  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar };
   if (client.ai) {
     const r = await respondWithAiSdk(client.ai, {
       system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, profile)}`,

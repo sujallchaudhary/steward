@@ -94,6 +94,7 @@ import {
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { type OpsContext, opsTools } from "./tools-ops.ts";
+import { CALENDAR_PROPOSAL_TOOLS, CALENDAR_READ_TOOLS, type CalendarAccess, calendarTools } from "./tools-calendar.ts";
 
 export interface ToolContext {
   db: DB;
@@ -111,6 +112,8 @@ export interface ToolContext {
   requestApproval?: (approvalId: string, summary: string) => Promise<void>;
   /** Server abilities for the ops tools (rituals, approvals, limits, health, sign-in link): tools-ops.ts. */
   ops?: OpsContext;
+  /** Google Calendar access for the calendar tools (sync, write scope, Steward-tag check). */
+  calendar?: CalendarAccess;
 }
 
 /** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
@@ -121,7 +124,7 @@ export function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZod
 /** Tools that only read. Everything else changes data. */
 export const READ_ONLY_TOOLS = new Set([
   "list_tasks", "list_goals", "get_day", "free_options", "recall", "learning_status", "week_review", "time_report", "list_insights",
-  "list_feeds", "find_related", "read_conversation",
+  "list_feeds", "find_related", "read_conversation", ...CALENDAR_READ_TOOLS,
   "recall_status",
   "list_approvals", "list_nudges", "usage_report", "recent_actions", "connection_status",
 ]);
@@ -131,7 +134,7 @@ export const READ_ONLY_TOOLS = new Set([
  * conversation, and an MCP client (a coding agent reading repos and web pages) can't vouch for that.
  */
 export const NOT_FOR_MCP = new Set([
-  "update_manual", "save_note", "update_note", "respond_insight", "update_profile", "propose_focus_blocks", "remember", "retire_memory",
+  "update_manual", "save_note", "update_note", "respond_insight", "update_profile", "propose_focus_blocks", "remember", "retire_memory", ...CALENDAR_PROPOSAL_TOOLS,
   // Owner conversation only: outside actions, money, sign-in, memory, and messages to the user's phone.
   "decide_approval", "set_spending_limits", "dashboard_link", "restore_memory", "run_ritual",
 ]);
@@ -206,7 +209,7 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx)]);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx)]);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {
