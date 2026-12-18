@@ -3,7 +3,7 @@
 A self-hosted personal chief of staff: chat with it on Telegram, WhatsApp or its dashboard, and it plans your day, keeps track of your promises and learning, and remembers what matters, without nagging.
 Single-user and open source: your own computer or server, your own data.
 
-**Website:** https://sujallchaudhary.github.io/steward/ <!-- TODO: confirm the URL once GitHub Pages is enabled -->
+**Website:** https://sujallchaudhary.github.io/steward/
 
 ![Today page: the daily briefing, today's timetable, actual-vs-plan strip and the conversation](docs/images/today.png)
 
