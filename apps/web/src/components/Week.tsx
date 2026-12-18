@@ -15,10 +15,11 @@ export const minutesText = (m: number) => (m < 120 ? `${Math.round(m)} min` : m 
 
 const weekday = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`));
 const dayNum = (date: string) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`));
+const longDay = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`));
 
 const RISK: Record<Exclude<RiskStatus, "on_track">, { label: string; tone: "bad" | "warn" }> = {
-  wont_fit: { label: "won't fit", tone: "bad" },
-  at_risk: { label: "at risk", tone: "warn" },
+  wont_fit: { label: "Won't fit", tone: "bad" },
+  at_risk: { label: "At risk", tone: "warn" },
 };
 
 /** A badge for a task whose deadline is at risk or won't fit (nothing when on track). */
@@ -27,7 +28,7 @@ export function RiskBadge({ risk }: { risk: DeadlineRisk | undefined }) {
   const r = RISK[risk.status];
   return (
     <Badge tone={r.tone} title={`About ${minutesText(risk.remainingMin)} of work left, ${minutesText(risk.freeBeforeMin)} free before the deadline`}>
-      <AlertTriangle className="size-3" />
+      <AlertTriangle />
       {r.label}
     </Badge>
   );
@@ -48,81 +49,113 @@ export function ThisWeek({ tz }: { tz: string }) {
   const lateByDate = new Map<string, number>();
   for (const u of data.wontFit) lateByDate.set(u.date, (lateByDate.get(u.date) ?? 0) + 1);
   const shown = data.days.find((d) => d.date === open);
+  const shownWork = shown ? shown.blocks.filter((b) => b.kind !== "lunch" && b.kind !== "free") : [];
+  const extraWontFit = data.wontFit.filter((u) => !u.taskId || !risky.some((r) => r.taskId === u.taskId));
   return (
     <Card>
-      <CardTitle icon={<CalendarRange className="size-4 text-sky-600" />} action={<span className="text-[11px] text-stone-500">tentative · not on your calendar</span>}>
+      <CardTitle icon={<CalendarRange />} description="Tentative plan for the next days. Not written to your calendar.">
         This week
       </CardTitle>
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6" role="list">
+      <div className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-6" role="list">
         {data.days.map((d) => {
           const work = d.blocks.filter((b) => b.kind !== "lunch" && b.kind !== "free");
           const items = new Set(work.map((b) => b.taskId ?? b.title)).size;
           const late = lateByDate.get(d.date) ?? 0;
+          const load = d.freeMinutes > 0 ? Math.min(1, d.plannedMinutes / d.freeMinutes) : d.plannedMinutes > 0 ? 1 : 0;
+          const selected = open === d.date;
           return (
             <button
               key={d.date}
               role="listitem"
-              onClick={() => setOpen(open === d.date ? null : d.date)}
-              aria-expanded={open === d.date}
+              onClick={() => setOpen(selected ? null : d.date)}
+              aria-expanded={selected}
               className={cn(
-                "rounded-xl px-2.5 py-2 text-left ring-1 ring-inset transition",
-                open === d.date ? "bg-sky-50 ring-sky-200 dark:bg-sky-950/40 dark:ring-sky-900" : "bg-stone-50 ring-transparent hover:ring-stone-200 dark:bg-stone-900 dark:hover:ring-stone-700",
+                "relative flex flex-col gap-2 px-3 py-2.5 text-left outline-none transition-colors focus-visible:z-10 focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                selected ? "bg-muted" : "bg-card hover:bg-muted/50",
               )}
             >
-              <p className="flex items-center justify-between text-xs font-semibold">
-                {weekday(d.date)}
-                {late > 0 && <span className="size-1.5 rounded-full bg-red-500" aria-label={`${late} won't make the deadline`} />}
-              </p>
-              <p className="text-[11px] text-stone-500 dark:text-stone-400">{dayNum(d.date)}</p>
-              <p className="mt-1 text-xs tabular-nums">{items ? `${items} item${items > 1 ? "s" : ""}` : "open"}</p>
-              <p className="text-[11px] tabular-nums text-stone-500 dark:text-stone-400">
-                {minutesText(d.plannedMinutes)} / {minutesText(d.freeMinutes)}
-              </p>
+              {selected && <span className="absolute inset-x-0 top-0 h-0.5 bg-brand" aria-hidden />}
+              <span className="flex items-baseline justify-between gap-1">
+                <span className="text-xs font-medium text-foreground">{weekday(d.date)}</span>
+                <span className="tabular text-[11px] text-muted-foreground">{dayNum(d.date)}</span>
+              </span>
+              <span className="flex items-center gap-1.5 text-sm font-medium tabular">
+                {items ? `${items} item${items > 1 ? "s" : ""}` : <span className="font-normal text-muted-foreground">Open</span>}
+                {late > 0 && <span className="size-1.5 rounded-full bg-danger" title={`${late} won't make the deadline`} aria-label={`${late} won't make the deadline`} />}
+              </span>
+              <span className="space-y-1">
+                <span className="block h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                  <span className={cn("block h-full rounded-full", late > 0 ? "bg-danger" : "bg-foreground/70")} style={{ width: `${Math.round(load * 100)}%` }} />
+                </span>
+                <span className="tabular block truncate text-[11px] text-muted-foreground" title={`${minutesText(d.plannedMinutes)} planned of ${minutesText(d.freeMinutes)} free`}>
+                  {d.plannedMinutes > 0 ? `${minutesText(d.plannedMinutes)} of ${minutesText(d.freeMinutes)}` : `${minutesText(d.freeMinutes)} free`}
+                </span>
+              </span>
             </button>
           );
         })}
       </div>
       {shown && (
-        <ul className="mt-3 space-y-1 text-sm">
-          {shown.blocks.filter((b) => b.kind !== "lunch" && b.kind !== "free").length === 0 && <li className="text-xs text-stone-500">Nothing planned yet: free for whatever comes up.</li>}
-          {shown.blocks
-            .filter((b) => b.kind !== "lunch" && b.kind !== "free")
-            .map((b, i) => (
-              <li key={i} className="flex gap-3">
-                <span className="w-24 shrink-0 text-xs tabular-nums text-stone-500">
-                  {hhmm(b.start)}–{hhmm(b.end)}
+        <div className="mt-4">
+          <p className="label mb-1">{longDay(shown.date)}</p>
+          {shownWork.length === 0 ? (
+            <p className="py-2 text-[13px] text-muted-foreground">Nothing planned yet: free for whatever comes up.</p>
+          ) : (
+            <ul className="-mx-2 divide-y divide-border/60">
+              {shownWork.map((b, i) => (
+                <li key={i} className="flex gap-3 px-2 py-2 transition-colors hover:bg-muted/50">
+                  <span className="tabular w-[92px] shrink-0 pt-px font-mono text-xs text-muted-foreground">
+                    {hhmm(b.start)}
+                    <span className="text-muted-foreground/60">–{hhmm(b.end)}</span>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">
+                      {b.title}
+                      {b.part && <span className="ml-1.5 text-xs font-normal text-muted-foreground">part {b.part}</span>}
+                    </span>
+                    {b.why && <span className="block truncate text-xs text-muted-foreground">{b.why}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {(risky.length > 0 || extraWontFit.length > 0) && (
+        <div className="mt-4 border-t pt-3">
+          <p className="label mb-1">Deadlines</p>
+          <ul className="-mx-2 divide-y divide-border/60">
+            {risky.map((r) => (
+              <li key={r.taskId} className="flex items-start gap-3 px-2 py-2 transition-colors hover:bg-muted/50">
+                <span className="w-[92px] shrink-0">
+                  <RiskBadge risk={r} />
                 </span>
-                <span className="min-w-0">
-                  <span className="truncate">{b.title}{b.part ? ` (${b.part})` : ""}</span>
-                  {b.why && <span className="block text-[11px] text-stone-500 dark:text-stone-400">{b.why}</span>}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{r.title}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    ≈{minutesText(r.remainingMin)} left · {minutesText(r.freeBeforeMin)} free before
+                  </span>
+                </span>
+                <span className="tabular shrink-0 pt-px font-mono text-xs text-muted-foreground">{dayTime(r.due, tz)}</span>
+              </li>
+            ))}
+            {extraWontFit.map((u) => (
+              <li key={`${u.date}-${u.key}`} className="flex items-start gap-3 px-2 py-2 transition-colors hover:bg-muted/50">
+                <span className="w-[92px] shrink-0">
+                  <Badge tone="bad">
+                    <AlertTriangle />
+                    Won't fit
+                  </Badge>
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{u.title}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    ≈{minutesText(u.minutes)} · {u.reason}
+                  </span>
                 </span>
               </li>
             ))}
-        </ul>
-      )}
-      {(risky.length > 0 || data.wontFit.length > 0) && (
-        <div className="mt-4 space-y-1.5 border-t border-[var(--hairline)] pt-3">
-          {risky.map((r) => (
-            <p key={r.taskId} className="flex flex-wrap items-center gap-2 text-xs">
-              <RiskBadge risk={r} />
-              <span className="font-medium">{r.title}</span>
-              <span className="text-stone-500 dark:text-stone-400">
-                due {dayTime(r.due, tz)} · ≈{minutesText(r.remainingMin)} left, {minutesText(r.freeBeforeMin)} free before
-              </span>
-            </p>
-          ))}
-          {data.wontFit
-            .filter((u) => !u.taskId || !risky.some((r) => r.taskId === u.taskId))
-            .map((u) => (
-              <p key={`${u.date}-${u.key}`} className="flex flex-wrap items-center gap-2 text-xs">
-                <Badge tone="bad">
-                  <AlertTriangle className="size-3" />
-                  won't fit
-                </Badge>
-                <span className="font-medium">{u.title}</span>
-                <span className="text-stone-500 dark:text-stone-400">≈{minutesText(u.minutes)} · {u.reason}</span>
-              </p>
-            ))}
+          </ul>
         </div>
       )}
     </Card>
