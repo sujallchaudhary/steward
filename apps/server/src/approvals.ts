@@ -39,6 +39,6 @@ export async function sendApprovalRequest(notifier: Notifier, db: DB, id: string
   await setApprovalMessage(db, id, msgId);
 }
 
-export function decide(deps: { db: DB; google: GoogleConfig; store: IntegrationStore; calendarApi?: CalendarApi }) {
-  return (id: string, decision: "approve" | "decline"): Promise<Approval> => decideApproval(deps.db, id, decision, executors(deps));
+export function decide(deps: { db: DB; google: GoogleConfig; store: IntegrationStore; calendarApi?: CalendarApi; now?: () => Date }) {
+  return (id: string, decision: "approve" | "decline"): Promise<Approval> => decideApproval(deps.db, id, decision, executors(deps), (deps.now ?? (() => new Date()))());
 }

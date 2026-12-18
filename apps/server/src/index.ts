@@ -27,6 +27,7 @@ import { recoverApprovals, syncRecallCards } from "@steward/core";
 import type { TraceChannel } from "@steward/core";
 import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
 import { chatModelView } from "./chat-model.ts";
+import { createWebData } from "./integrations/webdata.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -123,6 +124,14 @@ const google: GoogleConfig = {
 };
 
 /** Google Calendar access for the chat's calendar tools (writes still go through approvals). */
+// Exa search + Firecrawl page reading for the chat's web tools; keys and limits read at call time.
+const webData = createWebData({
+  db,
+  dailyBudgetUsd: () => limits().dailyBudgetUsd,
+  exa: () => config.get("exa"),
+  firecrawl: () => config.get("firecrawl"),
+});
+
 const calendarAccess = {
   sync: async () => {
     const r = await syncCalendarNow(google, store, db, new Date());
@@ -174,6 +183,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number; channel?: 
       semantic: semantic(),
       ops,
       calendar: calendarAccess,
+      web: webData,
     },
     text,
     meta,
@@ -320,7 +330,6 @@ config.onChange(async (section) => {
   }
   if (section === "embeddings") buildEmbedder();
   if (section === "telegram") await telegram.apply();
-await whatsapp.apply();
   if (section === "whatsapp") await whatsapp.apply();
   void checkProblems();
   bus.emit("all");
@@ -383,6 +392,7 @@ const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`h
 
 const boss = await startJobs(jobDeps);
 await telegram.apply();
+await whatsapp.apply(); // reconnects a linked device on every start
 // Status-based problems (bot stopped, WhatsApp logged out, Google revoked, spend cap): every minute.
 await checkProblems();
 const problemTimer = setInterval(() => void checkProblems(), 60_000);

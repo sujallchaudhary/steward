@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Brain, Calendar, Code2, CheckCircle2, CircleDashed, ExternalLink, Gauge, Laptop, MessageCircle, Mic, RefreshCw, Settings2, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
+import { Bot, Brain, Calendar, Code2, CheckCircle2, CircleDashed, ExternalLink, FileText, Gauge, Globe, Laptop, MessageCircle, Mic, RefreshCw, Settings2, Smartphone, MonitorPlay, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorNote, Input, PageHeader, Select, Spinner } from "../components/ui.tsx";
 import { ConfigForm } from "../components/ConfigForm.tsx";
@@ -14,6 +14,8 @@ const ICONS: Record<string, typeof Bot> = {
   claude: Sparkles,
   google: Calendar,
   nace: Gauge,
+  exa: Globe,
+  firecrawl: FileText,
   memory: Brain,
   whatsapp: MessageCircle,
   voice: Mic,
@@ -160,7 +162,7 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
 }
 
 /** Which settings section each connector card edits. */
-const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice" };
+const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
 
 function TelegramLink({ c }: { c: Connector }) {
   const qc = useQueryClient();
@@ -280,7 +282,7 @@ function ConnectorCard({ c }: { c: Connector }) {
   const [showCals, setShowCals] = useState(false);
   const section = SECTION[c.id];
   const needsAttention = c.status === "needs_setup" || c.status === "unavailable" || c.status === "needs_reconnect";
-  const [showSettings, setShowSettings] = useState(needsAttention && c.id !== "nace");
+  const [showSettings, setShowSettings] = useState(needsAttention && !["nace", "exa", "firecrawl"].includes(c.id));
   const [showModel, setShowModel] = useState(false);
   const disconnect = useMutation({ mutationFn: () => api.del(`/api/connectors/${c.id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["connectors"] }) });
   const sync = useMutation({ mutationFn: () => api.post<{ events: number }>("/api/connectors/google/sync"), onSuccess: () => qc.invalidateQueries() });

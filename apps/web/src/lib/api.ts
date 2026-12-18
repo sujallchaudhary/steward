@@ -315,7 +315,7 @@ export interface ConfigField {
   /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
   choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice";
+export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl";
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }

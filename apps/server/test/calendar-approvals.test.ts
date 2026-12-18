@@ -43,7 +43,7 @@ beforeEach(async () => {
   await store.save("google", { status: "connected", meta: { scopes: [CALENDAR_WRITE_SCOPE] } });
 });
 
-const approve = (id: string) => decide({ db, google, store, calendarApi: fake })(id, "approve");
+const approve = (id: string) => decide({ db, google, store, calendarApi: fake, now: () => now })(id, "approve");
 
 describe("calendar executors", () => {
   it("inserts an approved event tagged as created by Steward", async () => {

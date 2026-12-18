@@ -146,6 +146,7 @@ import {
 } from "./integrations/google.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { ConfigError, type RuntimeConfig, SECTION_IDS, type Section } from "./config.ts";
+import { isFirecrawlCloud } from "./integrations/webdata.ts";
 import type { TelegramStatus } from "./telegram.ts";
 import type { WhatsAppStatus } from "./whatsapp.ts";
 import { createIngestApp } from "./ingest.ts";
@@ -229,6 +230,9 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
   const claude = sys?.claude;
   const emb = sys?.embeddings;
   const naceSet = Boolean(deps.config?.get("nace").apiKey);
+  const exaSet = Boolean(deps.config?.get("exa").apiKey);
+  const fc = deps.config?.get("firecrawl");
+  const firecrawlSet = Boolean(fc && (fc.apiKey || !isFirecrawlCloud(fc.baseUrl)));
   return [
     {
       id: "telegram",
@@ -340,6 +344,18 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
           })(),
         ]
       : []),
+    {
+      id: "exa",
+      name: "Exa (web search)",
+      status: exaSet ? "connected" : "disconnected",
+      detail: "Optional. Lets chat search the web (\"look up…\"). Results are treated as untrusted text; each search counts toward the daily cap.",
+    },
+    {
+      id: "firecrawl",
+      name: fc && !isFirecrawlCloud(fc.baseUrl) ? "Firecrawl (reading links, self-hosted)" : "Firecrawl (reading links)",
+      status: firecrawlSet ? "connected" : "disconnected",
+      detail: "Optional. Lets chat read a page you share (\"summarise this link\"). Public pages only; the text is treated as untrusted.",
+    },
     {
       id: "nace",
       name: "Nace (fast decisions)",

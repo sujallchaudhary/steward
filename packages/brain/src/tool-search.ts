@@ -33,6 +33,8 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "set_reminder", "list_reminders", "move_reminder", "cancel_reminder",
   // learning, everyday part
   "save_link", "learning_status", "update_learning_item",
+  // web
+  "web_search",
   // calendar, read
   "calendar_events",
 ]);

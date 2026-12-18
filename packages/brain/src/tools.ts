@@ -115,6 +115,7 @@ import { type OpsContext, opsTools } from "./tools-ops.ts";
 import { CALENDAR_PROPOSAL_TOOLS, CALENDAR_READ_TOOLS, type CalendarAccess, calendarTools } from "./tools-calendar.ts";
 import { reminderTools } from "./tools-reminders.ts";
 import { watchTools } from "./tools-watch.ts";
+import { type WebAccess, webTools } from "./tools-web.ts";
 
 export interface ToolContext {
   db: DB;
@@ -136,6 +137,8 @@ export interface ToolContext {
   calendar?: CalendarAccess;
   /** Called after every tool call (name, succeeded): the agent's per-turn trace. */
   onToolCall?: (name: string, ok: boolean) => void;
+  /** Exa search and Firecrawl page reading (tools-web.ts), when their keys are set. */
+  web?: WebAccess;
 }
 
 /** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
@@ -164,6 +167,7 @@ export const NOT_FOR_MCP = new Set([
   "set_reminder", "cancel_reminder", // schedule or stop messages to the user's phone
   "watch_add", "watch_remove", // standing instructions for the reflective heartbeat: owner's own words only
   "edit_memory", "move_reminder", "set_chat_model",
+  "web_search", "read_link", // spend the user's web-data credits and pull outside text in: owner's chat only
 ]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -238,7 +242,7 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx)], ctx.onToolCall);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx)], ctx.onToolCall);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {

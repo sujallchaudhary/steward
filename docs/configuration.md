@@ -104,6 +104,19 @@ The linked spare number itself is set by the **Link spare number** flow, not a f
 |---|---|---|
 | Nace API key | `NACE_API_KEY` | Secret, `nace_sk_…`. Optional fast decider for "is this nudge worth sending now?"; without it Steward uses the fast Claude model. Only anonymous features are sent. |
 
+### Exa and Firecrawl (Connectors → Exa / Firecrawl)
+
+Optional web data for chat: `web_search` (Exa) and `read_link` (Firecrawl).
+
+| Field | Env override | Notes |
+|---|---|---|
+| Exa API key | `EXA_API_KEY` | Secret. From dashboard.exa.ai/api-keys. Each search is about $0.008 (Exa's reported cost is recorded). |
+| Firecrawl API key | `FIRECRAWL_API_KEY` | Secret, `fc-…` for Firecrawl's cloud (firecrawl.dev/app/api-keys). A self-hosted Firecrawl may not need one. |
+| Firecrawl server | `FIRECRAWL_API_URL` | Default `https://api.firecrawl.dev`; point it at your self-hosted Firecrawl to keep page reads on your own infrastructure. |
+| Estimated cost per page (USD) | `FIRECRAWL_PRICE_PER_PAGE_USD` | Default 0.002 (one page = one credit). Set 0 for a self-hosted server. |
+
+Both count toward the daily AI spend cap (usage route `web`), and both stop for the day once it's reached.
+
 ### AI spending limits (Settings → AI spending limits)
 
 | Field | Env override | Default | Notes |

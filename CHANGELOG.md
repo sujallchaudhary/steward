@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Experimental, off by default: "Load rarely used tools on demand" (Claude tool search with `defer_loading`, Claude API only).
 - Usage: cost per message by model, and the last 7 days vs the 7 before for cost per message and cache-write share.
 - `npm run eval -- --model <id> [--defer-tools]`; full runs record pass rates per model in `evals/baseline.json`.
+- Web lookups from chat (optional connectors): `web_search` through Exa and `read_link` through Firecrawl (cloud or self-hosted). Results come back as untrusted text with sources; private and local-network URLs are refused; each lookup counts toward the daily cap. Owner chat only (not over MCP).
 - Four more chat tools: `habit_today` ("already ran this morning" / "skip it today" takes a habit off today's timetable; undo puts it back; nothing is counted), `move_reminder` ("push my 5pm reminder to 6"; for a repeating reminder only that occurrence moves unless you say the whole series), `edit_memory` (change a memory's wording, kind or end date in place, on your own words), and `set_chat_model` ("use the cheaper model": Best / Balanced / Economy, on your own words; locked when `STEWARD_CHAT_MODEL` is set).
 
 ### Changed

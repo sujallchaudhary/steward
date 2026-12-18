@@ -53,6 +53,8 @@ export interface AgentDeps {
   semantic?: ToolContext["semantic"];
   ops?: ToolContext["ops"];
   calendar?: ToolContext["calendar"];
+  /** Web search (Exa) and page reading (Firecrawl) for the web tools, when connected. */
+  web?: ToolContext["web"];
   /** Chat model on Claude providers (dashboard "Chat model", read per turn). Absent = ROUTES.chat. */
   chatModel?: string;
   /** Defer rarely used tools behind tool search (dashboard toggle; applied on the Claude API only). */
@@ -155,7 +157,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   const state = await buildStateSnapshot(db, profile, at, { recalled });
 
   const route = chatRoute(deps.chatModel);
-  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, onToolCall: trace.tool };
+  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, onToolCall: trace.tool };
   if (client.ai) {
     trace.model = client.ai.modelIds.main;
     const r = await respondWithAiSdk(client.ai, {

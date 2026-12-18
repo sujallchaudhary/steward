@@ -346,6 +346,46 @@ export const SECTIONS = {
       schema: z.number().min(0).max(10),
     },
   ],
+  // Web data for the chat tools (brain/src/tools-web.ts): Exa for search, Firecrawl for reading a page.
+  exa: [
+    {
+      key: "apiKey",
+      label: "Exa API key",
+      type: "secret",
+      env: "EXA_API_KEY",
+      help: "Web search for chat (\"look up…\"). Get a key at dashboard.exa.ai/api-keys; about $0.008 per search. Counts toward the daily cap.",
+      schema: z.string().trim().min(8).max(200),
+    },
+  ],
+  firecrawl: [
+    {
+      key: "apiKey",
+      label: "Firecrawl API key",
+      type: "secret",
+      env: "FIRECRAWL_API_KEY",
+      placeholder: "fc-…",
+      help: "Reads a web page you share (\"summarise this link\"). Get a key at firecrawl.dev/app/api-keys. A self-hosted Firecrawl may not need one.",
+      schema: z.string().trim().min(8).max(200),
+    },
+    {
+      key: "baseUrl",
+      label: "Firecrawl server",
+      type: "text",
+      env: "FIRECRAWL_API_URL",
+      default: "https://api.firecrawl.dev",
+      help: "Leave as is for Firecrawl's cloud, or point it at your self-hosted Firecrawl.",
+      schema: z.string().trim().url().max(300),
+    },
+    {
+      key: "pricePerPageUsd",
+      label: "Estimated cost per page (USD)",
+      type: "number",
+      env: "FIRECRAWL_PRICE_PER_PAGE_USD",
+      default: 0.002,
+      help: "For the daily spend cap (one page = one Firecrawl credit). 0 for a self-hosted server.",
+      schema: z.number().min(0).max(1),
+    },
+  ],
   nace: [
     { key: "apiKey", label: "Nace API key", type: "secret", env: "NACE_API_KEY", placeholder: "nace_sk_…", schema: z.string().trim().regex(/^nace_sk_[A-Za-z0-9_-]{8,}$/, "expected a key starting with nace_sk_") },
   ],
@@ -397,6 +437,8 @@ export interface SectionValues {
   whatsapp: { enabled: "off" | "on"; ownerNumber?: string; proactiveChannel: "auto" | "whatsapp" | "telegram" | "both" };
   voice: { provider: "off" | "openai" | "groq" | "openai-compatible"; apiKey?: string; baseUrl?: string; model?: string; language?: string; pricePerMinute: number };
   nace: { apiKey?: string };
+  exa: { apiKey?: string };
+  firecrawl: { apiKey?: string; baseUrl: string; pricePerPageUsd: number };
   limits: { dailyBudgetUsd: number; proactiveBudgetUsd: number };
 }
 
@@ -558,6 +600,12 @@ export class RuntimeConfig {
     if (section === "voice") {
       const v = this.get("voice");
       if (v.provider === "openai-compatible" && !v.baseUrl) throw new ConfigError("Enter your transcription server's URL");
+    }
+    if (section === "firecrawl") {
+      const f = this.get("firecrawl");
+      if (/^https:\/\/api\.firecrawl\.dev\/?$/.test(f.baseUrl) && f.apiKey !== undefined && !f.apiKey.startsWith("fc-")) {
+        throw new ConfigError("Firecrawl cloud keys start with fc-");
+      }
     }
     if (section === "limits") {
       const l = this.get("limits");
