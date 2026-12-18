@@ -1,3 +1,4 @@
+import { type ChatImage, ImageError, MAX_CHAT_IMAGES, MAX_IMAGE_BYTES, toChatImage } from "@steward/brain";
 import { type Context, Bot, type BotConfig } from "grammy";
 import {
   type DB,
@@ -49,8 +50,8 @@ export interface BotDeps {
   /** Link this chat using a one-time code from the dashboard. Returns false for a bad/expired code. */
   linkChat?: (code: string, chatId: number) => Promise<boolean>;
   db: DB;
-  /** Free-text handler (the LLM agent). Returns the reply text. */
-  onText: (text: string, meta: { telegramMessageId: number }) => Promise<string>;
+  /** Free-text handler (the LLM agent). Returns the reply text. `images`: photos for this turn (caption = text). */
+  onText: (text: string, meta: { telegramMessageId: number; images?: ChatImage[] }) => Promise<string>;
   /** Run a ritual now (manual /plan, /checkout, /review, /digest). */
   ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   /** One-time dashboard login link. */
@@ -69,6 +70,8 @@ export interface BotDeps {
   transcribe?: (audio: Uint8Array, seconds: number) => Promise<string>;
   /** For tests: fetch a Telegram file. */
   download?: (url: string) => Promise<Uint8Array>;
+  /** Photos sent as an album arrive one message each: wait this long for the rest (ms, default 1500). */
+  albumWaitMs?: number;
   /** For tests: skip getMe. */
   botInfo?: BotConfig<Context>["botInfo"];
   client?: BotConfig<Context>["client"];
@@ -148,9 +151,10 @@ export function createBot(deps: BotDeps): Bot {
   });
 
   const tz = async () => (await getProfile(deps.db)).timezone;
-  const agentReply = async (ctx: Context, text: string, prefix?: string) => {
+  const agentReply = async (ctx: Context, text: string, prefix?: string, images?: ChatImage[]) => {
     // Keep "typing…" visible for the whole agent turn (long tool loops take well over 5s).
-    const reply = await whileTyping(() => ctx.replyWithChatAction("typing"), () => deps.onText(text, { telegramMessageId: ctx.msg?.message_id ?? 0 }));
+    const meta = { telegramMessageId: ctx.msg?.message_id ?? 0, ...(images?.length && { images }) };
+    const reply = await whileTyping(() => ctx.replyWithChatAction("typing"), () => deps.onText(text, meta));
     for (const chunk of chunkText(prefix ? `${prefix}\n\n${reply}` : reply)) await ctx.reply(chunk);
   };
 
@@ -180,6 +184,64 @@ export function createBot(deps: BotDeps): Bot {
       deps.log.warn({ err: err instanceof VoiceError ? err.message : "voice note failed" }, "voice note");
       await ctx.reply(err instanceof VoiceError ? err.message : "I couldn't get that voice note. Could you send it again, or type it?");
     }
+  });
+
+  // ---------- Photos (and images sent as files) ----------
+  // Never stored: the agent gets them for this turn; the caption is the user's text.
+  const tooBig = () => new ImageError(`That image is over ${MAX_IMAGE_BYTES / 1024 / 1024} MB. Could you send a smaller or compressed one?`);
+  const fetchImage = async (ctx: Context, fileId: string, size: number | undefined): Promise<ChatImage> => {
+    if (size && size > MAX_IMAGE_BYTES) throw tooBig();
+    const file = await ctx.api.getFile(fileId);
+    if (file.file_size && file.file_size > MAX_IMAGE_BYTES) throw tooBig();
+    // The file URL contains the bot token: never log or show it.
+    return toChatImage(await download(`https://api.telegram.org/file/bot${deps.token}/${file.file_path}`));
+  };
+  type Album = { ctx: Context; caption: string; images: ChatImage[]; extra: number; timer?: ReturnType<typeof setTimeout> };
+  const albums = new Map<string, Album>();
+  const flushAlbum = (group: string, album: Album) => {
+    albums.delete(group);
+    const note = album.extra ? `(I looked at the first ${MAX_CHAT_IMAGES} photos.)` : undefined;
+    void agentReply(album.ctx, album.caption, note, album.images)
+      .then(() => deps.onChange?.())
+      .catch(async (err) => {
+        deps.log.error({ err: String(err) }, "photo album failed");
+        await album.ctx.reply("Sorry, something went wrong on my side. Try again in a moment.").catch(() => {});
+      });
+  };
+  const onImage = async (ctx: Context, fileId: string, size: number | undefined) => {
+    const caption = ctx.msg?.caption ?? "";
+    const group = ctx.msg?.media_group_id;
+    const album = group ? albums.get(group) : undefined;
+    if (album && album.images.length >= MAX_CHAT_IMAGES) {
+      album.extra++;
+      return;
+    }
+    await ctx.replyWithChatAction("typing").catch(() => {});
+    let image: ChatImage;
+    try {
+      image = await fetchImage(ctx, fileId, size);
+    } catch (err) {
+      deps.log.warn({ err: err instanceof ImageError ? err.message : "photo download failed" }, "photo");
+      await ctx.reply(err instanceof ImageError ? err.message : "I couldn't get that image. Could you send it again?");
+      return;
+    }
+    if (!group) return agentReply(ctx, caption, undefined, [image]);
+    // An album: one turn for all its photos, once the last one has arrived.
+    const a: Album = album ?? { ctx, caption: "", images: [], extra: 0 };
+    albums.set(group, a);
+    if (caption && !a.caption) a.caption = caption;
+    a.images.push(image);
+    clearTimeout(a.timer);
+    a.timer = setTimeout(() => flushAlbum(group, a), deps.albumWaitMs ?? 1_500);
+  };
+  bot.on("message:photo", async (ctx) => {
+    const largest = ctx.message.photo.at(-1);
+    if (largest) await onImage(ctx, largest.file_id, largest.file_size);
+  });
+  bot.on("message:document", async (ctx, next) => {
+    const doc = ctx.message.document;
+    if (!doc.mime_type?.startsWith("image/")) return next();
+    await onImage(ctx, doc.file_id, doc.file_size);
   });
 
   bot.command("start", (ctx) => ctx.reply(helpText("telegram")));

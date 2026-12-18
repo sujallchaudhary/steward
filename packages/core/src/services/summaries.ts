@@ -9,14 +9,15 @@
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
 import { type SummaryKind, conversationSummaries, messages } from "../db/schema.ts";
+import { stripImageNotes } from "./guardrails.ts";
 
 export type ConversationSummary = typeof conversationSummaries.$inferSelect;
 
 const UNTRUSTED_BLOCK = /<untrusted_content\b[^>]*>[\s\S]*?(?:<\/untrusted_content>|$)/gi;
 
-/** Removes every untrusted block (an unclosed one runs to the end of the text). */
+/** Removes every untrusted block (an unclosed one runs to the end of the text) and image descriptions. */
 export function stripUntrusted(text: string): string {
-  return text.replace(UNTRUSTED_BLOCK, "[external content omitted]");
+  return stripImageNotes(text.replace(UNTRUSTED_BLOCK, "[external content omitted]"));
 }
 
 export interface SourceMessage {

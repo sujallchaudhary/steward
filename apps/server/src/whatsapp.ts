@@ -7,7 +7,7 @@
  * (LIDs resolved back to phone numbers), groups/status/newsletters dropped, backoff reconnects,
  * and a time-boxed linking window. Buttons become "reply 1, 2 or 3".
  */
-import type { Button } from "@steward/brain";
+import { type Button, type ChatImage, ImageError, MAX_IMAGE_BYTES, toChatImage } from "@steward/brain";
 import type { DB } from "@steward/core";
 import {
   Browsers,
@@ -48,8 +48,8 @@ export interface WhatsAppDeps {
   secret: string;
   config: RuntimeConfig;
   log: Logger;
-  /** The agent. Returns the reply text. */
-  onText: (text: string) => Promise<string>;
+  /** The agent. Returns the reply text. `images`: photos for this turn (caption = text). */
+  onText: (text: string, meta?: { images?: ChatImage[] }) => Promise<string>;
   loginLink: () => Promise<string>;
   ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   buttons: ButtonDeps;
@@ -58,6 +58,8 @@ export interface WhatsAppDeps {
   transcribe?: (audio: Uint8Array, seconds: number) => Promise<string>;
   /** For tests: download a message's media. */
   downloadAudio?: (m: WAMessage) => Promise<Uint8Array>;
+  /** For tests: download a photo message's image. */
+  downloadImage?: (m: WAMessage) => Promise<Uint8Array>;
 }
 
 const LINK_WINDOW = 5 * 60_000;
@@ -300,10 +302,28 @@ export class WhatsAppRuntime {
       this.deps.onChange?.();
       return;
     }
-    const text = (msg.conversation ?? msg.extendedTextMessage?.text ?? msg.imageMessage?.caption ?? msg.videoMessage?.caption ?? "").trim();
+    if (msg.imageMessage) {
+      // Photos: never stored; the agent gets the image for this turn, the caption is the user's text.
+      await sock.readMessages([m.key]).catch(() => {});
+      this.options = undefined;
+      if (this.ownerJid) await sock.sendPresenceUpdate("composing", this.ownerJid).catch(() => {});
+      try {
+        if (Number(msg.imageMessage.fileLength ?? 0) > MAX_IMAGE_BYTES) {
+          throw new ImageError(`That image is over ${MAX_IMAGE_BYTES / 1024 / 1024} MB. Could you send a smaller or compressed one?`);
+        }
+        const bytes = this.deps.downloadImage ? await this.deps.downloadImage(m) : new Uint8Array(await downloadMediaMessage(m, "buffer", {}));
+        const image = toChatImage(bytes);
+        await this.agent(sock, (msg.imageMessage.caption ?? "").trim(), undefined, [image]);
+      } catch (err) {
+        await this.say(err instanceof ImageError ? err.message : "I couldn't get that image. Could you send it again?");
+      }
+      this.deps.onChange?.();
+      return;
+    }
+    const text = (msg.conversation ?? msg.extendedTextMessage?.text ?? msg.videoMessage?.caption ?? "").trim();
     await sock.readMessages([m.key]).catch(() => {});
     if (!text) {
-      await this.say("I can only read text messages for now.");
+      await this.say("I can read text messages, voice notes and photos for now.");
       return;
     }
     await this.route(sock, text);
@@ -342,10 +362,13 @@ export class WhatsAppRuntime {
     await this.agent(sock, text);
   }
 
-  private async agent(sock: WASocket, text: string, prefix?: string) {
+  private async agent(sock: WASocket, text: string, prefix?: string, images?: ChatImage[]) {
     // WhatsApp drops "typing…" after a few seconds: keep re-sending it until the reply is ready.
     const jid = this.ownerJid;
-    const reply = await whileTyping(async () => (jid ? sock.sendPresenceUpdate("composing", jid) : undefined), () => this.deps.onText(text));
+    const reply = await whileTyping(
+      async () => (jid ? sock.sendPresenceUpdate("composing", jid) : undefined),
+      () => (images?.length ? this.deps.onText(text, { images }) : this.deps.onText(text)),
+    );
     if (jid) await sock.sendPresenceUpdate("paused", jid).catch(() => {});
     await this.say(prefix ? `${prefix}\n\n${reply}` : reply);
   }

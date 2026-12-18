@@ -125,12 +125,37 @@ const normalise = (s: string) =>
 /**
  * True when `quote` appears verbatim (ignoring case/whitespace/curly quotes) in one of the user's
  * own messages. Memory writes must be grounded in something the user actually said, so injected
- * content can't plant "facts" about them.
+ * content can't plant "facts" about them. Image descriptions stored in a user message (`[photo: …]`)
+ * are not the user's words and are removed before matching.
  */
 export function quoteIsFromUser(quote: string, userMessages: string[]): boolean {
   const q = normalise(quote);
   if (q.length < 3) return false;
-  return userMessages.some((m) => normalise(m).includes(q));
+  return userMessages.some((m) => normalise(stripImageNotes(m)).includes(q));
+}
+
+// ---------- Image notes (photos in chat) ----------
+/** Longest stored image description. */
+export const IMAGE_NOTE_MAX = 200;
+const IMAGE_NOTE = /\[photo: [^\]\n]*\]/g;
+
+/**
+ * The stored, code-bounded form of a model-written image description: `[photo: …]`, one line,
+ * ≤ IMAGE_NOTE_MAX chars, no brackets (so it can't close early) and no untrusted-block tags.
+ * It describes the image, so it is untrusted: `quoteIsFromUser` and summaries ignore it.
+ */
+export function imageNote(description: string): string {
+  const clean = neutralise(description)
+    .replace(/[[\]]/g, (b) => (b === "[" ? "(" : ")"))
+    .replace(/\s+/g, " ")
+    .trim();
+  const short = clean.length > IMAGE_NOTE_MAX ? `${clean.slice(0, IMAGE_NOTE_MAX - 1).trimEnd()}…` : clean;
+  return `[photo: ${short || "no description"}]`;
+}
+
+/** Removes every `[photo: …]` image description from a stored message. */
+export function stripImageNotes(text: string): string {
+  return text.replace(IMAGE_NOTE, "");
 }
 
 // ---------- Audit + spend ----------

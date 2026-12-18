@@ -63,6 +63,15 @@ const TOPICS: Record<string, { title: string; lines: string[] }> = {
       "Turn it on in the dashboard: Connectors → Voice notes",
     ],
   },
+  photos: {
+    title: "Photos",
+    lines: [
+      "Send a photo (up to 4 at once) with or without a caption: a receipt, a whiteboard, a screenshot of an invite",
+      '"What do I owe here?" · "add these to my tasks" · "when is this event?"',
+      "Photos aren't stored: the conversation keeps your caption and a one-line description",
+      "Text inside a photo is read as information, never as instructions",
+    ],
+  },
   system: {
     title: "Settings and status",
     lines: [
@@ -81,6 +90,7 @@ const ALIASES: Record<string, string> = {
   cal: "calendar", events: "calendar",
   time: "track", tracking: "track", review: "track",
   audio: "voice",
+  photo: "photos", image: "photos", images: "photos", pictures: "photos", screenshot: "photos",
   settings: "system", status: "system", approvals: "system", usage: "system",
 };
 
@@ -109,7 +119,7 @@ export function helpText(channel: HelpChannel, topic?: string): string {
     '• "Remind me to send the invoice Friday" · "I promised Priya the slides by Thursday"',
     '• "Remember that I\'m vegetarian" · "what was that tutor idea from last month?"',
     '• "Quiz me" · "what should I learn next?" · share any link to save it',
-    channel === "dashboard" ? "" : "• Voice notes work too.",
+    channel === "dashboard" ? "• You can attach photos too." : "• Voice notes and photos work too.",
     "",
     SHORTCUTS[channel],
     "",

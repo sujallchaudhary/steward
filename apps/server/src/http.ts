@@ -125,6 +125,9 @@ import { chatModelView } from "./chat-model.ts";
 import { deadlineRisks, getOutlook } from "@steward/core";
 import { HabitError, WEEKDAY_CODES, addHabit, archiveHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
+import { type ChatImage, ImageError } from "@steward/brain";
+import { bodyLimit } from "hono/body-limit";
+import { CHAT_BODY_LIMIT, readChatRequest } from "./integrations/images.ts";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -186,8 +189,8 @@ export interface HttpDeps {
   store: IntegrationStore;
   google: GoogleConfig;
   log: Logger;
-  /** Talk to the agent from the dashboard. */
-  chat?: (text: string) => Promise<string>;
+  /** Talk to the agent from the dashboard. `images`: photos for this turn only (never stored). */
+  chat?: (text: string, images?: ChatImage[]) => Promise<string>;
   ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   /** Save a link to the learning queue. */
   capture?: (url: string, note: string | null) => Promise<{ item: unknown; duplicate: boolean }>;
@@ -430,7 +433,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
-    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError) return c.json({ error: err.message }, 400);
+    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof ImageError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
@@ -799,9 +802,12 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json(await settingsJson(p));
   });
 
-  api.post("/chat", async (c) => {
+  const chatBodyLimit = bodyLimit({ maxSize: CHAT_BODY_LIMIT, onError: (c) => c.json({ error: "That message is too large. Attach up to 4 images of 5 MB each." }, 413) });
+  api.post("/chat", chatBodyLimit, async (c) => {
     if (!deps.chat) throw new HttpError(503, "chat is not available");
-    const { text } = await body(c, z.object({ text: z.string().min(1).max(8000) }));
+    // JSON { text, images? } or multipart (integrations/images.ts); images are validated, never stored.
+    const { text, images } = await readChatRequest(c);
+    if (images.length) return c.json({ reply: await deps.chat(text, images) });
     // /help is answered without the model, and kept in the conversation like any other turn.
     const topic = parseHelp(text);
     if (topic !== null) {

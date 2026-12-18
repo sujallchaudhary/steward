@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ClaudeClient, type OpsContext, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -66,6 +66,7 @@ function buildClaude() {
       baseUrl: c.baseUrl,
       inputPricePerM: c.inputPricePerM,
       outputPricePerM: c.outputPricePerM,
+      vision: c.images !== "off",
     });
     claudeError =
       c.provider === "anthropic" && !c.anthropicApiKey && !process.env.ANTHROPIC_AUTH_TOKEN
@@ -164,7 +165,7 @@ const recommend = async (trackId: string) => {
     : "No good new resources found this time.";
 };
 
-const chat = async (text: string, meta: { telegramMessageId?: number; channel?: TraceChannel } = {}) => {
+const chat = async (text: string, meta: { telegramMessageId?: number; channel?: TraceChannel; images?: ChatImage[] } = {}) => {
   const started = Date.now();
   const chatCfg = config.get("chat"); // read per turn: dashboard changes apply to the next message
   const reply = await respond(
@@ -252,7 +253,7 @@ const whatsapp = new WhatsAppRuntime({
   secret: env.APP_SECRET,
   config,
   log,
-  onText: (text) => chat(text, { channel: "whatsapp" }),
+  onText: (text, meta) => chat(text, { ...meta, channel: "whatsapp" }),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   ritual,
   transcribe: transcribeNote,
@@ -373,7 +374,7 @@ const app = createHttpApp({
   store,
   google,
   log,
-  chat: (text) => chat(text, { channel: "dashboard" }),
+  chat: (text, images) => chat(text, { channel: "dashboard", ...(images?.length && { images }) }),
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
   recommend: (trackId) => recommendNext(recommendDeps(), trackId),
   llm: sessionLlm,
