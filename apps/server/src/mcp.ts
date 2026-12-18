@@ -8,7 +8,7 @@
  * (see NOT_FOR_MCP). Every call goes through the same audit log as the Telegram agent.
  */
 import { NOT_FOR_MCP, type OpsContext, READ_ONLY_TOOLS, type ToolContext, buildTools } from "@steward/brain";
-import { type DB, authenticateDevice } from "@steward/core";
+import { type DB, authenticateDevice, isAppToolName } from "@steward/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -57,7 +57,7 @@ export function createMcpApp(deps: McpDeps) {
     );
     const register = server.registerTool.bind(server) as unknown as Register;
     for (const t of buildTools(ctx) as unknown as ExposedTool[]) {
-      if (NOT_FOR_MCP.has(t.name)) continue;
+      if (NOT_FOR_MCP.has(t.name) || isAppToolName(t.name)) continue; // connected apps' tools: owner's chat only
       const readOnly = READ_ONLY_TOOLS.has(t.name);
       if (device.scope === "read" && !readOnly) continue;
       register(

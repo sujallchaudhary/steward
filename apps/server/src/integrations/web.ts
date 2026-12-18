@@ -79,6 +79,15 @@ function safeLookup(
 
 const dispatcher = new Agent({ connect: { lookup: safeLookup as never }, headersTimeout: TIMEOUT_MS, bodyTimeout: TIMEOUT_MS });
 
+/**
+ * fetch() that only connects to public addresses (checked per DNS answer at connect time, so DNS
+ * rebinding can't reach the local network). For clients that bring their own HTTP flow (the MCP
+ * client transport); it doesn't check ports, redirects or sizes: callers validate the URL first.
+ */
+const publicDispatcher = new Agent({ connect: { lookup: safeLookup as never } });
+export const publicOnlyFetch = (url: string | URL, init?: RequestInit): Promise<Response> =>
+  fetch(url, { ...(init as object), dispatcher: publicDispatcher } as never) as unknown as Promise<Response>;
+
 export interface Fetched {
   url: string;
   contentType: string;

@@ -400,6 +400,32 @@ export const SECTIONS = {
       schema: z.number().min(0).max(1),
     },
   ],
+  // ---- Connected apps (Steward as an MCP client; mcp-client.ts). The connections themselves live in mcp_connections. ----
+  apps: [
+    {
+      key: "maxTools",
+      label: "Connected app tools loaded in chat",
+      type: "number",
+      env: "STEWARD_MCP_MAX_TOOLS",
+      default: 30,
+      help: "With deferred tools off, only this many connected-app tools are sent to the model (in a fixed order); the rest are left out. With deferred tools on, they're all searchable.",
+      schema: z.number().int().min(0).max(100),
+    },
+    {
+      key: "events",
+      label: "App events (MCP Events, experimental)",
+      type: "select",
+      env: "STEWARD_MCP_EVENTS",
+      default: "off",
+      options: [
+        { value: "off", label: "Off" },
+        { value: "on", label: "On (webhook receiver only)" },
+      ],
+      help: "Accept signed MCP Events webhooks at /mcp-events/<connection id>. Subscribing isn't supported by the MCP SDK yet.",
+      schema: z.enum(["off", "on"]),
+    },
+  ],
+  // ---- end apps ----
   nace: [
     { key: "apiKey", label: "Nace API key", type: "secret", env: "NACE_API_KEY", placeholder: "nace_sk_…", schema: z.string().trim().regex(/^nace_sk_[A-Za-z0-9_-]{8,}$/, "expected a key starting with nace_sk_") },
   ],
@@ -454,6 +480,7 @@ export interface SectionValues {
   nace: { apiKey?: string };
   exa: { apiKey?: string };
   firecrawl: { apiKey?: string; baseUrl: string; pricePerPageUsd: number };
+  apps: { maxTools: number; events: "off" | "on" };
   limits: { dailyBudgetUsd: number; proactiveBudgetUsd: number };
 }
 

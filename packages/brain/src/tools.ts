@@ -117,6 +117,7 @@ import { reminderTools } from "./tools-reminders.ts";
 import { watchTools } from "./tools-watch.ts";
 import { type WebAccess, webTools } from "./tools-web.ts";
 import { routineTools } from "./tools-routines.ts";
+import { type AppsAccess, appsTools } from "./tools-apps.ts";
 
 export interface ToolContext {
   db: DB;
@@ -140,6 +141,8 @@ export interface ToolContext {
   onToolCall?: (name: string, ok: boolean) => void;
   /** Exa search and Firecrawl page reading (tools-web.ts), when their keys are set. */
   web?: WebAccess;
+  /** Connected apps' MCP servers (tools-apps.ts); their tools are added by agent.ts, never over MCP. */
+  apps?: AppsAccess;
 }
 
 /** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
@@ -156,6 +159,7 @@ export const READ_ONLY_TOOLS = new Set([
   "watch_list",
   "list_habits",
   "list_routines", "get_routine",
+  "list_connected_apps",
 ]);
 
 /**
@@ -171,6 +175,7 @@ export const NOT_FOR_MCP = new Set([
   "edit_memory", "move_reminder", "set_chat_model",
   "web_search", "read_link", // spend the user's web-data credits and pull outside text in: owner's chat only
   "save_routine", "update_routine", "archive_routine", "pattern_to_manual", // change what the agent does later / the Manual of Me: owner's own words only
+  "list_connected_apps", // connected apps (and every mcp__* tool, see isAppToolName) are the owner's chat only
 ]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -225,7 +230,7 @@ const taskFields = {
 };
 
 /** Guardrail: every tool call is written to the audit log (tool_calls), success or failure. */
-function withAudit<T extends { name: string; run: (input: never, ...rest: never[]) => unknown }>(db: DB, tools: T[], onCall?: ToolContext["onToolCall"]): T[] {
+export function withAudit<T extends { name: string; run: (input: never, ...rest: never[]) => unknown }>(db: DB, tools: T[], onCall?: ToolContext["onToolCall"]): T[] {
   for (const t of tools) {
     const run = t.run.bind(t) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
     (t as { run: unknown }).run = async (input: unknown, ...rest: unknown[]) => {
@@ -245,7 +250,7 @@ function withAudit<T extends { name: string; run: (input: never, ...rest: never[
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx), ...routineTools(ctx)], ctx.onToolCall);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx), ...routineTools(ctx), ...appsTools(ctx)], ctx.onToolCall);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {

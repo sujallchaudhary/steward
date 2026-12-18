@@ -41,7 +41,7 @@ import type { Env } from "./env.ts";
 import { type GoogleConfig, googleConfigured, learnLaterVideoIds, syncGoogleCalendar } from "./integrations/google.ts";
 import { captureLink } from "./capture.ts";
 import { syncFeeds } from "./integrations/feeds.ts";
-import { learningItems } from "@steward/core";
+import { learningItems, pruneAppEvents } from "@steward/core";
 import { inArray } from "drizzle-orm";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { type Alerts, budgetProblem, jobProblem, trackFailures } from "./alerts.ts";
@@ -64,6 +64,7 @@ export const QUEUES = {
   lenses: "recall-lenses",
   routines: "routines-learn",
   userModel: "user-model",
+  apps: "apps-refresh",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -92,6 +93,8 @@ export interface JobDeps {
   embedder?: Embedder;
   /** Failure alerts (tell the user once per 24h when a job keeps failing). */
   alerts?: Pick<Alerts, "raise" | "resolve">;
+  /** Connected apps (mcp-client.ts): daily tool-list refresh. */
+  apps?: { refreshAll(): Promise<{ ok: number; failed: number }> };
 }
 
 /**
@@ -322,6 +325,17 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     const r = await synthesiseUserModel({ db: deps.db, client: deps.client, ...deps.limits() });
     log.info(r, "picture of you");
     if (r.proposed) deps.onChange?.();
+  });
+
+  // Connected apps: refresh tool lists once a day (never per chat request: keeps the tool list cache-stable),
+  // and drop delivered app events past their dedupe window.
+  await boss.schedule(QUEUES.apps, "23 4 * * *");
+  await work(QUEUES.apps, async () => {
+    const pruned = await pruneAppEvents(deps.db, new Date());
+    if (!deps.apps) return;
+    const r = await deps.apps.refreshAll();
+    if (r.ok || r.failed || pruned) log.info({ ...r, prunedEvents: pruned }, "connected apps refreshed");
+    if (r.ok || r.failed) deps.onChange?.();
   });
 
   await boss.schedule(QUEUES.reminders, "* * * * *");

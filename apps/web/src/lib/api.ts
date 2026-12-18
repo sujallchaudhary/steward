@@ -811,6 +811,8 @@ export interface ChatRequest {
 }
 export interface ChatResponse {
   reply: string;
+}
+
 // ---------- Learned routines + picture of you (server: core/services/routines.ts, user-model.ts) ----------
 export interface RoutineStep {
   text: string;
@@ -859,3 +861,58 @@ export interface PictureResponse {
   confirmed: Hypothesis[];
   past: Hypothesis[];
 }
+// ---------- Connected apps (Steward as an MCP client; server: apps-http.ts / mcp-client.ts) ----------
+export type McpAuthKind = "none" | "bearer" | "header";
+export interface McpToolView {
+  name: string;
+  /** What the chat agent calls it: mcp__<app>__<tool>. */
+  agentName: string;
+  title: string | null;
+  description: string;
+  /** read = runs directly; write = needs approval (and allow writes). */
+  access: "read" | "write";
+  /** The server's own annotation. */
+  hint: "read_only" | "destructive" | "none";
+  /** The user marked it read-only. */
+  markedRead: boolean;
+  enabled: boolean;
+  /** Offered to the agent right now (before the chat's tool cap). */
+  exposed: boolean;
+}
+export interface McpConnectionView {
+  id: string;
+  name: string;
+  slug: string;
+  url: string;
+  authKind: McpAuthKind;
+  authHeader: string | null;
+  /** The secret itself is never sent to the browser. */
+  hasSecret: boolean;
+  enabled: boolean;
+  allowWrites: boolean;
+  allowLocalNetwork: boolean;
+  status: "untested" | "ok" | "error";
+  lastError: string | null;
+  toolsRefreshedAt: string | null;
+  server: { name: string | null; version: string | null } | null;
+  tools: McpToolView[];
+  events: { supported: boolean; reason: string; subscriptions: string[]; webhookUrl: string | null };
+  createdAt: string;
+  updatedAt: string;
+}
+export interface McpConnectionsResponse {
+  connections: McpConnectionView[];
+  settings: { maxTools: number; maxToolsLocked: boolean; deferredTools: boolean; eventsReceiver: boolean; events: { subscribe: boolean; reason: string } };
+  /** App tools offered to the agent across all connections (before the cap). */
+  exposedTools: number;
+}
+export interface McpConnectionInput {
+  name: string;
+  url: string;
+  authKind: McpAuthKind;
+  authHeader?: string | null;
+  secret?: string | null;
+  allowWrites?: boolean;
+  allowLocalNetwork?: boolean;
+}
+export type McpConnectionPatch = Partial<McpConnectionInput> & { enabled?: boolean; disabledTools?: string[]; readTools?: string[] };
