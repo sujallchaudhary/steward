@@ -1,10 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, SendHorizonal, ThumbsDown, ThumbsUp } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowUp, BellRing, MessageSquare, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Button as UIButton } from "@/components/ui/button";
+import { Input as UIInput } from "@/components/ui/input";
+import { Spinner as UISpinner } from "@/components/ui/spinner";
+import { Textarea as UITextarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type ChatMessage, type Feedback, api } from "../lib/api.ts";
-import { Button, Card, CardTitle, Monogram, cn } from "./ui.tsx";
+import { Card, ErrorNote, Monogram, cn } from "./ui.tsx";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** "Today", "Yesterday", or "Mon 18 Nov" for the day dividers. */
+function dayLabel(iso: string) {
+  const d = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+}
+
+const SUGGESTIONS = ["I lost the morning, replan my day", "I'm free for 40 minutes, low energy", "What was that AI tutor idea?"];
 
 /** 👍/👎 on one of Steward's replies (stored on the turn's trace); 👎 asks for an optional note. */
 function FeedbackBar({ m }: { m: ChatMessage & { traceId: string } }) {
@@ -22,47 +40,93 @@ function FeedbackBar({ m }: { m: ChatMessage & { traceId: string } }) {
     setNoting(next === "down");
   };
   const btn = (f: Feedback, Icon: typeof ThumbsUp, label: string) => (
-    <button
-      type="button"
-      onClick={() => toggle(f)}
-      aria-pressed={current === f}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "rounded-md p-1 transition hover:bg-stone-200/70 dark:hover:bg-white/10",
-        current === f ? (f === "up" ? "text-emerald-700 dark:text-emerald-400" : "text-red-600 dark:text-red-400") : "text-stone-400",
-      )}
-    >
-      <Icon className="size-3.5" />
-    </button>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <UIButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          onClick={() => toggle(f)}
+          aria-pressed={current === f}
+          aria-label={label}
+          className={cn("text-muted-foreground hover:text-foreground", current === f && "bg-accent text-foreground")}
+        >
+          <Icon className="size-3.5" />
+        </UIButton>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
   return (
-    <div className="mt-1 ml-7">
-      <div className="flex items-center gap-0.5">
+    <div className="mt-1">
+      <div
+        className={cn(
+          "flex items-center gap-0.5 transition-opacity",
+          !current && !noting && "opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+        )}
+      >
         {btn("up", ThumbsUp, "Good reply")}
         {btn("down", ThumbsDown, "Bad reply")}
-        {current === "down" && !noting && m.feedbackNote && <span className="ml-1 truncate text-[11px] text-stone-400">“{m.feedbackNote}”</span>}
+        {current === "down" && !noting && m.feedbackNote && <span className="ml-1.5 truncate text-xs text-muted-foreground">“{m.feedbackNote}”</span>}
       </div>
       {noting && current === "down" && (
         <form
-          className="mt-1 flex max-w-[85%] gap-1.5"
+          className="mt-1.5 flex max-w-sm items-center gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             rate.mutate({ feedback: "down", note: note.trim() || null });
             setNoting(false);
           }}
         >
-          <input
+          <UIInput
             value={note}
             onChange={(e) => setNote(e.target.value)}
             maxLength={1000}
+            autoFocus
             placeholder="What was wrong? (optional)"
             aria-label="What was wrong with this reply"
-            className="h-7 flex-1 rounded-md bg-stone-100 px-2 text-xs ring-1 ring-inset ring-transparent placeholder:text-stone-400 focus:outline-none focus:ring-accent/70 dark:bg-stone-800"
+            className="h-7 flex-1 px-2 text-xs md:text-xs"
           />
-          <Button size="sm" type="submit">Save</Button>
+          <UIButton size="xs" type="submit" className="h-7 px-2.5">
+            Save
+          </UIButton>
         </form>
       )}
+    </div>
+  );
+}
+
+/** One of Steward's turns: bubble-less, with an avatar, name and time; proactive ones get a rail. */
+function AssistantRow({ m }: { m: ChatMessage }) {
+  const proactive = m.source === "proactive";
+  return (
+    <div className="group flex gap-2.5">
+      <Monogram className="mt-px size-5" />
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-baseline gap-x-2 leading-5">
+          <span className="text-[13px] font-medium text-foreground">Steward</span>
+          {proactive && (
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+              <BellRing className="size-3 translate-y-px" />
+              Reached out
+            </span>
+          )}
+          <span className="tabular font-mono text-[11px] text-muted-foreground">{time(m.createdAt)}</span>
+        </p>
+        <div className={cn("mt-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground", proactive && "mt-1.5 border-l-2 border-brand/50 pl-3")}>{m.content}</div>
+        {m.traceId && <FeedbackBar m={{ ...m, traceId: m.traceId }} />}
+      </div>
+    </div>
+  );
+}
+
+function UserRow({ content, at, pending }: { content: string; at?: string; pending?: boolean }) {
+  return (
+    <div className="flex flex-col items-end">
+      <div className={cn("max-w-[85%] whitespace-pre-wrap break-words rounded-lg rounded-br-sm bg-primary px-3 py-2 text-sm leading-relaxed text-primary-foreground", pending && "opacity-60")}>
+        {content}
+      </div>
+      <span className="tabular mt-1 font-mono text-[11px] text-muted-foreground">{pending ? "Sending…" : at && time(at)}</span>
     </div>
   );
 }
@@ -74,6 +138,7 @@ export function Chat({ className }: { className?: string }) {
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
   const send = useMutation({
     mutationFn: (t: string) => api.post<{ reply: string }>("/api/chat", { text: t }),
     onSettled: async () => {
@@ -95,74 +160,99 @@ export function Chat({ className }: { className?: string }) {
   };
 
   return (
-    <Card className={cn("flex flex-col", className)}>
-      <CardTitle icon={<Monogram className="size-5 rounded-md" />}>Steward</CardTitle>
-      <div className="min-h-32 flex-1 space-y-2.5 overflow-y-auto pr-1 text-sm">
-        {history.length === 0 && !pendingText && (
-          <p className="text-stone-500 dark:text-stone-400">
-            The same conversation as Telegram. Try “I lost the morning, replan my day”, “I'm free for 40 minutes, low energy” or “what was that AI tutor idea?”
-          </p>
-        )}
-        {history.map((m) => (
-          <div key={m.id}>
-            <div className={cn("flex items-end gap-2", m.role === "user" ? "justify-end" : "justify-start")}>
-              {m.role !== "user" && <Monogram className="mb-4 size-5 rounded-md" />}
-              <div
-                className={cn(
-                  "max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 leading-relaxed",
-                  m.role === "user"
-                    ? "bg-ink text-white dark:bg-stone-100 dark:text-stone-900"
-                    : m.source === "proactive"
-                      ? "border-l-2 border-accent bg-accent-soft/60 dark:bg-amber-950/40"
-                      : "bg-stone-100 ring-1 ring-inset ring-stone-200/60 dark:bg-stone-800 dark:ring-white/5",
-                )}
-              >
-                {m.source === "proactive" && (
-                  <span className="mb-0.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-amber-800 dark:text-amber-300">
-                    <BellRing className="size-3" /> Steward reached out
-                  </span>
-                )}
-                {m.content}
-                <span className={cn("mt-0.5 block text-[10px]", m.role === "user" ? "text-white/60 dark:text-stone-500" : "text-stone-400")}>{time(m.createdAt)}</span>
-              </div>
-            </div>
-            {m.role === "assistant" && m.traceId && <FeedbackBar m={{ ...m, traceId: m.traceId }} />}
-          </div>
-        ))}
-        {pendingText && (
-          <div className="flex justify-end">
-            <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl bg-ink px-3.5 py-2 text-white opacity-70 dark:bg-stone-100 dark:text-stone-900">{pendingText}</div>
-          </div>
-        )}
-        {send.isPending && (
-          <div className="flex items-center gap-1.5 text-xs text-stone-400">
-            <span className="flex gap-0.5">
-              <span className="size-1.5 animate-bounce rounded-full bg-stone-400 [animation-delay:-0.3s]" />
-              <span className="size-1.5 animate-bounce rounded-full bg-stone-400 [animation-delay:-0.15s]" />
-              <span className="size-1.5 animate-bounce rounded-full bg-stone-400" />
+    <Card className={cn("flex flex-col gap-0 overflow-hidden p-0", className)}>
+      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4">
+        <h2 className="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <Monogram className="size-5" />
+          Steward
+        </h2>
+        <span className="truncate text-xs text-muted-foreground">Same thread as Telegram</span>
+      </div>
+
+      <div className="min-h-32 flex-1 overflow-y-auto px-4 py-4" aria-live="polite">
+        {history.length === 0 && !pendingText ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+            <span className="flex size-9 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground">
+              <MessageSquare className="size-4" />
             </span>
-            Steward is working…
+            <p className="max-w-64 text-[13px] text-muted-foreground">The same conversation as Telegram. Ask Steward to replan, find time, or recall something.</p>
+            <div className="flex flex-col items-center gap-1.5">
+              {SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setText(s);
+                    field.current?.focus();
+                  }}
+                  className="rounded-md border bg-background px-2.5 py-1 text-xs text-muted-foreground shadow-xs transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {history.map((m, i) => {
+              const day = dayLabel(m.createdAt);
+              const newDay = i === 0 || dayLabel(history[i - 1]!.createdAt) !== day;
+              return (
+                <Fragment key={m.id}>
+                  {newDay && (
+                    <div className="flex items-center gap-3 py-1" role="separator" aria-label={day}>
+                      <span className="h-px flex-1 bg-border" />
+                      <span className="text-[11px] font-medium text-muted-foreground">{day}</span>
+                      <span className="h-px flex-1 bg-border" />
+                    </div>
+                  )}
+                  {m.role === "user" ? <UserRow content={m.content} at={m.createdAt} /> : <AssistantRow m={m} />}
+                </Fragment>
+              );
+            })}
+            {pendingText && <UserRow content={pendingText} pending />}
+            {send.isPending && (
+              <div className="flex items-center gap-2.5">
+                <Monogram className="size-5" />
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <UISpinner className="size-3.5" />
+                  Steward is working…
+                </span>
+              </div>
+            )}
+            {send.isError && <ErrorNote error={send.error} />}
           </div>
         )}
-        {send.isError && <p className="text-xs text-red-600">⚠️ {send.error.message}</p>}
         <div ref={end} />
       </div>
+
       <form
-        className="mt-3 flex gap-2"
+        className="shrink-0 border-t bg-card p-3"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
       >
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Message Steward…"
-          className="h-10 flex-1 rounded-[10px] bg-stone-100 px-3.5 text-sm ring-1 ring-inset ring-transparent transition placeholder:text-stone-400 focus:bg-[var(--surface)] focus:outline-none focus:ring-accent/70 dark:bg-stone-800"
-        />
-        <Button variant="primary" type="submit" disabled={!text.trim()} loading={send.isPending} aria-label="Send">
-          <SendHorizonal className="size-4" />
-        </Button>
+        <div className="flex items-end gap-2 rounded-lg border border-input bg-background py-1.5 pr-1.5 pl-3 shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+          <UITextarea
+            ref={field}
+            rows={1}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            placeholder="Message Steward…"
+            aria-label="Message Steward"
+            className="max-h-32 min-h-0 resize-none rounded-none border-0 bg-transparent px-0 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent"
+          />
+          <UIButton type="submit" size="icon-sm" className="size-7 shrink-0" disabled={!text.trim() || send.isPending} aria-label="Send">
+            {send.isPending ? <UISpinner className="size-3.5" /> : <ArrowUp className="size-4" />}
+          </UIButton>
+        </div>
       </form>
     </Card>
   );
