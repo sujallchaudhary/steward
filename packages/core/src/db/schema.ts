@@ -72,6 +72,8 @@ export type GoalHorizon = (typeof GOAL_HORIZONS)[number];
 export type ModeKind = (typeof MODE_KINDS)[number];
 
 export interface ProfileSettings {
+  /** What to call the user (dashboard, greetings). Optional; set in Settings or by telling Steward. */
+  displayName?: string;
   /** "HH:mm" local times */
   wakeTime: string;
   sleepTime: string;
@@ -235,6 +237,20 @@ export const messages = pgTable(
   },
   (t) => [index("messages_created_idx").on(t.createdAt), index("messages_search_idx").using("gin", t.search)],
 );
+
+/**
+ * Chat sessions ("New chat"). There is one message log shared by Telegram, WhatsApp and the
+ * dashboard, so a session is a range of it: every message with id > after_message_id, up to the
+ * next session's start. Only the current (latest) session is replayed to the model; older ones stay
+ * readable and searchable. No row yet = one implicit session covering the whole log.
+ */
+export const chatSessions = pgTable("chat_sessions", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  afterMessageId: bigint("after_message_id", { mode: "number" }).notNull(),
+  /** dashboard | telegram | whatsapp | chat (the agent) */
+  startedVia: text("started_via").notNull().default("dashboard"),
+  startedAt: ts("started_at").notNull().defaultNow(),
+});
 
 /**
  * Summaries of the conversation, written in the background by the cheap model from user and

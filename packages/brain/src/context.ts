@@ -16,6 +16,7 @@ import {
   currentMode,
   formatLocal,
   formatLocalShort,
+  currentSessionStart,
   latestCheckpoint,
   learningSessionState,
   listGoals,
@@ -33,7 +34,10 @@ const clipText = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}
  * Both are written by the cheap model from user/assistant chat text only (see continuity.ts).
  */
 export async function conversationContext(db: DB): Promise<string[]> {
-  const [checkpoint, days] = await Promise.all([latestCheckpoint(db), recentDaySummaries(db, 3)]);
+  const [latest, days, sessionStart] = await Promise.all([latestCheckpoint(db), recentDaySummaries(db, 3), currentSessionStart(db)]);
+  // After "New chat", the previous chat's checkpoint isn't carried over (the user asked for a fresh start);
+  // day summaries and automatic retrieval still bring back what matters.
+  const checkpoint = latest && latest.toMessageId > sessionStart ? latest : undefined;
   if (!checkpoint && !days.length) return [];
   const lines = ["", "Earlier conversation (background summaries; the replayed messages are newer and win on conflicts):"];
   if (checkpoint) lines.push(`Checkpoint up to message #${checkpoint.toMessageId}:`, clipText(checkpoint.content, 1_600));

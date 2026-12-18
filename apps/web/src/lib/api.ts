@@ -127,6 +127,8 @@ export type FreeOption =
   | { kind: "rest"; minutes: number; reason: string };
 
 export interface Settings {
+  /** What to call the user (sidebar, greetings). */
+  displayName?: string;
   wakeTime: string;
   sleepTime: string;
   morningBriefTime: string;
@@ -1007,4 +1009,16 @@ export interface MeetingFacts {
   mentions: Array<{ role: string; createdAt: string; snippet: string }>;
   companyDomains: string[];
   prepared: string | null;
+}
+
+// ---------- Chat sessions ("New chat"): GET/POST /api/chat/sessions, GET /api/messages?session= ----------
+export interface ChatSession {
+  /** 0 = the conversation before the first "New chat". */
+  id: number;
+  current: boolean;
+  /** The user's first message in it (trimmed), or null when only Steward spoke. */
+  title: string | null;
+  messages: number;
+  startedAt: string | null;
+  lastAt: string | null;
 }

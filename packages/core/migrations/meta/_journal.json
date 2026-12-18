@@ -134,6 +134,13 @@
       "when": 1797632428527,
       "tag": "0018_mcp_oauth",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797633982956,
+      "tag": "0019_chat_sessions",
+      "breakpoints": true
     }
   ]
 }

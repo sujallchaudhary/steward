@@ -50,7 +50,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Theme, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { type Problem, api } from "../lib/api.ts";
+import { type Problem, type SettingsResponse, api } from "../lib/api.ts";
 import { useLiveUpdates } from "../lib/live.ts";
 import { Link, navigate, usePath } from "../lib/router.tsx";
 import { Monogram } from "./ui.tsx";
@@ -96,6 +96,8 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
 ];
 export const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
+/** Pages that fill the viewport and manage their own scrolling. */
+const FULL_HEIGHT = new Set(["/chat"]);
 const isActive = (href: string, path: string) => (href === "/" ? path === "/" : path.startsWith(href));
 const pageOf = (path: string) => {
   for (const g of NAV_GROUPS) for (const i of g.items) if (isActive(i.href, path)) return { group: g.label, item: i };
@@ -205,8 +207,17 @@ function LiveIndicator({ live }: { live: boolean }) {
   );
 }
 
+/** "Sujal Chaudhary" → "SC"; a single name → its first two letters. */
+const initialsOf = (name: string) => {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return (parts.length > 1 ? parts[0]![0]! + parts[parts.length - 1]![0]! : (parts[0] ?? "").slice(0, 2)).toUpperCase();
+};
+
 function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) {
   const { theme, setTheme } = useTheme();
+  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: () => api.get<SettingsResponse>("/api/settings"), staleTime: 60_000 });
+  const name = settings?.settings.displayName?.trim() || null;
+  const initials = name ? initialsOf(name) : "?";
   const { data: inbox } = useQuery({
     queryKey: ["matters"],
     queryFn: () => api.get<Array<{ state: string }>>("/api/matters"),
@@ -221,7 +232,7 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
             <SidebarMenuButton size="lg" asChild>
               <Link href="/">
                 <Monogram className="size-8" />
-                <div className="grid flex-1 text-left leading-tight">
+                <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
                   <span className="truncate text-sm font-semibold">Steward</span>
                   <span className="truncate text-xs text-muted-foreground">Chief of staff</span>
                 </div>
@@ -257,13 +268,13 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <SidebarMenuButton size="lg" className="data-[state=open]:bg-sidebar-accent">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background text-xs font-semibold">You</span>
-                  <div className="grid flex-1 text-left leading-tight">
-                    <span className="truncate text-sm font-medium">Owner</span>
-                    <span className="truncate text-xs text-muted-foreground">Single-user workspace</span>
+                <SidebarMenuButton size="lg" className="data-[state=open]:bg-sidebar-accent" tooltip={name ?? "Account"}>
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground">{initials}</span>
+                  <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
+                    <span className="truncate text-sm font-medium">{name ?? "Add your name"}</span>
+                    <span className="truncate text-xs text-muted-foreground">{name ? "Personal workspace" : "Settings → General"}</span>
                   </div>
-                  <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
+                  <ChevronsUpDown className="ml-auto size-4 text-muted-foreground group-data-[collapsible=icon]:hidden" />
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" className="w-(--radix-dropdown-menu-trigger-width) min-w-56">
@@ -306,6 +317,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const logout = useMutation({ mutationFn: () => api.post("/auth/logout"), onSuccess: () => window.location.assign("/") });
   const { group, item } = pageOf(path);
+  const fullHeight = FULL_HEIGHT.has(path);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -321,7 +333,8 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider>
       <AppSidebar path={path} onLogout={() => logout.mutate()} />
-      <SidebarInset className="min-w-0">
+      {/* Full-height pages (the chat) scroll inside themselves; the rest scroll the window. */}
+      <SidebarInset className={cn("min-w-0", fullHeight && "h-svh overflow-hidden")}>
         <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/70">
           <SidebarTrigger className="-ml-1 text-muted-foreground" />
           <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
@@ -347,10 +360,16 @@ export function Layout({ children }: { children: ReactNode }) {
             </Button>
           </div>
         </header>
-        <div key={path} className="mx-auto w-full max-w-7xl animate-enter px-4 py-6 md:px-8 md:py-8">
-          <AlertsBanner />
-          {children}
-        </div>
+        {fullHeight ? (
+          <div key={path} className="flex min-h-0 flex-1 animate-enter flex-col">
+            {children}
+          </div>
+        ) : (
+          <div key={path} className="mx-auto w-full max-w-7xl animate-enter px-4 py-6 md:px-8 md:py-8">
+            <AlertsBanner />
+            {children}
+          </div>
+        )}
       </SidebarInset>
       <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} onLogout={() => logout.mutate()} />
     </SidebarProvider>

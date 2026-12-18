@@ -100,10 +100,10 @@ const SHORTCUTS: Record<HelpChannel, string> = {
     "/today · /tasks · /free 45 [low|medium|high]",
     "/plan (morning brief) · /checkout · /review · /digest",
     "/focus 90m · /break 2h · /pause · /back",
-    "/learn · /quiz · /login · /help [topic]",
+    "/learn · /quiz · /new (fresh chat) · /login · /help [topic]",
   ].join("\n"),
-  whatsapp: "Shortcuts: /plan · /checkout · /review · /digest · /quiz · /login · /help [topic]\nWhen I offer numbered options, reply with the number.",
-  dashboard: "Everything works by just asking here. The pages on the left show your day, tasks, learning, memory and settings.",
+  whatsapp: "Shortcuts: /plan · /checkout · /review · /digest · /quiz · /new (fresh chat) · /login · /help [topic]\nWhen I offer numbered options, reply with the number.",
+  dashboard: "Everything works by just asking here. The pages on the left show your day, tasks, learning, memory and settings. /new or \"New chat\" starts a fresh chat.",
 };
 
 /** The help text for a channel; `topic` picks one area ("plan", "learn", …). */
@@ -129,6 +129,13 @@ export function helpText(channel: HelpChannel, topic?: string): string {
     .filter((l, i, a) => l !== "" || (a[i - 1] !== "" && i > 0))
     .join("\n");
 }
+
+/** "/new" or "/newchat": start a fresh chat session (the reply is the same on every channel). */
+export const isNewChat = (text: string) => /^\/(new|newchat|reset)(?:@\w+)?\s*$/i.test(text.trim());
+export const newChatReply = (started: boolean) =>
+  started
+    ? "New chat started. Earlier messages won't be replayed, but I still have your memory, tasks, notes and calendar, and I can look things up from past chats if you ask."
+    : "This chat is already fresh. Go ahead.";
 
 /** "/help", "help", "/help learn", "help calendar" → the topic (or "" for general help); null if it isn't a help request. */
 export function parseHelp(text: string): string | null {

@@ -93,7 +93,10 @@ import {
   loginTokens,
   parseUserDateTime,
   recentToolCalls,
+  listChatSessions,
   recentMessages,
+  sessionMessages,
+  startChatSession,
   respondToMatter,
   searchNotes,
   spendSince,
@@ -163,7 +166,7 @@ import type { TelegramStatus } from "./telegram.ts";
 import type { WhatsAppStatus } from "./whatsapp.ts";
 import { createIngestApp } from "./ingest.ts";
 import { createMcpApp } from "./mcp.ts";
-import { helpText, parseHelp } from "./help.ts";
+import { helpText, isNewChat, newChatReply, parseHelp } from "./help.ts";
 import { assertSafeUrl } from "./integrations/web.ts";
 import type { Problem } from "./alerts.ts";
 import { appEventsWebhook, appsApi } from "./apps-http.ts";
@@ -499,8 +502,14 @@ export function createHttpApp(deps: HttpDeps) {
     if (c.req.method !== "GET" && c.res.status < 400) deps.bus?.emit("all");
   });
 
+  // Chat sessions ("New chat"): only the current one is replayed to the model; past ones stay readable.
+  api.get("/chat/sessions", async (c) => c.json(await listChatSessions(deps.db)));
+  api.post("/chat/sessions", async (c) => c.json(await startChatSession(deps.db, now(), "dashboard")));
   api.get("/messages", async (c) => {
-    const rows = await recentMessages(deps.db, Math.min(Number(c.req.query("limit")) || 60, 200));
+    const s = c.req.query("session");
+    const session = s === undefined || s === "current" ? null : Number(s);
+    if (session !== null && !Number.isInteger(session)) throw new HttpError(400, "bad session");
+    const rows = await sessionMessages(deps.db, session, Math.min(Number(c.req.query("limit")) || 60, 200));
     // Agent replies carry their trace, so the chat can show 👍/👎.
     const traced = await tracesForMessages(deps.db, rows.filter((r) => r.role === "assistant").map((r) => r.id));
     return c.json(
@@ -778,6 +787,7 @@ export function createHttpApp(deps: HttpDeps) {
         manualMd: z.string().max(12_000).optional(),
         settings: z
           .object({
+            displayName: z.string().trim().max(60),
             wakeTime: hhmm,
             sleepTime: hhmm,
             morningBriefTime: hhmm,
@@ -829,6 +839,11 @@ export function createHttpApp(deps: HttpDeps) {
     // JSON { text, images? } or multipart (integrations/images.ts); images are validated, never stored.
     const { text, images } = await readChatRequest(c);
     if (images.length) return c.json({ reply: await deps.chat(text, images) });
+    // /new starts a fresh chat session without the model.
+    if (isNewChat(text)) {
+      const r = await startChatSession(deps.db, now(), "dashboard");
+      return c.json({ reply: newChatReply(r.started), newSession: r.started });
+    }
     // /help is answered without the model, and kept in the conversation like any other turn.
     const topic = parseHelp(text);
     if (topic !== null) {

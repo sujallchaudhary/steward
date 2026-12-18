@@ -190,6 +190,11 @@
   ::selection {
     background: color-mix(in oklab, var(--brand) 22%, transparent);
   }
+  /* Slim, quiet scrollbars everywhere (the thumb only; no track). */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent;
+  }
 }
 
 @layer utilities {

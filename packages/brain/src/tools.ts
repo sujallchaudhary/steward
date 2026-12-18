@@ -459,8 +459,9 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
 
     defineTool({
       name: "update_profile",
-      description: "Update the user's timezone, daily rhythm and nudge settings, or mark onboarding complete.",
+      description: "Update the user's name, timezone, daily rhythm and nudge settings, or mark onboarding complete.",
       inputSchema: z.object({
+        name: z.string().trim().min(1).max(60).optional().describe("What to call the user (as they asked to be called)"),
         timezone: z.string().optional().describe('IANA name, e.g. "Asia/Kolkata", "Europe/London"'),
         wake_time: z.string().regex(/^\d{2}:\d{2}$/).optional(),
         sleep_time: z.string().regex(/^\d{2}:\d{2}$/).optional(),
@@ -477,6 +478,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       run: (i) =>
         guard(async () => {
           const settings = {
+            ...(i.name && { displayName: i.name }),
             ...(i.wake_time && { wakeTime: i.wake_time }),
             ...(i.sleep_time && { sleepTime: i.sleep_time }),
             ...(i.morning_brief_time && { morningBriefTime: i.morning_brief_time }),

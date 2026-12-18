@@ -164,8 +164,11 @@ export function Settings() {
       <div className="flex gap-10">
         <SectionNav />
         <div className="min-w-0 max-w-3xl flex-1 space-y-6">
-          <SettingsCard id="general" title="General" description="Where you are and how your week is laid out.">
+          <SettingsCard id="general" title="General" description="Who you are, where you are, and how your week is laid out.">
             <Grid>
+              <SettingField label="Your name" htmlFor="set-name" hint="Shown in the sidebar and used in greetings.">
+                <Input id="set-name" value={s.displayName ?? ""} maxLength={60} onChange={(e) => setS({ ...s, displayName: e.target.value })} autoComplete="name" />
+              </SettingField>
               <SettingField label="Timezone" htmlFor="set-tz" hint="IANA name, e.g. Asia/Kolkata.">
                 <Input id="set-tz" value={tz} onChange={(e) => setTz(e.target.value)} list="tz-list" autoComplete="off" spellCheck={false} />
                 <datalist id="tz-list">

@@ -34,11 +34,12 @@ import {
   touchGoal,
   resolveGoalId,
   resolveTaskId,
+  startChatSession,
 } from "@steward/core";
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { type Captured, URL_RE } from "./capture.ts";
-import { helpText } from "./help.ts";
+import { helpText, newChatReply } from "./help.ts";
 import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import { VoiceError, heardLine, voiceText } from "./integrations/voice.ts";
 import { keyboard } from "./notifier.ts";
@@ -246,6 +247,7 @@ export function createBot(deps: BotDeps): Bot {
 
   bot.command("start", (ctx) => ctx.reply(helpText("telegram")));
   bot.command("help", (ctx) => ctx.reply(helpText("telegram", typeof ctx.match === "string" ? ctx.match : undefined)));
+  bot.command(["new", "newchat", "reset"], async (ctx) => ctx.reply(newChatReply((await startChatSession(deps.db, now(), "telegram")).started)));
 
   bot.command("tasks", async (ctx) => {
     const zone = await tz();

@@ -8,7 +8,7 @@
  * and a time-boxed linking window. Buttons become "reply 1, 2 or 3".
  */
 import { type Button, type ChatImage, ImageError, MAX_IMAGE_BYTES, toChatImage } from "@steward/brain";
-import type { DB } from "@steward/core";
+import { type DB, startChatSession } from "@steward/core";
 import {
   Browsers,
   DisconnectReason,
@@ -26,7 +26,7 @@ import {
 import type { Logger } from "pino";
 import QRCode from "qrcode";
 import { chunkText, whileTyping } from "./bot.ts";
-import { helpText } from "./help.ts";
+import { helpText, isNewChat, newChatReply } from "./help.ts";
 import { type ButtonDeps, handleButton, startQuiz } from "./buttons.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { clearPgAuthState, usePgAuthState } from "./integrations/whatsapp-auth.ts";
@@ -348,6 +348,7 @@ export class WhatsAppRuntime {
     }
     const cmd = text.toLowerCase().split(/\s+/)[0];
     if (cmd === "/help" || cmd === "/start") return this.say(helpText("whatsapp", cmd === "/help" ? text.trim().split(/\s+/)[1] : undefined));
+    if (isNewChat(cmd ?? "")) return this.say(newChatReply((await startChatSession(this.deps.db, new Date(), "whatsapp")).started));
     if (cmd === "/login") return this.say(`Dashboard (one-time link, 10 minutes):\n${await this.deps.loginLink()}`);
     if (cmd === "/quiz") {
       for (const reply of (await startQuiz(this.deps.buttons.db, new Date())).replies) await this.send(reply.text, reply.buttons);
