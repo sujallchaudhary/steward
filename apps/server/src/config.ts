@@ -137,6 +137,20 @@ export const SECTIONS = {
       schema: z.number().min(0).max(1000),
     },
     {
+      key: "images",
+      label: "Images",
+      type: "select",
+      env: "STEWARD_MODEL_IMAGES",
+      default: "on",
+      options: [
+        { value: "on", label: "The main model can see images" },
+        { value: "off", label: "Text only (photos get a short explanation)" },
+      ],
+      help: "Most OpenAI, Gemini and OpenRouter models take photos; many local models don't. With text only, Steward keeps the caption and says it can't see the image.",
+      showIf: OTHER_IF,
+      schema: z.enum(["on", "off"]),
+    },
+    {
       key: "anthropicApiKey",
       label: "Claude API key",
       type: "secret",
@@ -424,6 +438,7 @@ export interface SectionValues {
     baseUrl?: string;
     inputPricePerM: number;
     outputPricePerM: number;
+    images: "on" | "off";
     anthropicApiKey?: string;
     awsRegion?: string;
     bedrockApiKey?: string;

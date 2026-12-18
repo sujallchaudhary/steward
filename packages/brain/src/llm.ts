@@ -6,6 +6,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { type DB, getProfile, localDate, localToDate, recordUsage, spendSince } from "@steward/core";
 import type { z } from "zod";
 import { Output, generateText } from "ai";
+import { type ChatImage, aiImageParts, claudeImageBlocks } from "./images.ts";
 import { ROUTES, type Route, estimateCostUsd } from "./models.ts";
 import { type ClaudeClient, aiCostUsd, extrasFor, modelFor, providerOf, tierOf } from "./provider.ts";
 
@@ -33,7 +34,8 @@ export class BudgetExceededError extends Error {}
  */
 export async function structured<S extends z.ZodType>(
   deps: LlmDeps,
-  opts: { route: Route; routeName: string; system: string; user: string; schema: S },
+  /** `images` (optional) go before the user text in the same turn. */
+  opts: { route: Route; routeName: string; system: string; user: string; schema: S; images?: ChatImage[] },
 ): Promise<z.infer<S>> {
   const now = deps.now ?? (() => new Date());
   if ((await budgetLeft(deps.db, now(), deps.dailyBudgetUsd)) <= 0) throw new BudgetExceededError("daily LLM budget spent");
@@ -45,7 +47,9 @@ export async function structured<S extends z.ZodType>(
     const r = await generateText({
       model: ai.model(tier),
       system: opts.system,
-      prompt: opts.user,
+      ...(opts.images?.length
+        ? { messages: [{ role: "user" as const, content: [...aiImageParts(opts.images), { type: "text" as const, text: opts.user }] }] }
+        : { prompt: opts.user }),
       output: Output.object({ schema: opts.schema }),
       maxOutputTokens: opts.route.maxTokens,
     });
@@ -70,7 +74,7 @@ export async function structured<S extends z.ZodType>(
     output_config: { effort: opts.route.effort, format: betaZodOutputFormat(opts.schema) },
     ...extrasFor(deps.client, opts.route.model),
     system: [{ type: "text", text: opts.system, cache_control: { type: "ephemeral" } }],
-    messages: [{ role: "user", content: opts.user }],
+    messages: [{ role: "user", content: opts.images?.length ? [...claudeImageBlocks(opts.images), { type: "text", text: opts.user }] : opts.user }],
   });
 
   await recordUsage(deps.db, {

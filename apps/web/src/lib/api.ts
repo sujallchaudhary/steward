@@ -791,3 +791,24 @@ export interface RecallReveal {
   answer: string;
   intervals: Record<RecallRating, number>;
 }
+
+// ---------- Chat with photos (POST /api/chat) ----------
+/** Image types the server accepts (checked from the bytes server-side). */
+export const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+export type ChatImageType = (typeof CHAT_IMAGE_TYPES)[number];
+/** Most images per message, and the most bytes per image, the server takes. */
+export const MAX_CHAT_IMAGES = 4;
+export const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
+/** One attached image: base64 (no data: prefix). */
+export interface ChatImagePayload {
+  data: string;
+  mediaType: ChatImageType;
+}
+/** POST /api/chat body. `text` may be empty when images are attached; images are never stored. */
+export interface ChatRequest {
+  text: string;
+  images?: ChatImagePayload[];
+}
+export interface ChatResponse {
+  reply: string;
+}

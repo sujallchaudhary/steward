@@ -24,6 +24,7 @@ import {
   appendMessage,
   getProfile,
   historyWindow,
+  imageNote,
   localDate,
   localToDate,
   recordUsage,
@@ -31,6 +32,7 @@ import {
 } from "@steward/core";
 import { type ModelMessage, generateText, stepCountIs, tool } from "ai";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
+import { type ChatImage, MAX_CHAT_IMAGES, aiImageParts, claudeImageBlocks, photoText } from "./images.ts";
 import { chatRoute, estimateCostUsd } from "./models.ts";
 import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor, providerOf } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
@@ -38,6 +40,7 @@ import { autoRecall } from "./retrieval.ts";
 import { chatTools } from "./tool-search.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
 import { type TurnTrace, startTurnTrace } from "./trace.ts";
+import { describeImages, estimateImagesUsd, imagesRejectedText, isImageUnsupportedError, visionProblem } from "./vision.ts";
 
 export interface AgentDeps {
   db: DB;
@@ -103,6 +106,8 @@ export interface RespondMeta {
   telegramMessageId?: number;
   /** Where the turn came from (recorded on its trace). */
   channel?: TraceChannel;
+  /** Photos for this turn only (vision.ts): never stored; `userText` is their caption. */
+  images?: ChatImage[];
 }
 
 // ---- Tracing hook (trace.ts): one `traces` row per turn, however it ends. Keep it separate from the turn logic. ----
@@ -133,10 +138,15 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     };
   }
 
-  // Guardrail: daily spend cap (local day).
+  // ---- Photos (vision.ts): this turn only, never stored ----
+  const images = (meta.images ?? []).slice(0, MAX_CHAT_IMAGES);
+  const route = chatRoute(deps.chatModel);
+
+  // Guardrail: daily spend cap (local day). Photos count up front (they're billed as input tokens).
   const budget = deps.dailyBudgetUsd ?? DEFAULT_DAILY_BUDGET_USD;
   const dayStart = localToDate(localDate(at, profile.timezone), "00:00", profile.timezone);
-  if ((await spendSince(db, dayStart)) >= budget) {
+  const imageUsd = images.length ? estimateImagesUsd(client, route, images) : 0;
+  if ((await spendSince(db, dayStart)) + imageUsd >= budget) {
     return {
       text: `I've hit today's AI budget ($${budget.toFixed(2)}), so I'm pausing smart replies until tomorrow. Shortcuts like /tasks, /focus and /break still work.`,
       stopReason: null,
@@ -146,28 +156,44 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     };
   }
 
+  // A provider that can't take these photos: keep the caption, say so plainly (no silent degrade).
+  const noVision = visionProblem(client, images);
+  if (noVision) {
+    trace.userMessageId = (await appendMessage(db, "user", photoText(userText, images.length), meta.telegramMessageId, at)).id;
+    trace.assistantMessageId = (await appendMessage(db, "assistant", noVision, undefined, now())).id;
+    return { text: noVision, stopReason: null, costUsd: 0, usage: emptyUsage() };
+  }
+
   const history = await historyWindow(db, deps.historyLimit ?? 20);
+  // The photo description (fast model) runs alongside retrieval; it is stored as `[photo: …]`.
+  const describing = describeImages({ db, client, now, dailyBudgetUsd: budget }, images, userText);
   // Automatic retrieval (code only) runs before the new turn is stored, so it can't find itself;
   // anything already in the replayed window is excluded.
   const recalled = await autoRecall(
     { db, now: at, tz: profile.timezone, semantic: deps.semantic, replayedFromId: history[0]?.id },
     userText,
   ).catch(() => "");
-  trace.userMessageId = (await appendMessage(db, "user", userText, meta.telegramMessageId, at)).id;
+  const turnText = images.length ? photoText(userText, images.length) : userText;
+  const described = images.length ? await describing : null;
+  const stored = described ? `${turnText}\n${imageNote(described)}` : turnText;
+  trace.userMessageId = (await appendMessage(db, "user", stored, meta.telegramMessageId, at)).id;
   const state = await buildStateSnapshot(db, profile, at, { recalled });
 
-  const route = chatRoute(deps.chatModel);
   const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, onToolCall: trace.tool };
   if (client.ai) {
     trace.model = client.ai.modelIds.main;
     const r = await respondWithAiSdk(client.ai, {
       system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, profile)}`,
       history: toHistory(history) as ModelMessage[],
-      userText,
+      userText: turnText,
+      images,
       state,
       tools: buildTools(toolCtx),
       maxTokens: route.maxTokens,
       record: (u) => recordUsage(db, { route: "chat", ...u }),
+    }).catch((err: unknown) => {
+      if (!images.length || !isImageUnsupportedError(err)) throw err;
+      return { text: imagesRejectedText(client), stopReason: null, costUsd: 0, usage: emptyUsage() } satisfies AgentReply;
     });
     trace.assistantMessageId = (await appendMessage(db, "assistant", r.text, undefined, now())).id;
     return r;
@@ -188,7 +214,8 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     messages: [
       ...toHistory(history),
       // Next turn this message is replayed as plain text; the marker isn't part of the cached bytes.
-      { role: "user", content: [{ type: "text", text: userText, cache_control: cache.tail }] },
+      // Photos precede the text in the same turn, so the marker on the final text block covers them.
+      { role: "user", content: [...claudeImageBlocks(images), { type: "text", text: turnText, cache_control: cache.tail }] },
       { role: "system", content: state },
     ],
   });
@@ -241,6 +268,7 @@ async function respondWithAiSdk(
     system: string;
     history: ModelMessage[];
     userText: string;
+    images: ChatImage[];
     state: string;
     tools: StewardTool[];
     maxTokens: number;
@@ -267,7 +295,12 @@ async function respondWithAiSdk(
   const r = await generateText({
     model: ai.model("main"),
     system: p.system,
-    messages: [...p.history, { role: "user", content: `${p.state}\n\n${p.userText}` }],
+    messages: [
+      ...p.history,
+      p.images.length
+        ? { role: "user", content: [...aiImageParts(p.images), { type: "text", text: `${p.state}\n\n${p.userText}` }] }
+        : { role: "user", content: `${p.state}\n\n${p.userText}` },
+    ],
     tools,
     stopWhen: stepCountIs(10),
     maxOutputTokens: p.maxTokens,

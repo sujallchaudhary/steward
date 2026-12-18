@@ -43,6 +43,8 @@ export interface ProviderInfo {
    * on a live account (same policy as `extendedCache`).
    */
   toolSearch?: boolean;
+  /** False when the configured (non-Claude) model can't take images (dashboard setting). Absent = it can. */
+  vision?: boolean;
 }
 
 /** A non-Claude model behind the Vercel AI SDK. */
@@ -82,6 +84,8 @@ export interface ProviderConfig {
   baseUrl?: string;
   inputPricePerM?: number;
   outputPricePerM?: number;
+  /** Non-Claude providers: false when the model can't take images (photos then get a clear reply). */
+  vision?: boolean;
 }
 
 const AI_LABELS: Record<AiSdkKind, string> = {
@@ -132,7 +136,7 @@ function aiClient(cfg: ProviderConfig & { kind: AiSdkKind }): ClaudeClient {
         throw new FeatureUnavailableError(`This step needs Claude; the current provider is ${AI_LABELS[cfg.kind]}.`);
       },
     },
-    provider: { kind: cfg.kind, label: `${AI_LABELS[cfg.kind]} · ${ids.main}`, webSearch: false, serverFallbacks: false },
+    provider: { kind: cfg.kind, label: `${AI_LABELS[cfg.kind]} · ${ids.main}`, webSearch: false, serverFallbacks: false, ...(cfg.vision === false && { vision: false }) },
     ai: {
       model: (tier) => (tier === "fast" && models.fast ? models.fast : models.main),
       modelIds: ids,
