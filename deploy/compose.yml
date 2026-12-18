@@ -1,0 +1,55 @@
+# Steward on any Docker host or self-hosted PaaS (Portainer, Coolify, Dokploy, CapRover, Unraid…).
+# The one-line installer (docs/install.md) writes nearly the same file for you; use this one when
+# you manage Compose yourself. Reference: docs/install.md#environment.
+#
+#   1. Set the three required values (in a .env file next to this one, or in your platform's UI):
+#        APP_SECRET         openssl rand -base64 32   (keep it forever: it encrypts saved credentials)
+#        POSTGRES_PASSWORD  openssl rand -hex 16      (letters and digits only; it goes into a URL)
+#        PUBLIC_URL         where you open the dashboard, e.g. https://steward.example.com
+#   2. docker compose up -d
+#   3. docker compose exec server node --import tsx apps/server/src/cli/login-link.ts
+#      prints a one-time sign-in link; open it and follow "Get started".
+#
+# HTTPS: put your reverse proxy (Caddy, Traefik, nginx, your platform's router) in front of port 8080,
+# or run the installer with --domain to get Caddy with an automatic certificate.
+name: steward
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16 # Postgres 16 + pgvector (semantic memory)
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: steward
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 16)}
+      POSTGRES_DB: steward
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U steward -d steward"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    # Pin a release (e.g. STEWARD_VERSION=v0.2.0) and change it to update; latest follows main.
+    image: ghcr.io/sujallchaudhary/steward:${STEWARD_VERSION:-latest}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    environment:
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET (openssl rand -base64 32)}
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL to the address you open the dashboard at}
+      DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD}@postgres:5432/steward
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      # 127.0.0.1 = only this machine (a proxy on the same host). Use 0.0.0.0 if your proxy runs elsewhere.
+      - "${STEWARD_BIND:-127.0.0.1}:${STEWARD_PORT:-8080}:8080"
+    # Reach services on the host, e.g. Ollama at http://host.docker.internal:11434/v1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

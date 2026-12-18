@@ -1,53 +1,228 @@
 # Running Steward
 
 Steward runs the same way everywhere: Docker starts Postgres and the server, and you set up
-everything else (AI provider, Telegram, WhatsApp, Google…) in the dashboard. Start on your own
-computer; move to a server later if you want it always on. Your data moves with one backup file.
+everything else (AI model, Telegram, WhatsApp, Google…) in the dashboard under **Get started**.
+Start on your own computer; move to a server later if you want it always on. Your data moves with one backup file.
 
-| | Your computer | Any cloud server |
+| | Your computer | Any server |
 |---|---|---|
-| Command | `./scripts/setup.sh` | `./scripts/setup.sh cloud your-domain.com` |
+| Command | `curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh \| sh` | the same, plus `\| sh -s -- --domain your-domain.com` |
 | Dashboard | http://localhost:8080 | https://your-domain.com (automatic certificate) |
 | Needs | Docker | a Linux VM (2 GB RAM or more), Docker, a domain pointing at it |
 | Always on | only while the computer is awake | yes |
 
-Both need internet for your AI provider, Telegram and WhatsApp (unless you run a local model). Neither needs GitHub, CI or a cloud account.
+Both need internet for your AI provider, Telegram and WhatsApp (unless you run a local model). Neither
+needs a git checkout, GitHub, CI or a cloud account. Prefer to build from source? See [From source](#from-source).
+Running your own Compose stack or a PaaS? See [Any Docker host](#any-docker-host-or-paas). Every
+installer option and setting: [install.md](install.md).
 
 ## 1. On your computer
 
-Requirements: [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on macOS and Windows; on Windows run the commands in WSL), and git.
+Requirements: [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on macOS and Windows; on Windows run the command in WSL).
 
-```bash
-git clone <this repo> steward && cd steward
-./scripts/setup.sh
+```sh
+curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh
 ```
 
-The script creates `.env` with fresh secrets (first run only), builds and starts everything, waits until
-it's healthy and prints a one-time sign-in link. Then, in the dashboard:
+It creates `~/steward` with `compose.yml`, `.env` (fresh secrets) and a `steward` helper, pulls the
+image, starts it, waits until it's healthy and prints a one-time sign-in link. Then, in the dashboard,
+**Get started** walks you through:
 
-1. **Connectors → AI model:** a Claude API key, Amazon Bedrock, or another provider. Press *Test connection*.
-2. **Connectors → Telegram** and/or **WhatsApp:** connect the chat app(s) you want to use.
-3. Optional: voice notes, Google Calendar, semantic memory, Nace, and the spending caps under Settings.
+1. your name and time zone,
+2. an AI model (a Claude API key, Amazon Bedrock, or another provider) with *Test connection*,
+3. Telegram and/or WhatsApp,
+4. optional extras: Google Calendar, voice notes, web search.
 
 Step-by-step instructions for each: [getting-started.md](getting-started.md). Every setting: [configuration.md](configuration.md).
 
-**Everyday commands**
-```bash
-./scripts/compose.sh logs -f server   # what it's doing
-./scripts/compose.sh down             # stop (data is kept)
-./scripts/setup.sh                    # start again, or update after `git pull`
-npm run login-link                    # a new sign-in link (or: ./scripts/compose.sh exec server node --import tsx apps/server/src/cli/login-link.ts)
-./scripts/backup.sh                   # back up the database to backups/
+**Everyday commands** (in `~/steward`)
+```sh
+./steward status        # health, URL, version
+./steward logs          # what it's doing
+./steward stop          # stop (data is kept); ./steward start to bring it back
+./steward update        # back up, pull the new image, restart
+./steward login-link    # a new sign-in link (or send /login to your bot)
+./steward backup        # back up the database to backups/
 ```
 
 **Reaching it from your phone.** Telegram and WhatsApp work from anywhere: Steward fetches its own
 messages, so no ports need opening. For the *dashboard* (and the Mac agent or iPhone Shortcuts from other devices):
-- same Wi-Fi: add `STEWARD_BIND=0.0.0.0` and `PUBLIC_URL=http://<your-computer's-LAN-IP>:8080` to `.env`, then re-run `./scripts/setup.sh`;
+- same Wi-Fi: in `~/steward/.env` set `STEWARD_BIND=0.0.0.0` and `PUBLIC_URL=http://<your-computer's-LAN-IP>:8080`, then `./steward start`;
 - anywhere, privately: a private network such as Tailscale, with `PUBLIC_URL` set to the address it gives your computer.
 
 **Things to know when running on a laptop.** Rituals and nudges only happen while it's awake and
 Docker is running (Docker Desktop can start at login). Google sign-in works with `http://localhost`
 redirect URIs. Register the URI shown on the Google Calendar card.
+
+## 2. On a server (any provider)
+
+Any Linux machine you can SSH into works: AWS, Google Cloud, Azure, DigitalOcean, Hetzner, a
+home server. Size: 2 GB RAM or more. ARM or x86.
+
+1. Point a domain (or subdomain) at the server's public IP with a DNS **A record**.
+2. Open ports **80** and **443** (and 22 for SSH); nothing else.
+3. Install Docker (`curl -fsSL https://get.docker.com | sh` on most distributions), then:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh -s -- --domain steward.your-domain.com
+   ```
+   Caddy gets and renews the HTTPS certificate. The server and Postgres are only reachable through it.
+   For a server, pin a release: add `--version v0.2.0`, or use the installer attached to a release
+   (`https://github.com/sujallchaudhary/steward/releases/latest/download/install.sh`), which pins its own version.
+4. Open the sign-in link it prints and follow Get started, as above. In Google Cloud, set the OAuth
+   redirect URI to `https://steward.your-domain.com/connectors/google/callback`.
+
+On AWS with Amazon Bedrock, you can attach an IAM role to the instance (Bedrock invoke permissions)
+and leave the AWS keys empty in the AI model settings.
+
+### Ports
+
+| Port | Who listens | Reachable from |
+|---|---|---|
+| 8080 (`STEWARD_PORT`) | the server (dashboard, API, MCP, ingest) | this machine only (`STEWARD_BIND=127.0.0.1`), unless you change it |
+| 80, 443 | Caddy, only with `--domain` | the internet (certificates and HTTPS) |
+| 5432 | Postgres | the Docker network only, never published by the installer |
+
+Outbound: your AI provider, Telegram, WhatsApp, Google and any other service you connect, over HTTPS.
+
+### Behind an existing reverse proxy
+
+Already run Caddy, Traefik, nginx or a platform router? Skip `--domain` and tell Steward its public address:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh -s -- --url https://steward.example.com
+```
+
+Point the proxy at `http://127.0.0.1:8080` (if the proxy runs in Docker or on another machine, set
+`STEWARD_BIND=0.0.0.0` in `.env` and firewall the port). Keep streaming responses unbuffered: the
+dashboard's live updates use server-sent events on `/api/events`.
+
+```caddy
+steward.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;          # live updates (server-sent events)
+    proxy_read_timeout 1h;
+    client_max_body_size 30m;     # photos in chat (up to 4 × 5 MB)
+}
+```
+
+## Updating
+
+```sh
+~/steward/steward update            # back up, pull the image for STEWARD_VERSION, restart
+~/steward/steward update v0.3.0     # move to another release (or back to an earlier one)
+```
+
+Re-running the install command does the same and also refreshes `compose.yml` and the helper; your
+`.env` and data are kept. With `STEWARD_VERSION=latest` you follow `main`; a release tag stays put
+until you change it. Migrations run when the server starts. They're backward compatible, so going
+back one release works too; if anything looks wrong, `./steward restore` the backup taken before the update.
+
+## Backups and restore
+
+```sh
+./steward backup                     # → ~/steward/backups/steward-<time>.sql.gz (kept 14 days)
+./steward restore backups/steward-<time>.sql.gz
+```
+
+- Restore replaces all data, after saving the current data as `…-before-restore.sql.gz`. The server
+  then migrates an older backup forward.
+- **Nightly:** `15 3 * * * $HOME/steward/steward backup >> $HOME/steward/backups/backup.log 2>&1` in `crontab -e`.
+- **Encrypt** on servers: install [age](https://github.com/FiloSottile/age), run `age-keygen -o steward-backup.key`
+  on a machine you trust, and set `BACKUP_AGE_RECIPIENT=age1…` in `.env`. Keep the key off the server;
+  restore with `./steward restore <file>.age steward-backup.key`.
+- **Off-site:** copy `~/steward/backups` anywhere, e.g. with [rclone](https://rclone.org) after the cron line.
+- Back up `.env` too (at least `APP_SECRET`), somewhere safe like a password manager: saved
+  credentials can't be decrypted without it.
+
+## Uninstall
+
+```sh
+~/steward/steward uninstall          # remove the containers; the database and ~/steward are kept
+~/steward/steward uninstall --purge  # delete everything: containers, database, backups, .env
+```
+
+## Moving from your computer to a server
+
+```sh
+# on your computer
+~/steward/steward backup
+scp ~/steward/backups/steward-<time>.sql.gz you@server:
+grep APP_SECRET ~/steward/.env                     # copy this value
+```
+```sh
+# on the server, after installing with --domain
+nano ~/steward/.env                                 # replace APP_SECRET with the one from your computer
+~/steward/steward start                             # apply it
+~/steward/steward restore ~/steward-<time>.sql.gz
+```
+Keeping the same `APP_SECRET` matters: saved credentials (Claude key, Telegram token, WhatsApp
+session) are encrypted with it. Then stop the copy on your computer (`~/steward/steward stop`)
+so two Stewards don't answer the same Telegram bot or WhatsApp number.
+
+## Upgrading from a source install
+
+Installed earlier with `git clone` and `./scripts/setup.sh`? You can keep doing that (see [From source](#from-source)),
+or switch to the installer and prebuilt images:
+
+```sh
+# in your checkout
+./scripts/backup.sh                                 # → backups/steward-<time>.sql.gz
+grep APP_SECRET .env                                # copy this value
+./scripts/compose.sh down                           # stop it (its data stays in its own volume)
+```
+```sh
+curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh    # add --domain … on a server
+nano ~/steward/.env                                 # replace APP_SECRET with the one from your checkout
+~/steward/steward start
+~/steward/steward restore /path/to/checkout/backups/steward-<time>.sql.gz
+```
+
+The installer refuses to start while the source stack is still running under the same name, and
+uses its own database volume, so the two never mix. Once you're happy, the old data can go with
+`docker volume rm steward_pgdata`. Encrypted backups (`.age`) restore with the key as a second argument.
+
+## Any Docker host or PaaS
+
+[`deploy/compose.yml`](../deploy/compose.yml) is a self-contained Compose file (no build, no
+checkout) for Portainer, Coolify, Dokploy, CapRover, Unraid or plain `docker compose`. Set
+`APP_SECRET`, `POSTGRES_PASSWORD` and `PUBLIC_URL` (reference: [install.md](install.md#environment)),
+start it, and get a sign-in link with
+`docker compose exec server node --import tsx apps/server/src/cli/login-link.ts`. Put your proxy in
+front of port 8080 for HTTPS. Images are `ghcr.io/sujallchaudhary/steward:<tag>` for linux/amd64 and linux/arm64.
+
+## From source
+
+For contributors, or to run your own changes. Requirements: Docker and git.
+
+```sh
+git clone https://github.com/sujallchaudhary/steward.git && cd steward
+./scripts/setup.sh                                  # this computer
+./scripts/setup.sh cloud steward.your-domain.com    # a server, HTTPS via Caddy
+```
+
+`setup.sh` builds the image from your checkout, creates `.env` on the first run and prints a sign-in
+link. Always run compose through `./scripts/compose.sh` (it loads the repo's `.env`):
+
+```sh
+./scripts/compose.sh logs -f server   # what it's doing
+./scripts/compose.sh down             # stop (data is kept)
+git pull && ./scripts/setup.sh        # update (remembers cloud mode and your domain)
+npm run login-link                    # a new sign-in link
+./scripts/backup.sh                   # → backups/steward-<time>.sql.gz (14 days kept; age and rclone supported)
+./scripts/restore.sh <file> [age-key] # replace the data with a backup (saves the current data first)
+```
+
+Moving a source install to a server works like the installer version above with `./scripts/backup.sh`
+and `./scripts/restore.sh`. Running a second stack on one machine: set `COMPOSE_PROJECT_NAME`,
+`STEWARD_PORT` and `POSTGRES_PORT` in its `.env`.
 
 **Without Docker (development).** Node 24 and Postgres 16 with the pgvector extension:
 ```bash
@@ -56,46 +231,7 @@ npm install && npm run web:build && npm run dev
 ```
 `npm run db:up` starts just the Docker Postgres if you have Docker but want to run the server with Node.
 
-## 2. On a cloud server (any provider)
-
-Any Linux machine you can SSH into works: AWS, Google Cloud, Azure, DigitalOcean, Hetzner, a
-home server. Size: 2 GB RAM or more. ARM or x86.
-
-1. Point a domain (or subdomain) at the server's public IP with a DNS **A record**.
-2. Open ports **80** and **443** (and 22 for SSH); nothing else.
-3. Install Docker and git, then:
-   ```bash
-   git clone <this repo> steward && cd steward
-   ./scripts/setup.sh cloud steward.your-domain.com
-   ```
-   Caddy gets the HTTPS certificate on its own. The server and Postgres are only reachable through it.
-4. Open the sign-in link it prints and set things up in the dashboard, as above. In Google Cloud,
-   change the OAuth redirect URI to `https://steward.your-domain.com/connectors/google/callback`.
-
-On AWS with Amazon Bedrock, you can attach an IAM role to the instance (Bedrock invoke permissions)
-and leave the AWS keys empty in Connectors → AI model.
-
-**Update:** `git pull && ./scripts/setup.sh` (it remembers cloud mode and your domain).
-
-### Moving from your computer to a server
-
-```bash
-# on your computer
-./scripts/backup.sh                                  # → backups/steward-<time>.sql.gz
-scp backups/steward-<time>.sql.gz you@server:steward/backups/
-grep APP_SECRET .env                                 # copy this value
-```
-```bash
-# on the server, after ./scripts/setup.sh cloud <domain>
-nano .env                                            # replace APP_SECRET with the one from your computer
-RESTORE_YES=1 ./scripts/restore.sh backups/steward-<time>.sql.gz
-./scripts/setup.sh                                   # restart with the restored data
-```
-Keeping the same `APP_SECRET` matters: saved credentials (Claude key, Telegram token, WhatsApp
-session) are encrypted with it. Then stop the copy on your computer (`./scripts/compose.sh down`)
-so two Stewards don't answer the same Telegram bot or WhatsApp number.
-
-## 3. Optional: automatic deploys from GitHub
+## Optional: automatic deploys from GitHub (source installs)
 
 If you keep your copy on GitHub, `.github/workflows/ci-cd.yml` can test every push, build an image,
 smoke-test and scan it, and deploy `main` to your server with a backup first and an automatic rollback.
@@ -109,7 +245,7 @@ main + DEPLOY_ENABLED ───────────────────�
 
 Without the setup below, CI still runs checks, builds and scans; it just doesn't deploy.
 
-1. Set up the server once with `./scripts/setup.sh cloud <domain>` (section 2), as a user in the `docker` group.
+1. Set up the server once from source with `./scripts/setup.sh cloud <domain>` (see [From source](#from-source)), as a user in the `docker` group.
 2. Create a deploy key and pin the host key:
    ```bash
    ssh-keygen -t ed25519 -f steward_deploy -N ""
@@ -136,18 +272,6 @@ No registry credentials are stored: CI pushes and the server pulls with the shor
 (sent over stdin; the server logs out right after pulling). **Roll back:** Actions → CI/CD → *Run
 workflow* → `image_tag` = a good commit's SHA. The server also rolls back by itself when a new image
 fails its health check.
-
-## Backups and restore
-
-- `./scripts/backup.sh` writes `backups/steward-<time>.sql.gz` and keeps 14 days. Nightly via cron:
-  `15 3 * * * cd /path/to/steward && ./scripts/backup.sh >> backups/backup.log 2>&1`
-- **Encrypt** on servers: install [age](https://github.com/FiloSottile/age), run `age-keygen -o steward-backup.key`
-  on a machine you trust, and put its public key in `.env` as `BACKUP_AGE_RECIPIENT=age1…`. Keep the key off the server.
-- **Off-site:** set `BACKUP_RCLONE_REMOTE` (any [rclone](https://rclone.org) remote).
-- **Restore:** `./scripts/restore.sh <file> [age-key]`. It replaces the current data and restarts the server,
-  which migrates an older backup forward.
-- Every automatic deploy also takes a backup first (last 5 kept).
-- Back up `.env` too (at least `APP_SECRET`), somewhere safe like a password manager.
 
 ## Rules that keep updates safe
 

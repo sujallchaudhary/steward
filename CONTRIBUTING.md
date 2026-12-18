@@ -70,6 +70,22 @@ Guides for common changes (a tool, a detector, a connector setting) are in [docs
 - Fill in the pull request template, link the issue, and update docs (`docs/`, `.env.example`, `CHANGELOG.md` under "Unreleased") when behaviour or settings change.
 - Never commit `.env`, keys or real personal data. Test fixtures and demo data use fictional names and placeholder numbers.
 
+## Cutting a release
+
+Maintainers only. Releases are tags; `.github/workflows/release.yml` does the rest.
+
+1. On `main`, move the `## [Unreleased]` notes in `CHANGELOG.md` under a new `## [X.Y.Z] - YYYY-MM-DD` heading (and update the compare links at the bottom, if any).
+2. Set `"version": "X.Y.Z"` in `apps/server`, `apps/web`, `apps/mac-agent`, `packages/core` and `packages/brain` `package.json`, then `npm install` to refresh `package-lock.json`.
+3. Commit ("Release X.Y.Z"), then tag and push:
+   ```sh
+   git tag -a vX.Y.Z -m "Steward X.Y.Z" && git push origin main vX.Y.Z
+   ```
+4. The workflow checks that the tag matches the package versions and has a CHANGELOG section, runs the tests, builds the image, installs it end to end with `install.sh` (backup, restore, update, uninstall) and scans it, then pushes `ghcr.io/<owner>/steward:vX.Y.Z`, `:X.Y.Z`, `:X.Y` and `:latest` for linux/amd64 and linux/arm64, and creates the GitHub Release with the CHANGELOG notes, `install.sh` pinned to that version and `compose.yml`.
+
+A tag with a suffix (`v0.3.0-rc.1`) makes a prerelease: its image gets only its own tags, never `latest`. If the workflow fails before publishing, fix it on `main`, delete the tag (`git push origin :vX.Y.Z && git tag -d vX.Y.Z`) and tag again.
+
+The installer on `main` (`install.sh`, served from raw.githubusercontent.com) must keep working with the latest release: it's POSIX `sh` (`sh -n install.sh` and `shellcheck -s sh install.sh` in CI), never prints secrets, and must stay idempotent.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE), the project's license.

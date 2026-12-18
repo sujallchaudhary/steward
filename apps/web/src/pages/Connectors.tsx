@@ -310,7 +310,7 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
 /** Which settings section each connector edits. */
 const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
 
-function TelegramLink({ c }: { c: Connector }) {
+export function TelegramLink({ c }: { c: Connector }) {
   const qc = useQueryClient();
   const link = useMutation({ mutationFn: () => api.post<{ code: string; url: string | null; expiresInMin: number }>("/api/config/telegram/link") });
   const unlink = useMutation({ mutationFn: () => api.del("/api/config/telegram/link"), onSuccess: () => qc.invalidateQueries() });
@@ -357,7 +357,7 @@ function TelegramLink({ c }: { c: Connector }) {
   );
 }
 
-function WhatsAppLink({ initial }: { initial: WhatsAppStatus }) {
+export function WhatsAppLink({ initial }: { initial: WhatsAppStatus }) {
   const qc = useQueryClient();
   const [phone, setPhone] = useState("");
   const [usePhone, setUsePhone] = useState(false);
@@ -439,7 +439,7 @@ function WhatsAppLink({ initial }: { initial: WhatsAppStatus }) {
   );
 }
 
-function ClaudeTest() {
+export function ClaudeTest() {
   const test = useMutation({ mutationFn: () => api.post<{ ok: boolean; detail: string }>("/api/config/claude/test") });
   return (
     <>
@@ -621,8 +621,15 @@ export function Connectors() {
   const { data, isLoading, error } = useQuery({ queryKey: ["connectors"], queryFn: () => api.get<Connector[]>("/api/connectors") });
   const connected = useQueryParam("connected");
   const oauthError = useQueryParam("error");
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  // ?open=<id> opens that connector's sheet (links from Get started and elsewhere).
+  const openParam = useQueryParam("open");
+  const [openId, setOpenId] = useState<string | null>(openParam);
+  const [sheetOpen, setSheetOpen] = useState(Boolean(openParam));
+  useEffect(() => {
+    if (!openParam) return;
+    setOpenId(openParam);
+    setSheetOpen(true);
+  }, [openParam]);
   const [filter, setFilter] = useState<Filter>("all");
   const open = data?.find((c) => c.id === openId) ?? null;
 

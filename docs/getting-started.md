@@ -15,28 +15,27 @@ The preview prints several one-time sign-in links (one per page; default port 87
 
 ## 2. Install on your computer
 
-Requirements: [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on macOS and Windows; on Windows run the commands in WSL) and git.
+Requirements: [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on macOS and Windows; on Windows run the command in WSL).
 
-```bash
-git clone <this repo> steward && cd steward
-./scripts/setup.sh
+```sh
+curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh
 ```
 
-On the first run the script:
-1. creates `.env` with a fresh `APP_SECRET` and Postgres password,
-2. builds the image and starts Postgres and the server (`http://localhost:8080`, reachable only from this computer by default),
+The installer:
+1. checks Docker and creates `~/steward` with a `.env` holding a fresh `APP_SECRET` and database password,
+2. pulls the image and starts Postgres and the server (`http://localhost:8080`, reachable only from this computer by default),
 3. waits until it's healthy and prints a **one-time sign-in link** (valid for 1 hour).
 
-Re-running `./scripts/setup.sh` is safe: it keeps your `.env` and data. Save `APP_SECRET` somewhere safe (a password manager): every credential you enter in the dashboard is encrypted with it.
+Re-running it is safe: it updates Steward and keeps your `.env` and data. Save `APP_SECRET` somewhere safe (a password manager): every credential you enter in the dashboard is encrypted with it. Options (another port or folder, a pinned version, HTTPS on a server): [install.md](install.md). Building from source instead: `git clone https://github.com/sujallchaudhary/steward.git && cd steward && ./scripts/setup.sh`.
 
-## 3. Sign in
+## 3. Sign in and follow Get started
 
-Open the link the script printed. Your browser gets an HttpOnly session cookie. To get a new link later:
+Open the link the installer printed. Your browser gets an HttpOnly session cookie. To get a new link later:
 
 - in Telegram or WhatsApp, send `/login` (link valid for 10 minutes), or
-- on the machine running Steward: `./scripts/compose.sh exec server node --import tsx apps/server/src/cli/login-link.ts`, or `npm run login-link` if you run the server with Node.
+- on the machine running Steward: `~/steward/steward login-link` (installer) or `npm run login-link` (source checkout).
 
-If the Today page offers to switch to your browser's time zone, accept it; rituals and the timetable use the profile time zone.
+A fresh install opens **Get started** (also under ⌘K): your name and time zone (taken from your browser), an AI model with *Test connection*, Telegram or WhatsApp, and optional extras. Each step uses the same forms as Connectors, so you can skip one and finish it there later. The sections below explain each step in detail.
 
 ## 4. Connect an AI provider
 

@@ -12,6 +12,7 @@ import { Connectors } from "./pages/Connectors.tsx";
 import { Goals } from "./pages/Goals.tsx";
 import { Inbox } from "./pages/Inbox.tsx";
 import { Settings } from "./pages/Settings.tsx";
+import { Setup } from "./pages/Setup.tsx";
 import { Tasks } from "./pages/Tasks.tsx";
 import { Learning } from "./pages/Learning.tsx";
 import { People } from "./pages/People.tsx";
@@ -38,6 +39,7 @@ const PAGES: Record<string, React.ComponentType> = {
   "/usage": Usage,
   "/connectors": Connectors,
   "/settings": Settings,
+  "/setup": Setup,
 };
 
 export function App() {

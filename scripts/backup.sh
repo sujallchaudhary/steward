@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
 
 mkdir -p backups && chmod 700 backups
-stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)${BACKUP_TAG:-}"
 dump() { ./scripts/compose.sh exec -T postgres pg_dump -U steward --no-owner --clean --if-exists steward | gzip -9; }
 
 if [[ "${BACKUP_AGE_RECIPIENT:-}" == age1* ]] && command -v age >/dev/null; then
@@ -27,7 +27,7 @@ else
   echo "note: not encrypted (set BACKUP_AGE_RECIPIENT and install age to encrypt)" >&2
 fi
 chmod 600 "$out"
-echo "$(date -u +%FT%TZ) wrote $out ($(du -h "$out" | cut -f1))"
+echo "$(date -u +%FT%TZ) wrote $out ($(du -h "$out" | cut -f1 | tr -d " "))"
 
 [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]] && rclone copy "$out" "$BACKUP_RCLONE_REMOTE"
 find backups -name 'steward-*.sql.gz*' -mtime +"$KEEP_DAYS" -delete

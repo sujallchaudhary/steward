@@ -16,6 +16,7 @@ import {
   Monitor,
   Moon,
   Plug,
+  Rocket,
   Search,
   Settings,
   Sun,
@@ -50,7 +51,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Theme, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { type Problem, type SettingsResponse, api } from "../lib/api.ts";
+import { type Problem, type SettingsResponse, type SetupStatus, api } from "../lib/api.ts";
 import { useLiveUpdates } from "../lib/live.ts";
 import { Link, navigate, usePath } from "../lib/router.tsx";
 import { Monogram } from "./ui.tsx";
@@ -99,7 +100,10 @@ export const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 /** Pages that fill the viewport and manage their own scrolling. */
 const FULL_HEIGHT = new Set(["/chat"]);
 const isActive = (href: string, path: string) => (href === "/" ? path === "/" : path.startsWith(href));
+/** Pages reached from banners and ⌘K rather than the sidebar. */
+const EXTRA_PAGES: Record<string, NavItem> = { "/setup": { href: "/setup", label: "Get started", icon: Rocket } };
 const pageOf = (path: string) => {
+  if (EXTRA_PAGES[path]) return { group: null, item: EXTRA_PAGES[path] };
   for (const g of NAV_GROUPS) for (const i of g.items) if (isActive(i.href, path)) return { group: g.label, item: i };
   return { group: null, item: NAV[0]! };
 };
@@ -149,6 +153,53 @@ function AlertsBanner() {
   );
 }
 
+const SETUP_SNOOZE = "steward.setup-snoozed";
+
+/**
+ * "Get started" banner on a fresh install: shown until the required steps are done or the user
+ * finishes/dismisses setup. Without a working AI model it comes back each browser session, since
+ * Steward can't do much without one.
+ */
+function SetupBanner({ path }: { path: string }) {
+  const qc = useQueryClient();
+  const [snoozed, setSnoozed] = useState(() => sessionStorage.getItem(SETUP_SNOOZE) === "1");
+  const { data: s } = useQuery({ queryKey: ["setup"], queryFn: () => api.get<SetupStatus>("/api/setup"), staleTime: 30_000 });
+  const finish = useMutation({ mutationFn: () => api.post<SetupStatus>("/api/setup/finish"), onSuccess: (d) => qc.setQueryData(["setup"], d) });
+  if (!s || path === "/setup" || snoozed) return null;
+  const aiReady = s.steps.find((x) => x.id === "ai")?.done ?? true;
+  if (aiReady && (s.complete || s.finished)) return null;
+  const left = s.steps.filter((x) => !x.done).length;
+  const dismiss = () => {
+    sessionStorage.setItem(SETUP_SNOOZE, "1");
+    setSnoozed(true);
+    if (!s.finished) finish.mutate();
+  };
+  return (
+    <div role="status" className="mb-6 flex items-center gap-3 rounded-lg border bg-card px-4 py-3 text-sm shadow-xs">
+      <span className="grid size-8 shrink-0 place-items-center rounded-md bg-brand-soft text-brand">
+        <Rocket className="size-4" aria-hidden />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium text-foreground">{aiReady ? "Finish setting up Steward" : "Connect an AI model to get started"}</p>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          {left} short step{left === 1 ? "" : "s"} left:{" "}
+          {s.steps
+            .filter((x) => !x.done)
+            .map((x) => ({ profile: "your name", ai: "an AI model", chat: "a chat app" })[x.id])
+            .join(", ")}
+          .
+        </p>
+      </div>
+      <Button size="sm" onClick={() => navigate("/setup")}>
+        Get started
+      </Button>
+      <Button variant="ghost" size="icon-sm" onClick={dismiss} aria-label="Dismiss setup reminder" className="text-muted-foreground">
+        <X />
+      </Button>
+    </div>
+  );
+}
+
 const THEMES: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: "light", label: "Light", icon: Sun },
   { value: "dark", label: "Dark", icon: Moon },
@@ -177,6 +228,10 @@ function CommandPalette({ open, onOpenChange, onLogout }: { open: boolean; onOpe
         </CommandGroup>
         <CommandSeparator />
         <CommandGroup heading="Preferences">
+          <CommandItem value="get started setup onboarding" onSelect={() => run(() => navigate("/setup"))}>
+            <Rocket />
+            Get started
+          </CommandItem>
           {THEMES.map((t) => (
             <CommandItem key={t.value} value={`theme ${t.label}`} onSelect={() => run(() => setTheme(t.value))}>
               <t.icon />
@@ -367,6 +422,7 @@ export function Layout({ children }: { children: ReactNode }) {
         ) : (
           <div key={path} className="mx-auto w-full max-w-7xl animate-enter px-4 py-6 md:px-8 md:py-8">
             <AlertsBanner />
+            <SetupBanner path={path} />
             {children}
           </div>
         )}
@@ -387,10 +443,22 @@ export function SignIn() {
           Steward bot on Telegram or WhatsApp and open the one-time link it sends.
         </p>
         <Separator className="my-5" />
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
-          Setting up for the first time? Open the sign-in link printed in the server log, or run{" "}
-          <code className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">npm run login-link</code> on the server.
-        </p>
+        <p className="text-[13px] font-medium text-foreground">Setting up for the first time?</p>
+        <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">Open the sign-in link the installer printed. Need a new one? On the machine running Steward:</p>
+        <dl className="mt-3 space-y-2 text-[13px]">
+          <div>
+            <dt className="text-xs text-muted-foreground">Installed with the one-line installer</dt>
+            <dd className="mt-1">
+              <code className="block rounded-md border bg-muted px-2.5 py-1.5 font-mono text-[12px] text-foreground">~/steward/steward login-link</code>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">Running from source</dt>
+            <dd className="mt-1">
+              <code className="block rounded-md border bg-muted px-2.5 py-1.5 font-mono text-[12px] text-foreground">npm run login-link</code>
+            </dd>
+          </div>
+        </dl>
       </div>
     </div>
   );

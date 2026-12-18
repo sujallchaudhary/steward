@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Install: a one-line installer (`curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh`, add `-s -- --domain <name>` for HTTPS on a server) that runs the prebuilt image with no git checkout, plus a `steward` helper (update, backup, restore, logs, sign-in link, uninstall), `deploy/compose.yml` for any Docker host, multi-arch release images, and a **Get started** page in the dashboard for first-run setup.
 - New dashboard design on shadcn/ui: neutral surfaces with one indigo accent, Inter + Geist Mono, a collapsible sidebar with breadcrumbs, a ⌘K command menu, light/dark/system themes, and every page rebuilt (tables, sheets, dialogs, toasts).
 - People: a light personal CRM with keep-in-touch cadences ("talk to Mom weekly"), birthdays, last contact (updated from finished promises and past meetings) and open promises per person, on a new People page and in chat (`add_person`, `log_contact`, …). Keep-in-touch nudges come with a ready-to-send opener; birthdays get a nudge the day before and on the day.
 - Meeting prep: 30 minutes before a meeting with other people (configurable, 0 = off), a short brief covering who's coming, when you last talked, open promises either way and related notes, optionally with a few web highlights about their company when Exa is connected. Calendar sync now stores invitees (never your own address).

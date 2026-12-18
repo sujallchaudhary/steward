@@ -173,6 +173,7 @@ import { appEventsWebhook, appsApi } from "./apps-http.ts";
 import type { AppsClient } from "./mcp-client.ts";
 import { PeopleError } from "@steward/core";
 import { mountPeopleRoutes } from "./http-people.ts";
+import { mountSetupRoutes } from "./setup.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
@@ -433,7 +434,7 @@ export function createHttpApp(deps: HttpDeps) {
   const secure = deps.env.PUBLIC_URL.startsWith("https://");
   const secret = deps.env.APP_SECRET;
   const limits = () => deps.config?.limits() ?? { dailyBudgetUsd: 2, proactiveBudgetUsd: 0.5 };
-  const LOGIN_HINT = "Send /login to your Steward bot, or run `npm run login-link` on the server, for a sign-in link.";
+  const LOGIN_HINT = "Send /login to your Steward bot, or run `steward login-link` (installer) or `npm run login-link` (source) on the server, for a sign-in link.";
 
   const authed = (c: Context) => {
     const v = getCookie(c, SESSION);
@@ -1198,6 +1199,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => c.json(await connectorList(deps, now())));
+  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()) });
   api.delete("/connectors/:provider", async (c) => {
     const provider = c.req.param("provider");
     if (provider !== "google") throw new HttpError(400, "unknown connector");

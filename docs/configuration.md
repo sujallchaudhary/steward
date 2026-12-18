@@ -14,7 +14,7 @@ The source of truth is `SECTIONS` in [`apps/server/src/config.ts`](../apps/serve
 
 ## Bootstrap variables (`.env`)
 
-`./scripts/setup.sh` writes these for you. Only `APP_SECRET` and `DATABASE_URL` are strictly required when running without Docker.
+The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `./scripts/setup.sh` write these for you. Only `APP_SECRET` and `DATABASE_URL` are strictly required when running without Docker.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -29,6 +29,8 @@ The source of truth is `SECTIONS` in [`apps/server/src/config.ts`](../apps/serve
 | `STEWARD_BIND` | `127.0.0.1` | Local mode: `0.0.0.0` makes the dashboard reachable from other devices on your network. |
 | `STEWARD_PORT` | `8080` | Local mode: host port for the dashboard. |
 | `STEWARD_IMAGE` | `steward:local` | Prebuilt image to run instead of building (used by the optional CI/CD deploy). |
+| `POSTGRES_PORT` | `5432` | Source checkout: host port for Postgres (on this machine only). The installer doesn't publish Postgres. |
+| `STEWARD_VERSION` | `latest` | Installer: the image tag to run (`v0.2.0`, `0.2`, `latest`). |
 | `BACKUP_AGE_RECIPIENT` | | An [age](https://github.com/FiloSottile/age) public key; `scripts/backup.sh` encrypts backups with it. |
 | `BACKUP_RCLONE_REMOTE` | | An [rclone](https://rclone.org) remote to copy backups to. |
 | `BACKUP_KEEP_DAYS` | `14` | How long `scripts/backup.sh` keeps local backups. |

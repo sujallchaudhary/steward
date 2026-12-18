@@ -1,0 +1,206 @@
+# Release: push a tag like v0.2.0 (see CONTRIBUTING.md → Cutting a release).
+#
+#   checks ──> verify (build amd64 → smoke + the installer end to end + Trivy) ──> publish (multi-arch push) ──> release
+#
+# Images: ghcr.io/<owner>/steward:v0.2.0, :0.2.0, :0.2 and :latest (prereleases like v0.3.0-rc.1 get only
+# their own tags). The GitHub Release gets the CHANGELOG.md section for the version, plus install.sh
+# pinned to this version and deploy/compose.yml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24"
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/steward
+
+jobs:
+  checks:
+    name: Typecheck · test · build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Tag matches the package versions and has CHANGELOG notes
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "::error::Tag $tag isn't a version like v1.2.3"; exit 1; }
+          for f in apps/server/package.json apps/web/package.json packages/core/package.json packages/brain/package.json; do
+            got="$(node -p "require('./$f').version")"
+            [ "$got" = "$version" ] || { echo "::error file=$f::version is $got, the tag says $version. Bump it and tag again."; exit 1; }
+          done
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error file=CHANGELOG.md::No '## [$version]' section. Add release notes and tag again."; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run web:build
+      - name: Installer scripts parse (POSIX sh) and pass shellcheck
+        run: |
+          sh -n install.sh
+          shellcheck -s sh install.sh
+          awk "/^cat > steward <<'HELPER'/{f=1;next}/^HELPER\$/{f=0}f" install.sh > /tmp/steward-helper.sh
+          shellcheck -s sh /tmp/steward-helper.sh
+
+  verify:
+    name: Verify the image and the installer
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (linux/amd64) for testing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/Dockerfile
+          platforms: linux/amd64
+          tags: steward:release-test
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+      - name: Install with install.sh, use the steward helper, uninstall
+        env:
+          STEWARD_IMAGE: steward:release-test
+          STEWARD_PROJECT: steward-release-test
+          STEWARD_YES: "1"
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/steward"
+          sh install.sh --dir "$dir" --port 18080 | tee /tmp/install.log
+          grep -q '/auth/callback?token=' /tmp/install.log
+          curl -fsS http://localhost:18080/health
+          curl -fsS http://localhost:18080/ | grep -q '<div id="root">'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/api/setup)" = "401"
+          # The printed link signs in once, and the setup status is served.
+          link="$(grep -o 'http://localhost:18080/auth/callback?token=[A-Za-z0-9_-]*' /tmp/install.log | tail -n 1)"
+          cookie="$(curl -s -o /dev/null -D - "$link" | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | head -n 1)"
+          curl -fsS -H "cookie: $cookie" http://localhost:18080/api/setup | grep -q '"steps"'
+          "$dir/steward" login-link | grep -q '/auth/callback?token='
+          "$dir/steward" backup
+          ls "$dir"/backups/steward-*.sql.gz
+          sh install.sh --dir "$dir"            # re-run = update, keeps secrets
+          "$dir/steward" restore "$(ls "$dir"/backups/steward-*.sql.gz | head -n 1)"
+          "$dir/steward" stop
+          "$dir/steward" start
+          "$dir/steward" uninstall --purge
+          test ! -e "$dir"
+          test -z "$(docker volume ls -q --filter name=steward-release-test)"
+      - name: Scan the image (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: steward:release-test
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  publish:
+    name: Push the multi-arch image
+    needs: [checks, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          flavor: latest=false
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ needs.checks.outputs.prerelease == 'false' }}
+          # OCI labels (source, version, revision, licenses…) link the package to this repository.
+          labels: |
+            org.opencontainers.image.title=Steward
+            org.opencontainers.image.description=A self-hosted personal chief of staff
+            org.opencontainers.image.licenses=Apache-2.0
+      - name: Build and push (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+  release:
+    name: GitHub Release
+    needs: [checks, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Notes from CHANGELOG.md and the pinned installer
+        env:
+          VERSION: ${{ needs.checks.outputs.version }}
+        run: |
+          set -eu
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          cat >> notes.md <<EOF
+
+          ## Install or update
+
+          \`\`\`sh
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/install.sh | sh
+          \`\`\`
+
+          Already installed? \`~/steward/steward update ${GITHUB_REF_NAME}\`. Image: \`${IMAGE_NAME}:${GITHUB_REF_NAME}\` (linux/amd64, linux/arm64). Docs: [docs/install.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/install.md).
+          EOF
+          mkdir -p dist
+          sed "s/^DEFAULT_VERSION=\"latest\"$/DEFAULT_VERSION=\"${GITHUB_REF_NAME}\"/" install.sh > dist/install.sh
+          grep -q "^DEFAULT_VERSION=\"${GITHUB_REF_NAME}\"$" dist/install.sh
+          cp deploy/compose.yml dist/compose.yml
+          sed -i "s|ghcr.io/sujallchaudhary/steward:\${STEWARD_VERSION:-latest}|${IMAGE_NAME}:\${STEWARD_VERSION:-${GITHUB_REF_NAME}}|" dist/compose.yml
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.checks.outputs.prerelease }}
+        run: |
+          flags=""
+          [ "$PRERELEASE" = "true" ] && flags="--prerelease"
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" dist/install.sh dist/compose.yml \
+            --title "Steward $GITHUB_REF_NAME" --notes-file notes.md --verify-tag $flags

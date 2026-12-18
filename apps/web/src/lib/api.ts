@@ -322,6 +322,16 @@ export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }
 
+/** GET /api/setup (apps/server/src/setup.ts): first-run "Get started" progress. */
+export interface SetupStatus {
+  steps: Array<{ id: "profile" | "ai" | "chat"; done: boolean }>;
+  extras: Array<{ id: "google" | "voice" | "exa"; done: boolean }>;
+  complete: boolean;
+  finished: boolean;
+  displayName: string | null;
+  timezone: string;
+}
+
 export interface SettingsResponse {
   timezone: string;
   settings: Settings;

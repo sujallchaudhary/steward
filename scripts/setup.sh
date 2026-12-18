@@ -5,15 +5,17 @@
 #   ./scripts/setup.sh cloud steward.example.com
 #                                            any server with a domain: HTTPS at https://steward.example.com
 #
-# Needs only Docker (Docker Desktop on macOS/Windows, Docker Engine on Linux). Everything else
-# (Claude, Telegram, WhatsApp, Google…) is set up in the dashboard afterwards.
+# Builds the image from this checkout (for contributors). To run a released version without cloning,
+# use install.sh instead (see docs/install.md). Needs only Docker; everything else (AI model,
+# Telegram, WhatsApp, Google…) is set up in the dashboard afterwards ("Get started").
 set -eu
 cd "$(dirname "$0")/.."
 
 MODE="${1:-local}"
 DOMAIN_ARG="${2:-}"
 say() { printf '%s\n' "$*"; }
-die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+step() { printf '\n==> %s\n' "$*"; }
+die() { printf '\nError: %s\n' "$*" >&2; exit 1; }
 
 case "$MODE" in
   local | cloud) ;;
@@ -21,6 +23,7 @@ case "$MODE" in
 esac
 [ "$MODE" = cloud ] && [ -z "$DOMAIN_ARG" ] && ! grep -qs '^DOMAIN=.' .env && die "cloud mode needs your domain: ./scripts/setup.sh cloud steward.example.com"
 
+step "Checking Docker"
 command -v docker >/dev/null 2>&1 || die "Docker isn't installed. Get it from https://docs.docker.com/get-docker/ and run this again."
 docker info >/dev/null 2>&1 || die "Docker is installed but not running. Start Docker Desktop (or the docker service) and run this again."
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is missing (the 'docker compose' command). Update Docker."
@@ -49,7 +52,7 @@ PUBLIC_URL=http://localhost:8080
 DATABASE_URL=postgres://steward:$PG@localhost:5432/steward
 STEWARD_MODE=local
 EOF
-  say "Created .env with fresh secrets."
+  step "Created .env with fresh secrets"
 fi
 
 if [ "$MODE" = cloud ]; then
@@ -57,27 +60,31 @@ if [ "$MODE" = cloud ]; then
   set_env STEWARD_MODE cloud
   set_env DOMAIN "$DOMAIN"
   set_env PUBLIC_URL "https://$DOMAIN"
-  say "Cloud mode for https://$DOMAIN. Make sure its DNS A record points at this server and ports 80 and 443 are open."
+  say "HTTPS for $DOMAIN: its DNS A record must point at this server and ports 80 and 443 must be open."
 else
   set_env STEWARD_MODE local
 fi
 
-say "Building and starting Steward (the first run takes a few minutes)…"
+step "Building and starting Steward (the first build takes a few minutes)"
 ./scripts/compose.sh up -d --build
 
-say "Waiting for the server to be ready…"
+printf 'Waiting for Steward to be ready…'
 i=0
-until ./scripts/compose.sh exec -T server node -e "fetch('http://localhost:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; do
+until ./scripts/compose.sh exec -T server node -e "fetch('http://localhost:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" </dev/null >/dev/null 2>&1; do
   i=$((i + 1))
-  [ "$i" -gt 90 ] && { ./scripts/compose.sh logs --tail 40 server; die "the server didn't become healthy. The log is above."; }
+  [ "$i" -gt 90 ] && { printf '\n'; ./scripts/compose.sh logs --tail 40 server; die "the server didn't become healthy. The log is above."; }
+  printf '.'
   sleep 2
 done
+printf ' ok\n'
 
 URL="$(grep '^PUBLIC_URL=' .env | cut -d= -f2-)"
+LINK="$(./scripts/compose.sh exec -T server node --import tsx apps/server/src/cli/login-link.ts </dev/null | tail -n 1)"
 say ""
 say "Steward is running at $URL"
-say "Sign in with this one-time link (valid 1 hour):"
-./scripts/compose.sh exec -T server node --import tsx apps/server/src/cli/login-link.ts | tail -n 1
 say ""
-say "Next, in the dashboard: Connectors → Claude (API key or Amazon Bedrock), then Telegram and/or WhatsApp."
-say "Later: ./scripts/compose.sh logs -f server · ./scripts/compose.sh down · re-run this script to update."
+say "Sign in with this one-time link (valid 1 hour), then follow Get started:"
+say "  $LINK"
+say ""
+say "Manage it with ./scripts/compose.sh  logs -f server | down | ps · re-run this script to update"
+say "New sign-in link: npm run login-link · backups: ./scripts/backup.sh and ./scripts/restore.sh"

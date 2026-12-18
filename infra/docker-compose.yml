@@ -15,7 +15,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "127.0.0.1:5432:5432" # this machine only, never public
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" # this machine only, never public
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U steward -d steward"]
       interval: 5s

@@ -1,8 +1,32 @@
 # Steward
 
 A self-hosted personal chief of staff: chat with it on Telegram, WhatsApp or its dashboard, and it plans your day, keeps track of your promises and learning, and remembers what matters, without nagging.
+Single-user and open source: your own computer or server, your own data.
 
 ![Today page: the daily briefing, today's timetable, actual-vs-plan strip and the conversation](docs/images/today.png)
+
+## Install
+
+You need [Docker](https://docs.docker.com/get-docker/). Pick one:
+
+**On your computer**
+```sh
+curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh
+```
+
+**On a server, with HTTPS** (point the domain at the server, open ports 80 and 443)
+```sh
+curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh -s -- --domain steward.example.com
+```
+
+**From source** (to build it yourself or contribute)
+```sh
+git clone https://github.com/sujallchaudhary/steward.git && cd steward && ./scripts/setup.sh
+```
+
+Already run Docker Compose, Portainer, Coolify or similar? Use [`deploy/compose.yml`](deploy/compose.yml).
+
+**Next:** open the sign-in link the installer prints and follow **Get started** in the dashboard: your name, an AI model, and Telegram or WhatsApp. Afterwards, `~/steward/steward` handles `update`, `backup`, `restore`, `logs`, `login-link` and `uninstall`. Details: [docs/install.md](docs/install.md) · servers, HTTPS and moving data: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Why it exists
 
@@ -68,37 +92,18 @@ Details: [docs/privacy-and-security.md](docs/privacy-and-security.md).
 
 All screenshots are from the built-in demo (`npm run preview`) with fictional data.
 
-## Quick start
-
-### Try the demo (no setup)
+## Try the demo (no setup)
 
 Needs Node 24.
 
 ```bash
-git clone <this repo> steward && cd steward
+git clone https://github.com/sujallchaudhary/steward.git && cd steward
 npm install && npm run web:build && npm run preview
 ```
 
 Open one of the printed sign-in links (default port 8787). It runs on demo data with an in-memory Postgres; no Docker, Telegram or API key needed, and scripted events play out so the dashboard moves. With `ANTHROPIC_API_KEY=sk-ant-… npm run preview` the real agent runs on the demo data with a $1/day cap.
 
-### Run it on your computer
-
-The only requirement is [Docker](https://docs.docker.com/get-docker/).
-
-```bash
-git clone <this repo> steward && cd steward
-./scripts/setup.sh                 # → http://localhost:8080
-```
-
-The script creates `.env` with fresh secrets, starts Postgres and the server, and prints a one-time sign-in link. In the dashboard, add an AI provider under **Connectors → AI model**, connect **Telegram** and/or **WhatsApp**, then say hi to start onboarding. Step by step: [docs/getting-started.md](docs/getting-started.md).
-
-### Run it on a server
-
-```bash
-./scripts/setup.sh cloud steward.example.com     # any Linux server with a domain pointing at it
-```
-
-Caddy gets the HTTPS certificate. Moving from your computer to a server later is one backup and one restore. See [docs/DEPLOY.md](docs/DEPLOY.md).
+To install it for real, see [Install](#install) above; step by step: [docs/getting-started.md](docs/getting-started.md). Moving from your computer to a server later is one backup and one restore ([docs/DEPLOY.md](docs/DEPLOY.md)).
 
 ## Which AI runs it
 
@@ -158,7 +163,7 @@ Early. Steward is a single-user project that works end to end and has a broad au
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Features](docs/features.md) · [Time tracking setup](docs/TRACKING.md)
+- [Install](docs/install.md) · [Getting started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Features](docs/features.md) · [Time tracking setup](docs/TRACKING.md)
 - [Architecture](docs/architecture.md) · [Privacy and security](docs/privacy-and-security.md) · [Deployment](docs/DEPLOY.md)
 - [Development](docs/development.md) · [FAQ and troubleshooting](docs/faq.md)
 
@@ -182,7 +187,8 @@ apps/server       Telegram + WhatsApp channels, HTTP API + auth, MCP, ingest, co
 apps/web          dashboard (Vite + React + Tailwind)
 apps/mac-agent    runs on your Mac (launchd): ActivityWatch + Screen Time → 15-minute totals
 evals             scenario/check/judge harness for the agent (`npm run eval`)
-infra/ scripts/   Docker, Caddy, setup, backups, demo preview
+infra/ scripts/   Docker, Caddy, setup from source, backups, demo preview
+install.sh        one-line installer (prebuilt image); deploy/compose.yml for any Docker host
 ```
 
 ## Contributing

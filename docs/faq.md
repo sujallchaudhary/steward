@@ -47,10 +47,12 @@ For a local install the URL is `http://localhost:8080/mcp`.
 
 | Symptom | Fix |
 |---|---|
-| `./scripts/setup.sh` says Docker isn't running | Start Docker Desktop (or the docker service) and re-run. |
+| The installer or `./scripts/setup.sh` says Docker isn't running | Start Docker Desktop (or the docker service) and re-run. On Linux, your user may need to be in the `docker` group. |
+| The installer says the port is in use | Something else listens on 8080. Re-run with `--port 8081` (or any free port). |
+| The installer says another Steward is running under the same name | A source checkout's stack uses the project name `steward`. Stop it (`./scripts/compose.sh down` in the checkout) or see [Upgrading from a source install](DEPLOY.md#upgrading-from-a-source-install). |
 | Server exits with "Invalid environment" | `.env` is missing `APP_SECRET` (32+ characters) or `DATABASE_URL`, or an override has an invalid value. The message names the variable. |
-| The sign-in link says expired or invalid | Links are single-use: 1 hour from setup or the CLI, 10 minutes from `/login`. Get a new one with `/login` in chat or `./scripts/compose.sh exec server node --import tsx apps/server/src/cli/login-link.ts`. |
-| Sign-in links point to the wrong address | Set `PUBLIC_URL` in `.env` to the address you actually open, then re-run `./scripts/setup.sh`. |
+| The sign-in link says expired or invalid | Links are single-use: 1 hour from setup or the CLI, 10 minutes from `/login`. Get a new one with `/login` in chat, `~/steward/steward login-link` (installer) or `npm run login-link` (source checkout). |
+| Sign-in links point to the wrong address | Set `PUBLIC_URL` in `.env` to the address you actually open, then `~/steward/steward start` (or re-run `./scripts/setup.sh` for a source checkout). |
 | Can't open the dashboard from my phone | Locally it binds to this computer only. Set `STEWARD_BIND=0.0.0.0` and `PUBLIC_URL=http://<LAN-IP>:8080`, or use a private network such as Tailscale. See [DEPLOY.md](DEPLOY.md). |
 | Connectors lost their credentials after moving or restoring | `APP_SECRET` changed. Restore the original value in `.env`. |
 | The bot doesn't answer in Telegram | Check Connectors → Telegram: the bot must be running and the chat linked. Only the linked chat gets answers. Make sure no second Steward (e.g. your laptop copy) uses the same bot token. |

@@ -118,6 +118,9 @@ export interface ProfileSettings {
   meetingPrepMinutes?: number;
   /** Add 2-3 web highlights about an attendee's company to the brief (only when Exa is connected). Absent = on. */
   meetingPrepWeb?: boolean;
+  // ---- First-run setup (dashboard "Get started", apps/server/src/setup.ts) ----
+  /** ISO time the user finished or dismissed Get started. Absent = not yet. */
+  setupFinishedAt?: string | null;
 }
 
 /** Weekday codes, as in recurrence rules (planning/recurrence.ts): index = JS getDay() (0 = Sunday). */

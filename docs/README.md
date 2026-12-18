@@ -3,6 +3,7 @@
 ## Using Steward
 | Doc | What's in it |
 |---|---|
+| [Install](install.md) | The one-line installer, its options, the `steward` helper, `deploy/compose.yml` and the environment reference |
 | [Getting started](getting-started.md) | Try the demo, install on your computer, first sign-in, connect an AI provider, Telegram, WhatsApp, voice and calendar, onboarding |
 | [Configuration](configuration.md) | Every dashboard setting, its environment-variable override, and the bootstrap variables |
 | [Features](features.md) | How scheduling, learning, memory, tracking, the proactive engine, voice notes, calendar and MCP behave |
