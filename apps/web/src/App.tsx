@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, lazy } from "react";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Layout, SignIn } from "./components/Layout.tsx";
 import { Spinner } from "./components/ui.tsx";
 import { api } from "./lib/api.ts";
@@ -40,10 +42,13 @@ export function App() {
   if (!session.data?.authenticated) return <SignIn />;
   const Page = PAGES[path] ?? Today;
   return (
-    <Layout>
-      <Suspense fallback={<Spinner />}>
-        <Page />
-      </Suspense>
-    </Layout>
+    <TooltipProvider delayDuration={300}>
+      <Layout>
+        <Suspense fallback={<Spinner />}>
+          <Page />
+        </Suspense>
+      </Layout>
+      <Toaster position="bottom-right" />
+    </TooltipProvider>
   );
 }

@@ -1,23 +1,28 @@
-import { clsx, type ClassValue } from "clsx";
-import { Loader2 } from "lucide-react";
-import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
-import { twMerge } from "tailwind-merge";
+/**
+ * Steward's app-level kit, built on shadcn/ui (components/ui/*). Pages import these for the common
+ * patterns (page header, section card, status badge, empty state); reach for the shadcn primitives
+ * directly (Dialog, DropdownMenu, Table, Tabs…) for everything else.
+ */
+import { type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, forwardRef } from "react";
+import { AlertCircle } from "lucide-react";
+import { Button as UIButton } from "@/components/ui/button";
+import { Spinner as UISpinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 
-export const cn = (...c: ClassValue[]) => twMerge(clsx(c));
+export { cn };
 
-type Variant = "primary" | "secondary" | "ghost" | "danger" | "brass" | "glass";
-const variants: Record<Variant, string> = {
-  primary:
-    "bg-ink text-white shadow-[0_1px_0_rgba(255,255,255,0.08)_inset,0_1px_2px_rgba(20,22,27,0.2)] hover:bg-[#25335a] active:translate-y-px dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-white",
-  secondary:
-    "bg-[var(--surface)] text-stone-800 ring-1 ring-[var(--hairline)] hover:bg-stone-50 hover:ring-stone-300 active:translate-y-px dark:text-stone-100 dark:hover:bg-stone-800",
-  ghost: "text-stone-600 hover:bg-stone-100 hover:text-stone-900 dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-stone-100",
-  danger: "text-red-700 ring-1 ring-red-200 hover:bg-red-50 dark:text-red-300 dark:ring-red-900 dark:hover:bg-red-950",
-  /** For use on ink surfaces (the Today briefing). */
-  brass: "bg-[#D09E45] text-[#1b1406] shadow-[0_1px_0_rgba(255,255,255,0.25)_inset] hover:bg-[#dcae5c] active:translate-y-px",
-  glass: "bg-white/10 text-white ring-1 ring-inset ring-white/15 hover:bg-white/15 active:translate-y-px",
+type Variant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "brass" | "glass";
+const VARIANT: Record<Variant, "default" | "outline" | "ghost" | "secondary" | "destructive"> = {
+  primary: "default",
+  secondary: "outline",
+  outline: "outline",
+  ghost: "ghost",
+  danger: "outline",
+  brass: "default",
+  glass: "secondary",
 };
 
+/** Button with a loading state. variant: primary (solid) · secondary/outline · ghost · danger. */
 export function Button({
   variant = "secondary",
   size = "md",
@@ -25,106 +30,148 @@ export function Button({
   className,
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; loading?: boolean }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" | "icon"; loading?: boolean }) {
   return (
-    <button
-      className={cn(
-        "inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] font-medium transition duration-150 ease-[var(--ease-calm)] disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-        size === "sm" ? "h-8 px-2.5 text-xs" : "h-9 px-3.5 text-sm",
-        variants[variant],
-        className,
-      )}
+    <UIButton
+      variant={VARIANT[variant]}
+      size={size === "sm" ? "sm" : size === "icon" ? "icon-sm" : "default"}
+      className={cn(variant === "danger" && "text-destructive hover:bg-destructive/5 hover:text-destructive", className)}
       disabled={loading || rest.disabled}
       {...rest}
     >
-      {loading && <Loader2 className="size-3.5 animate-spin" />}
+      {loading && <UISpinner className="size-3.5" />}
       {children}
-    </button>
+    </UIButton>
   );
 }
 
+/** A bordered section panel. */
 export function Card({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("rounded-lg border bg-card p-5 text-card-foreground shadow-xs", className)} {...rest} />;
+}
+
+/** Section heading inside a Card: title (with an optional muted icon) and actions on the right. */
+export function CardTitle({ icon, children, action, description }: { icon?: ReactNode; children: ReactNode; action?: ReactNode; description?: ReactNode }) {
   return (
-    <div
-      className={cn(
-        "rounded-[var(--radius-card)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] ring-1 ring-[var(--hairline)] dark:shadow-none",
-        className,
-      )}
+    <div className="mb-4 flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h2 className="flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground [&_svg]:size-4 [&_svg]:text-muted-foreground">
+          {icon}
+          {children}
+        </h2>
+        {description && <p className="mt-0.5 text-[13px] text-muted-foreground">{description}</p>}
+      </div>
+      {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
+    </div>
+  );
+}
+
+const TONES = {
+  neutral: "bg-secondary text-secondary-foreground border-border",
+  accent: "bg-brand-soft text-brand border-transparent",
+  good: "bg-success/10 text-success border-success/20",
+  warn: "bg-warning/10 text-[color-mix(in_oklab,var(--warning)_75%,var(--foreground))] border-warning/25",
+  bad: "bg-danger/10 text-danger border-danger/20",
+  info: "bg-info/10 text-info border-info/20",
+};
+export type Tone = keyof typeof TONES;
+/** Small status label. */
+export function Badge({ tone = "neutral", className, ...rest }: HTMLAttributes<HTMLSpanElement> & { tone?: Tone }) {
+  return (
+    <span
+      className={cn("inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium whitespace-nowrap [&_svg]:size-3", TONES[tone], className)}
       {...rest}
     />
   );
 }
-
-export function CardTitle({ icon, children, action }: { icon?: ReactNode; children: ReactNode; action?: ReactNode }) {
+/** A dot + label status (for lists and tables). */
+export function StatusDot({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
+  const dot = { neutral: "bg-muted-foreground/50", accent: "bg-brand", good: "bg-success", warn: "bg-warning", bad: "bg-danger", info: "bg-info" }[tone];
   return (
-    <div className="mb-4 flex items-center justify-between gap-2">
-      <h2 className="flex items-center gap-2 text-[13px] font-semibold tracking-[-0.005em] text-stone-800 dark:text-stone-100">
-        {icon}
-        {children}
-      </h2>
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span className={cn("size-1.5 rounded-full", dot)} />
+      {children}
+    </span>
+  );
+}
+
+const FIELD =
+  "w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30";
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(({ className, ...rest }, ref) => (
+  <input ref={ref} className={cn(FIELD, "h-9 py-1", className)} {...rest} />
+));
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...rest }, ref) => (
+  <textarea ref={ref} className={cn(FIELD, "min-h-16 py-2", className)} {...rest} />
+));
+/** Native select styled like the inputs (keyboard-friendly, works with <option> children). */
+export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(({ className, ...rest }, ref) => (
+  <select ref={ref} className={cn(FIELD, "h-9 cursor-pointer appearance-none bg-[length:16px] bg-[right_0.5rem_center] bg-no-repeat pr-8", SELECT_CHEVRON, className)} {...rest} />
+));
+const SELECT_CHEVRON =
+  "bg-[url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")]";
+
+/** Quiet empty state. */
+export function Empty({ children, icon, action }: { children: ReactNode; icon?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center">
+      {icon && <div className="mb-1 flex size-9 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground [&_svg]:size-4">{icon}</div>}
+      <p className="max-w-sm text-[13px] leading-relaxed text-muted-foreground">{children}</p>
       {action}
     </div>
   );
 }
 
-const tones = {
-  neutral: "bg-stone-100 text-stone-600 ring-1 ring-inset ring-stone-200/70 dark:bg-stone-800 dark:text-stone-300 dark:ring-white/5",
-  accent: "bg-accent-soft text-amber-800 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-950 dark:text-amber-200 dark:ring-amber-900",
-  good: "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
-  warn: "bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
-  bad: "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-300",
-  info: "bg-sky-50 text-sky-800 dark:bg-sky-950 dark:text-sky-300",
-};
-export function Badge({ tone = "neutral", className, ...rest }: HTMLAttributes<HTMLSpanElement> & { tone?: keyof typeof tones }) {
-  return <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium", tones[tone], className)} {...rest} />;
-}
-
-const field =
-  "w-full rounded-[10px] bg-[var(--surface)] px-3 py-2 text-sm ring-1 ring-[var(--hairline)] transition placeholder:text-stone-400 hover:ring-stone-300 focus:outline-none focus:ring-2 focus:ring-accent/70 dark:bg-stone-900 dark:hover:ring-stone-700";
-export const Input = ({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) => <input className={cn(field, "h-9", className)} {...rest} />;
-export const Textarea = ({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) => (
-  <textarea className={cn(field, className)} {...rest} />
-);
-export const Select = ({ className, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) => <select className={cn(field, "h-9", className)} {...rest} />;
-
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="px-4 py-7 text-center text-[13px] leading-relaxed text-stone-500 dark:text-stone-400">{children}</p>;
-}
-
-export function Spinner() {
+export function Spinner({ className }: { className?: string }) {
   return (
-    <div className="flex justify-center py-10 text-stone-400">
-      <Loader2 className="size-5 animate-spin" />
+    <div className={cn("flex justify-center py-10 text-muted-foreground", className)}>
+      <UISpinner className="size-5" />
     </div>
   );
 }
 
+/** Page title row: title, one-line description, actions on the right. */
 export function PageHeader({ title, subtitle, actions, eyebrow }: { title: string; subtitle?: ReactNode; actions?: ReactNode; eyebrow?: string }) {
   return (
-    <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
-      <div className="max-w-2xl">
-        {eyebrow && <p className="label mb-1.5">{eyebrow}</p>}
-        <h1 className="font-display text-[30px] font-medium leading-tight text-stone-900 dark:text-stone-50">{title}</h1>
-        {subtitle && <p className="mt-1.5 text-[13.5px] leading-relaxed text-stone-500 dark:text-stone-400">{subtitle}</p>}
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+      <div className="min-w-0 max-w-2xl">
+        {eyebrow && <p className="label mb-1">{eyebrow}</p>}
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
 
-/** The Steward monogram: a brass S ribbon with a key bow, on ink. */
+/** A key figure: label, value, optional hint. */
+export function Stat({ label, value, hint, className }: { label: ReactNode; value: ReactNode; hint?: ReactNode; className?: string }) {
+  return (
+    <div className={cn("min-w-0", className)}>
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <p className="tabular mt-1 text-2xl font-semibold tracking-tight text-foreground">{value}</p>
+      {hint && <p className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+/** The Steward mark: a solid tile with three agenda bars (the day, in order). */
 export function Monogram({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 64 64" className={cn("size-7 shrink-0", className)} aria-hidden>
-      <rect width="64" height="64" rx="16" fill="#1E2A44" />
-      <circle cx="23" cy="18.5" r="4.6" fill="none" stroke="#D09E45" strokeWidth="3.4" />
-      <path d="M27.4 20.6c2.4-1.2 4.9-1.6 7.6-1.6 5.6 0 9 2.8 9 6.6 0 9.6-21.6 5.6-21.6 15.4 0 4.4 3.9 7.4 10.2 7.4 3.6 0 6.7-.9 9.2-2.6" fill="none" stroke="#D09E45" strokeWidth="3.6" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M41.8 45.8v4.6M37.6 47.6v3.2" stroke="#D09E45" strokeWidth="3" strokeLinecap="round" />
+    <svg viewBox="0 0 32 32" className={cn("size-7 shrink-0", className)} aria-hidden>
+      <rect width="32" height="32" rx="8" className="fill-foreground" />
+      <rect x="8" y="9" width="16" height="3" rx="1.5" className="fill-background" />
+      <rect x="8" y="14.5" width="11" height="3" rx="1.5" className="fill-background" opacity="0.75" />
+      <rect x="8" y="20" width="7" height="3" rx="1.5" fill="var(--brand)" />
     </svg>
   );
 }
 
 export function ErrorNote({ error }: { error: unknown }) {
   if (!error) return null;
-  return <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-300">{error instanceof Error ? error.message : String(error)}</p>;
+  return (
+    <div role="alert" className="flex items-start gap-2 rounded-md border border-danger/25 bg-danger/5 px-3 py-2 text-sm text-danger">
+      <AlertCircle className="mt-0.5 size-4 shrink-0" />
+      <span>{error instanceof Error ? error.message : String(error)}</span>
+    </div>
+  );
 }

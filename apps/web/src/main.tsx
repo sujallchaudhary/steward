@@ -1,13 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { applyTheme } from "@/lib/theme";
 import { App } from "./App.tsx";
 import { ApiError } from "./lib/api.ts";
 import "./index.css";
 
-if (localStorage.getItem("theme") === "dark" || (!localStorage.getItem("theme") && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
-  document.documentElement.classList.add("dark");
-}
+applyTheme();
 
 const client = new QueryClient({
   defaultOptions: {

@@ -1,11 +1,13 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 // Dev: the API runs on :8080; set PUBLIC_URL=http://localhost:5173 in .env so login links land here.
 const api = { target: "http://localhost:8080", changeOrigin: false };
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: { port: 5173, proxy: { "/api": api, "/auth": api, "/connectors/google": api, "/health": api } },
   build: { outDir: "dist", emptyOutDir: true },
 });
