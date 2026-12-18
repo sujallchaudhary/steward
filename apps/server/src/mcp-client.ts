@@ -38,10 +38,12 @@ import {
   recordAppDiscovery,
 } from "@steward/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { UnauthorizedError, auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Logger } from "pino";
 import { decryptJson, encryptJson } from "./crypto.ts";
+import { ConnectionOAuthProvider, OAUTH_CALLBACK_PATH, connectionIdOfState, encryptOAuthState, readOAuthState, staticClientState, stateMatches } from "./mcp-oauth.ts";
 import { BlockedUrlError, assertSafeUrl, isPrivateAddress, publicOnlyFetch } from "./integrations/web.ts";
 
 /** A problem the user can fix (bad URL, refused address, unknown tool): shown as a 400. */
@@ -67,6 +69,8 @@ export interface AppsClientDeps {
   maxTools: () => number;
   /** Webhook receiver switch (config apps.events), read at use time. */
   eventsEnabled?: () => boolean;
+  /** PUBLIC_URL: OAuth sign-ins come back to `${publicUrl}/connectors/mcp/callback`. */
+  publicUrl?: string;
   /** Tests: the HTTP layer (defaults to a public-only fetch, or plain fetch for local-network connections). */
   fetch?: FetchLike;
   /** Tests: DNS lookup. */
@@ -163,6 +167,10 @@ export function connectionView(c: McpConnection, publicUrl?: string) {
     authKind: c.authKind,
     authHeader: c.authHeader,
     hasSecret: Boolean(c.secretEnc),
+    oauth:
+      c.authKind === "oauth"
+        ? { signedIn: Boolean(c.oauthSignedInAt), signedInAt: c.oauthSignedInAt, clientId: c.oauthClientId, scope: c.oauthScope }
+        : null,
     enabled: c.enabled,
     allowWrites: c.allowWrites,
     allowLocalNetwork: c.allowLocalNetwork,
@@ -195,6 +203,20 @@ export function connectionView(c: McpConnection, publicUrl?: string) {
 }
 export type ConnectionView = ReturnType<typeof connectionView>;
 
+/** OAuth failures in words the user can act on. */
+export function oauthFriendly(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/dynamic client registration|registration_endpoint|does not support.*registration/i.test(msg)) {
+    return "This app doesn't register new clients automatically. Create an OAuth app in its developer settings, then enter its client ID (and secret) on this connection.";
+  }
+  if (/invalid_grant/i.test(msg)) return "The app refused the sign-in code (it may have expired). Try signing in again.";
+  if (/invalid_client|unauthorized_client/i.test(msg)) return "The app refused Steward's client. Check the client ID and secret, or remove them to use automatic registration.";
+  if (/redirect_uri/i.test(msg)) return `The app refused the return address. Allow ${OAUTH_CALLBACK_PATH} on your PUBLIC_URL in the app's OAuth settings.`;
+  if (/metadata|well-known|404/i.test(msg)) return "Couldn't find this app's sign-in server. It may not support OAuth for MCP; try a token instead.";
+  if (/EBLOCKED|private address/i.test(msg)) return "Blocked: the sign-in server resolves to a private network address.";
+  return `Sign-in failed: ${msg.slice(0, 240)}`;
+}
+
 export function createAppsClient(deps: AppsClientDeps) {
   const now = deps.now ?? (() => new Date());
   const resolve = deps.resolve ?? defaultResolve;
@@ -208,17 +230,27 @@ export function createAppsClient(deps: AppsClientDeps) {
     return {};
   }
 
+  const fetchFor = (c: McpConnection): FetchLike | undefined => deps.fetch ?? (c.allowLocalNetwork ? undefined : publicOnlyFetch);
+  const redirectUrl = () => `${(deps.publicUrl ?? "http://localhost:8080").replace(/\/$/, "")}${OAUTH_CALLBACK_PATH}`;
+  const oauthProvider = (c: McpConnection) => new ConnectionOAuthProvider(deps.db, deps.secret, c, redirectUrl(), now);
+  const signInAgain = (c: McpConnection) => new AppsError(`Sign in to ${c.name} again: Connectors → Connected apps → Sign in.`);
+
   /** Connect, run `fn`, always close. The URL is re-checked at use time (DNS can change). */
   async function withClient<T>(c: McpConnection, fn: (client: Client) => Promise<T>, timeout: number): Promise<T> {
     const url = await assertAppUrl(c.url, c.allowLocalNetwork, resolve);
+    if (c.authKind === "oauth" && !c.oauthSignedInAt) throw signInAgain(c);
+    // OAuth: the SDK attaches the token and refreshes it on a 401 through the provider.
     const transport = new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: headersFor(c) },
-      fetch: deps.fetch ?? (c.allowLocalNetwork ? undefined : publicOnlyFetch),
+      ...(c.authKind === "oauth" ? { authProvider: oauthProvider(c) } : { requestInit: { headers: headersFor(c) } }),
+      fetch: fetchFor(c),
     });
     const client = new Client({ name: "steward", version: "1.0.0" });
     try {
       await client.connect(transport, { timeout });
       return await fn(client);
+    } catch (err) {
+      if (err instanceof UnauthorizedError && c.authKind === "oauth") throw signInAgain(c);
+      throw err;
     } finally {
       // End a stateful server's session (DELETE) instead of leaving it to time out.
       if (transport.sessionId) await transport.terminateSession().catch(() => {});
@@ -326,6 +358,54 @@ export function createAppsClient(deps: AppsClientDeps) {
     });
   }
 
+  /**
+   * Start an OAuth sign-in: discovery, client registration if needed, PKCE. Returns the app's sign-in
+   * URL for the browser, or `null` when stored tokens already work (then the tools are refreshed).
+   */
+  async function startSignIn(id: string): Promise<{ url: string | null; connection: McpConnection }> {
+    const c = await getAppConnection(deps.db, id);
+    if (c.authKind !== "oauth") throw new AppsError(`${c.name} doesn't use OAuth sign-in.`);
+    const url = await assertAppUrl(c.url, c.allowLocalNetwork, resolve);
+    const provider = oauthProvider(c);
+    let result: Awaited<ReturnType<typeof auth>>;
+    try {
+      result = await auth(provider, { serverUrl: url, ...(c.oauthScope && { scope: c.oauthScope }), fetchFn: fetchFor(c) });
+    } catch (err) {
+      throw new AppsError(oauthFriendly(err));
+    }
+    if (result === "AUTHORIZED") return { url: null, connection: await discover(c.id) };
+    if (!provider.authorizationUrl) throw new AppsError(`${c.name} didn't return a sign-in page.`);
+    return { url: provider.authorizationUrl.toString(), connection: c };
+  }
+
+  /** The browser came back from the app's sign-in page: check `state`, exchange the code, discover tools. */
+  async function finishSignIn(state: string, code: string): Promise<McpConnection> {
+    const id = connectionIdOfState(state);
+    if (!id) throw new AppsError("That sign-in link isn't valid. Start the sign-in again from Connectors.");
+    const c = await getAppConnection(deps.db, id).catch(() => null);
+    if (!c || c.authKind !== "oauth") throw new AppsError("That sign-in link isn't valid. Start the sign-in again from Connectors.");
+    if (!stateMatches(readOAuthState(deps.secret, c), state, now().getTime())) {
+      throw new AppsError("That sign-in expired or was already used. Start it again from Connectors.");
+    }
+    const url = await assertAppUrl(c.url, c.allowLocalNetwork, resolve);
+    const provider = oauthProvider(c);
+    try {
+      const r = await auth(provider, { serverUrl: url, authorizationCode: code, ...(c.oauthScope && { scope: c.oauthScope }), fetchFn: fetchFor(c) });
+      if (r !== "AUTHORIZED") throw new Error("the app didn't accept the sign-in");
+    } catch (err) {
+      await provider.clearPending();
+      throw new AppsError(oauthFriendly(err));
+    }
+    await provider.clearPending();
+    return discover(c.id);
+  }
+
+  async function signOut(id: string): Promise<McpConnection> {
+    const c = await getAppConnection(deps.db, id);
+    if (c.authKind === "oauth") await oauthProvider(c).signOut();
+    return getAppConnection(deps.db, id);
+  }
+
   const access: AppsAccess = {
     tools: async () => exposedAppTools(await listAppConnections(deps.db)),
     maxTools: () => deps.maxTools(),
@@ -339,6 +419,12 @@ export function createAppsClient(deps: AppsClientDeps) {
     callRead,
     runApproved,
     connections,
+    startSignIn,
+    finishSignIn,
+    signOut,
+    oauthRedirectUrl: redirectUrl,
+    /** Encrypted provider state for a client the user registered by hand. */
+    staticClientEnc: (clientId: string, clientSecret?: string | null) => encryptOAuthState(deps.secret, staticClientState(clientId, clientSecret)),
     encryptSecret: (secret: string) => encryptJson(deps.secret, { secret }),
     webhookSecret: (c: McpConnection) => (c.webhookSecretEnc ? decryptJson<{ secret: string }>(deps.secret, c.webhookSecretEnc).secret : null),
     newWebhookSecretEnc: () => encryptJson(deps.secret, { secret: newWebhookSecret() }),

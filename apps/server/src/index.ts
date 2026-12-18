@@ -140,6 +140,7 @@ const appsClient = createAppsClient({
   secret: env.APP_SECRET,
   maxTools: () => config.get("apps").maxTools,
   eventsEnabled: () => config.get("apps").events === "on",
+  publicUrl: env.PUBLIC_URL,
   log,
 });
 

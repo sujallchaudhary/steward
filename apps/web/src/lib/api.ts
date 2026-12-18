@@ -862,7 +862,7 @@ export interface PictureResponse {
   past: Hypothesis[];
 }
 // ---------- Connected apps (Steward as an MCP client; server: apps-http.ts / mcp-client.ts) ----------
-export type McpAuthKind = "none" | "bearer" | "header";
+export type McpAuthKind = "none" | "bearer" | "header" | "oauth";
 export interface McpToolView {
   name: string;
   /** What the chat agent calls it: mcp__<app>__<tool>. */
@@ -888,6 +888,8 @@ export interface McpConnectionView {
   authHeader: string | null;
   /** The secret itself is never sent to the browser. */
   hasSecret: boolean;
+  /** OAuth sign-in (authKind "oauth"): tokens stay on the server. */
+  oauth: { signedIn: boolean; signedInAt: string | null; clientId: string | null; scope: string | null } | null;
   enabled: boolean;
   allowWrites: boolean;
   allowLocalNetwork: boolean;
@@ -914,6 +916,10 @@ export interface McpConnectionInput {
   secret?: string | null;
   allowWrites?: boolean;
   allowLocalNetwork?: boolean;
+  /** OAuth: a hand-registered client (apps without automatic registration) and the scopes to ask for. */
+  oauthClientId?: string | null;
+  oauthClientSecret?: string | null;
+  oauthScope?: string | null;
 }
 export type McpConnectionPatch = Partial<McpConnectionInput> & { enabled?: boolean; disabledTools?: string[]; readTools?: string[] };
 

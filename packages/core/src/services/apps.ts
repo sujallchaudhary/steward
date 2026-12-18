@@ -146,6 +146,10 @@ export interface NewAppConnection {
   allowWrites?: boolean;
   allowLocalNetwork?: boolean;
   webhookSecretEnc?: string | null;
+  /** authKind "oauth": encrypted provider state (e.g. a pre-registered client) and the non-secret facts. */
+  oauthEnc?: string | null;
+  oauthClientId?: string | null;
+  oauthScope?: string | null;
 }
 
 export async function createAppConnection(db: DB, c: NewAppConnection, now: Date): Promise<McpConnection> {
@@ -157,7 +161,10 @@ export async function createAppConnection(db: DB, c: NewAppConnection, now: Date
       url: c.url,
       authKind: c.authKind,
       authHeader: c.authKind === "header" ? (c.authHeader ?? null) : null,
-      secretEnc: c.authKind === "none" ? null : (c.secretEnc ?? null),
+      secretEnc: c.authKind === "none" || c.authKind === "oauth" ? null : (c.secretEnc ?? null),
+      oauthEnc: c.authKind === "oauth" ? (c.oauthEnc ?? null) : null,
+      oauthClientId: c.authKind === "oauth" ? (c.oauthClientId ?? null) : null,
+      oauthScope: c.authKind === "oauth" ? (c.oauthScope ?? null) : null,
       allowWrites: c.allowWrites ?? false,
       allowLocalNetwork: c.allowLocalNetwork ?? false,
       webhookSecretEnc: c.webhookSecretEnc ?? null,
@@ -169,7 +176,11 @@ export async function createAppConnection(db: DB, c: NewAppConnection, now: Date
 }
 
 export type AppConnectionPatch = Partial<
-  Pick<McpConnection, "name" | "url" | "authKind" | "authHeader" | "secretEnc" | "enabled" | "allowWrites" | "allowLocalNetwork" | "disabledTools" | "readTools" | "eventSubscriptions">
+  Pick<
+    McpConnection,
+    | "name" | "url" | "authKind" | "authHeader" | "secretEnc" | "enabled" | "allowWrites" | "allowLocalNetwork" | "disabledTools" | "readTools" | "eventSubscriptions"
+    | "oauthEnc" | "oauthClientId" | "oauthScope" | "oauthSignedInAt"
+  >
 >;
 
 export async function updateAppConnection(db: DB, id: string, patch: AppConnectionPatch, now: Date): Promise<McpConnection> {
@@ -183,6 +194,18 @@ export async function updateAppConnection(db: DB, id: string, patch: AppConnecti
   const [row] = await db.update(mcpConnections).set(set).where(eq(mcpConnections.id, id)).returning();
   if (!row) throw new AppConnectionError("No such connected app.");
   return row;
+}
+
+/**
+ * Save a connection's OAuth sign-in state (encrypted by the caller) and its non-secret facts, without
+ * touching `updatedAt` semantics for the user's settings or resetting the last test.
+ */
+export async function setAppOAuthState(
+  db: DB,
+  id: string,
+  s: { oauthEnc: string | null; oauthClientId: string | null; oauthSignedInAt: Date | null },
+): Promise<void> {
+  await db.update(mcpConnections).set(s).where(eq(mcpConnections.id, id));
 }
 
 /** Result of a discovery (test / refresh): the tool cache and status. A failure keeps the old cache. */

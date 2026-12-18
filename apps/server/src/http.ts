@@ -1298,6 +1298,22 @@ export function createHttpApp(deps: HttpDeps) {
     return c.redirect("/connectors?connected=google");
   });
 
+  // Connected apps: OAuth sign-in comes back here (browser navigation, so the session cookie authenticates it).
+  if (deps.apps) {
+    const apps = deps.apps;
+    app.get("/connectors/mcp/callback", requireAuth, async (c) => {
+      const error = c.req.query("error");
+      if (error) return c.redirect(`/connectors?app_error=${encodeURIComponent(c.req.query("error_description") ?? error)}`);
+      try {
+        const conn = await apps.finishSignIn(c.req.query("state") ?? "", c.req.query("code") ?? "");
+        deps.bus?.emit("all");
+        return c.redirect(`/connectors?app_connected=${encodeURIComponent(conn.name)}`);
+      } catch (err) {
+        return c.redirect(`/connectors?app_error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`);
+      }
+    });
+  }
+
   // ---------- Web app (SPA) ----------
   const dist = deps.webDist;
   if (dist && existsSync(join(dist, "index.html"))) {

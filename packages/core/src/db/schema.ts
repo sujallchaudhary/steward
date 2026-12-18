@@ -1120,7 +1120,7 @@ export const routineUses = pgTable(
 );
 
 // ---------- Connected apps (Steward as an MCP client; apps/server/src/mcp-client.ts) ----------
-export const MCP_AUTH_KINDS = ["none", "bearer", "header"] as const;
+export const MCP_AUTH_KINDS = ["none", "bearer", "header", "oauth"] as const;
 export type McpAuthKind = (typeof MCP_AUTH_KINDS)[number];
 export const MCP_CONNECTION_STATUSES = ["untested", "ok", "error"] as const;
 export type McpConnectionStatus = (typeof MCP_CONNECTION_STATUSES)[number];
@@ -1159,6 +1159,15 @@ export const mcpConnections = pgTable(
     authHeader: text("auth_header"),
     /** Encrypted `{ secret }` (bearer token or header value). */
     secretEnc: text("secret_enc"),
+    /**
+     * OAuth sign-in (authKind "oauth"): encrypted state for the MCP SDK's OAuthClientProvider (client
+     * registration, tokens, PKCE verifier, pending `state`). Never returned by the API.
+     */
+    oauthEnc: text("oauth_enc"),
+    /** Non-secret OAuth facts for the dashboard: the client id in use, requested scope, when tokens were last saved. */
+    oauthClientId: text("oauth_client_id"),
+    oauthScope: text("oauth_scope"),
+    oauthSignedInAt: ts("oauth_signed_in_at"),
     enabled: boolean("enabled").notNull().default(true),
     allowWrites: boolean("allow_writes").notNull().default(false),
     /** The user accepted that this server lives on their own network (skips the public-address check). */

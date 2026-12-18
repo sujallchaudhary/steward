@@ -3,10 +3,10 @@
  * which of its tools the chat may use, and whether it may change anything (always with approval).
  * Server: apps/server/src/apps-http.ts. Rendered on the Connectors page.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Blocks, ChevronRight, Lock, MoreHorizontal, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
+import { AlertTriangle, Blocks, ChevronRight, Lock, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,6 +45,18 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The Connectors page section. */
 export function McpConnections() {
   const q = useConnections();
+  // Back from an app's sign-in page (/connectors/mcp/callback redirects here).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ok = params.get("app_connected");
+    const err = params.get("app_error");
+    if (!ok && !err) return;
+    if (ok) toast.success(`${ok} is signed in and its tools are listed`);
+    if (err) toast.error(err);
+    params.delete("app_connected");
+    params.delete("app_error");
+    window.history.replaceState(null, "", `${window.location.pathname}${params.size ? `?${params}` : ""}`);
+  }, []);
   const [adding, setAdding] = useState(false);
   const data = q.data;
   const cap = data?.settings.maxTools ?? 30;
@@ -153,8 +165,34 @@ function usePatch(id: string) {
   });
 }
 
+/** Start the OAuth sign-in: the browser goes to the app's own sign-in page and comes back to Connectors. */
+function useSignIn(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<{ url: string } | { connected: true; connection: McpConnectionView }>(`/api/mcp-connections/${id}/oauth/start`),
+    onSuccess: (r) => {
+      if ("url" in r) window.location.assign(r.url);
+      else {
+        qc.invalidateQueries({ queryKey: KEY });
+        toast.success(`${r.connection.name} is signed in`);
+      }
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+}
+
 function ConnectionRow({ c }: { c: McpConnectionView }) {
   const qc = useQueryClient();
+  const signIn = useSignIn(c.id);
+  const signOut = useMutation({
+    mutationFn: () => api.post<McpConnectionView>(`/api/mcp-connections/${c.id}/oauth/sign-out`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: KEY });
+      toast.success(`Signed out of ${c.name}`);
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+  const needsSignIn = c.authKind === "oauth" && !c.oauth?.signedIn;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -201,6 +239,11 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
             </div>
           </button>
         </CollapsibleTrigger>
+        {needsSignIn && (
+          <Button size="sm" variant="primary" loading={signIn.isPending} onClick={() => signIn.mutate()}>
+            {!signIn.isPending && <LogIn />} Sign in
+          </Button>
+        )}
         <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
           <Badge>{reads} read</Badge>
           {c.allowWrites ? <Badge tone="accent">{writes} write · approval</Badge> : <Badge>Writes off</Badge>}
@@ -216,6 +259,16 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
             <DropdownMenuItem onSelect={() => test.mutate()}>
               <RefreshCw /> Test and refresh tools
             </DropdownMenuItem>
+            {c.authKind === "oauth" && (
+              <DropdownMenuItem onSelect={() => signIn.mutate()}>
+                <LogIn /> {c.oauth?.signedIn ? "Sign in again" : "Sign in"}
+              </DropdownMenuItem>
+            )}
+            {c.authKind === "oauth" && c.oauth?.signedIn && (
+              <DropdownMenuItem onSelect={() => signOut.mutate()}>
+                <LogOut /> Sign out
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => setEditing(true)}>
               <Pencil /> Edit connection
             </DropdownMenuItem>
@@ -238,7 +291,18 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
                 {c.server.version && ` ${c.server.version}`}
               </span>
             )}
-            <span>Auth {c.authKind === "none" ? "none" : c.authKind === "bearer" ? "bearer token" : `header ${c.authHeader ?? ""}`}</span>
+            <span>
+              Auth{" "}
+              {c.authKind === "none"
+                ? "none"
+                : c.authKind === "bearer"
+                  ? "bearer token"
+                  : c.authKind === "oauth"
+                    ? c.oauth?.signedIn
+                      ? `OAuth · signed in ${c.oauth.signedInAt ? relative(c.oauth.signedInAt) : ""}${c.oauth.clientId ? ` · client ${c.oauth.clientId}` : ""}`
+                      : "OAuth · not signed in"
+                    : `header ${c.authHeader ?? ""}`}
+            </span>
             <span>Tools checked {c.toolsRefreshedAt ? relative(c.toolsRefreshedAt) : "never"}</span>
             <Button size="sm" variant="ghost" loading={test.isPending} onClick={() => test.mutate()}>
               {!test.isPending && <RefreshCw />} Test
@@ -386,7 +450,7 @@ function ToolTable({ c }: { c: McpConnectionView }) {
 /** Add a connection, or edit one (the saved secret is kept unless a new one is typed). */
 function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onOpenChange: (v: boolean) => void; existing?: McpConnectionView }) {
   const qc = useQueryClient();
-  const blank = { name: "", url: "", authKind: "bearer" as McpAuthKind, authHeader: "", secret: "", allowWrites: false, allowLocalNetwork: false };
+  const blank = { name: "", url: "", authKind: "oauth" as McpAuthKind, authHeader: "", secret: "", allowWrites: false, allowLocalNetwork: false, oauthClientId: "", oauthClientSecret: "", oauthScope: "" };
   const fromExisting = existing && {
     name: existing.name,
     url: existing.url,
@@ -395,6 +459,9 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
     secret: "",
     allowWrites: existing.allowWrites,
     allowLocalNetwork: existing.allowLocalNetwork,
+    oauthClientId: existing.oauth?.clientId ?? "",
+    oauthClientSecret: "",
+    oauthScope: existing.oauth?.scope ?? "",
   };
   const [f, setF] = useState(fromExisting ?? blank);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((p) => ({ ...p, [k]: v }));
@@ -404,7 +471,12 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
       if (existing) {
         const p: McpConnectionPatch = { name: f.name, url: f.url, authKind: f.authKind, allowLocalNetwork: f.allowLocalNetwork };
         if (f.authKind === "header") p.authHeader = f.authHeader;
-        if (f.secret) p.secret = f.secret;
+        if (f.secret && f.authKind !== "oauth") p.secret = f.secret;
+        if (f.authKind === "oauth") {
+          if (f.oauthClientId.trim() !== (existing.oauth?.clientId ?? "")) p.oauthClientId = f.oauthClientId.trim() || null;
+          if (f.oauthClientSecret.trim()) p.oauthClientSecret = f.oauthClientSecret.trim();
+          if (f.oauthScope.trim() !== (existing.oauth?.scope ?? "")) p.oauthScope = f.oauthScope.trim() || null;
+        }
         return api.patch<McpConnectionView>(`/api/mcp-connections/${existing.id}`, p);
       }
       const body: McpConnectionInput = {
@@ -412,23 +484,39 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
         url: f.url,
         authKind: f.authKind,
         ...(f.authKind === "header" && { authHeader: f.authHeader }),
-        ...(f.authKind !== "none" && { secret: f.secret }),
+        ...((f.authKind === "bearer" || f.authKind === "header") && { secret: f.secret }),
+        ...(f.authKind === "oauth" && {
+          oauthClientId: f.oauthClientId.trim() || null,
+          oauthClientSecret: f.oauthClientSecret.trim() || null,
+          oauthScope: f.oauthScope.trim() || null,
+        }),
         allowWrites: f.allowWrites,
         allowLocalNetwork: f.allowLocalNetwork,
       };
       return api.post<McpConnectionView>("/api/mcp-connections", body);
     },
-    onSuccess: (v) => {
+    onSuccess: async (v) => {
       qc.invalidateQueries({ queryKey: KEY });
       onOpenChange(false);
       if (!existing) setF(blank);
+      // OAuth: go straight to the app's sign-in page.
+      if (v.authKind === "oauth" && !v.oauth?.signedIn) {
+        try {
+          const r = await api.post<{ url: string } | { connected: true }>(`/api/mcp-connections/${v.id}/oauth/start`);
+          if ("url" in r) window.location.assign(r.url);
+          else toast.success(`${v.name} is signed in`);
+        } catch (e) {
+          toast.error(`${v.name} saved, but sign-in couldn't start: ${errText(e)}`);
+        }
+        return;
+      }
       if (v.status === "ok") toast.success(`${v.name} connected: ${v.tools.length} tool${v.tools.length === 1 ? "" : "s"}`);
       else if (v.status === "error") toast.error(`${v.name} saved, but the test failed: ${v.lastError ?? "unknown error"}`);
       else toast.success(`${v.name} saved. Test it to list its tools.`);
     },
   });
 
-  const needsSecret = f.authKind !== "none" && !(existing?.hasSecret && existing.authKind === f.authKind);
+  const needsSecret = (f.authKind === "bearer" || f.authKind === "header") && !(existing?.hasSecret && existing.authKind === f.authKind);
   const ready = f.name.trim() && f.url.trim() && (!needsSecret || f.secret.trim()) && (f.authKind !== "header" || f.authHeader.trim());
 
   return (
@@ -443,7 +531,7 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{existing ? `Edit ${existing.name}` : "Add a connected app"}</DialogTitle>
-          <DialogDescription>Any app with a remote MCP server (Streamable HTTP). Servers that only support an OAuth sign-in can't be added yet.</DialogDescription>
+          <DialogDescription>Any app with a remote MCP server (Streamable HTTP). Use OAuth for apps you sign in to (Notion, Linear…), or a token if the app gives you one.</DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -461,6 +549,7 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
           <div className="grid gap-4 sm:grid-cols-[160px_1fr]">
             <Field id="mcp-auth" label="Authentication">
               <Select id="mcp-auth" value={f.authKind} onChange={(e) => set("authKind", e.target.value as McpAuthKind)}>
+                <option value="oauth">OAuth sign-in</option>
                 <option value="bearer">Bearer token</option>
                 <option value="header">Custom header</option>
                 <option value="none">None</option>
@@ -472,7 +561,27 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
               </Field>
             )}
           </div>
-          {f.authKind !== "none" && (
+          {f.authKind === "oauth" && (
+            <div className="grid gap-3 rounded-md border bg-muted/30 p-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                You'll sign in on the app's own page; Steward keeps the tokens encrypted on your server and renews them. Most apps register Steward automatically. If an app asks for a
+                pre-registered client, create an OAuth app in its developer settings with the return address{" "}
+                <code className="rounded border bg-background px-1 font-mono text-[11px] text-foreground">{`${window.location.origin}/connectors/mcp/callback`}</code> and enter it below.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field id="mcp-client-id" label="Client ID (optional)">
+                  <Input id="mcp-client-id" value={f.oauthClientId} onChange={(e) => set("oauthClientId", e.target.value)} className="font-mono text-[13px]" placeholder="automatic" />
+                </Field>
+                <Field id="mcp-client-secret" label="Client secret (optional)" hint={existing?.oauth?.clientId ? "Leave empty to keep it." : undefined}>
+                  <Input id="mcp-client-secret" type="password" autoComplete="off" value={f.oauthClientSecret} onChange={(e) => set("oauthClientSecret", e.target.value)} />
+                </Field>
+              </div>
+              <Field id="mcp-scope" label="Scopes (optional)" hint="Space-separated, only if the app needs specific ones.">
+                <Input id="mcp-scope" value={f.oauthScope} onChange={(e) => set("oauthScope", e.target.value)} className="font-mono text-[13px]" />
+              </Field>
+            </div>
+          )}
+          {(f.authKind === "bearer" || f.authKind === "header") && (
             <Field id="mcp-secret" label={f.authKind === "bearer" ? "Token" : "Header value"} hint={existing?.hasSecret ? "Saved. Leave empty to keep it." : "Stored encrypted; never shown again."}>
               <Input id="mcp-secret" type="password" autoComplete="off" value={f.secret} onChange={(e) => set("secret", e.target.value)} placeholder={existing?.hasSecret ? "••••••••" : ""} />
             </Field>
@@ -494,7 +603,7 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
               Cancel
             </Button>
             <Button type="submit" variant="primary" disabled={!ready} loading={save.isPending}>
-              {existing ? "Save" : "Add and test"}
+              {existing ? "Save" : f.authKind === "oauth" ? "Add and sign in" : "Add and test"}
             </Button>
           </DialogFooter>
         </form>

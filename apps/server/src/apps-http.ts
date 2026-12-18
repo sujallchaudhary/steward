@@ -8,6 +8,9 @@
  *     PATCH  /:id                   name, url, auth, switches, tool allow/deny lists
  *     DELETE /:id
  *     POST   /:id/test | /:id/refresh   connect and list tools now
+ *     POST   /:id/oauth/start       OAuth: returns the app's sign-in URL ({ url }) or { connected: true }
+ *     POST   /:id/oauth/sign-out    OAuth: forget the tokens (the client registration is kept)
+ *   /connectors/mcp/callback        OAuth redirect target (browser, session cookie; mounted in http.ts)
  *   /mcp-events/:connectionId       MCP Events webhook receiver (signed; config apps.events)
  * Secrets are accepted, encrypted, and never returned (views carry `hasSecret` only).
  */
@@ -51,6 +54,10 @@ const createBody = z.object({
   secret: z.string().trim().min(1).max(4000).optional().nullable(),
   allowWrites: z.boolean().optional(),
   allowLocalNetwork: z.boolean().optional(),
+  /** OAuth: a client the user registered by hand (apps without dynamic registration), and scopes to ask for. */
+  oauthClientId: z.string().trim().max(300).optional().nullable(),
+  oauthClientSecret: z.string().trim().max(2000).optional().nullable(),
+  oauthScope: z.string().trim().max(500).optional().nullable(),
 });
 
 const patchBody = z.object({
@@ -65,6 +72,10 @@ const patchBody = z.object({
   allowLocalNetwork: z.boolean().optional(),
   disabledTools: toolNames.optional(),
   readTools: toolNames.optional(),
+  /** OAuth: "" or null removes the hand-registered client (back to automatic registration). Changing it signs out. */
+  oauthClientId: z.string().trim().max(300).optional().nullable(),
+  oauthClientSecret: z.string().trim().max(2000).optional().nullable(),
+  oauthScope: z.string().trim().max(500).optional().nullable(),
 });
 
 class BadRequest extends Error {}
@@ -118,7 +129,8 @@ export function appsApi(deps: AppsHttpDeps) {
 
   app.post("/", async (c) => {
     const b = await parse(c, createBody);
-    if (b.authKind !== "none" && !b.secret) throw new BadRequest(b.authKind === "bearer" ? "Enter the token." : "Enter the header value.");
+    if ((b.authKind === "bearer" || b.authKind === "header") && !b.secret) throw new BadRequest(b.authKind === "bearer" ? "Enter the token." : "Enter the header value.");
+    if (b.oauthClientSecret && !b.oauthClientId) throw new BadRequest("Enter the client ID that goes with the client secret.");
     if (b.authKind === "header" && !b.authHeader) throw new BadRequest("Enter the header name.");
     await deps.apps.validateUrl(b.url, b.allowLocalNetwork ?? false);
     const row = await createAppConnection(
@@ -128,13 +140,20 @@ export function appsApi(deps: AppsHttpDeps) {
         url: b.url,
         authKind: b.authKind,
         authHeader: b.authHeader ?? null,
-        secretEnc: b.secret && b.authKind !== "none" ? deps.apps.encryptSecret(b.secret) : null,
+        secretEnc: b.secret && (b.authKind === "bearer" || b.authKind === "header") ? deps.apps.encryptSecret(b.secret) : null,
         allowWrites: b.allowWrites,
         allowLocalNetwork: b.allowLocalNetwork,
         webhookSecretEnc: deps.apps.newWebhookSecretEnc(),
+        ...(b.authKind === "oauth" && {
+          oauthEnc: b.oauthClientId ? deps.apps.staticClientEnc(b.oauthClientId, b.oauthClientSecret) : null,
+          oauthClientId: b.oauthClientId || null,
+          oauthScope: b.oauthScope || null,
+        }),
       },
       deps.now(),
     );
+    // OAuth apps need a sign-in before anything can be listed: the dashboard starts it next.
+    if (row.authKind === "oauth") return c.json(changed(view(row)), 201);
     // First discovery right away; a failure is stored on the row, not an error for the request.
     return c.json(changed(view(await deps.apps.discover(row.id))), 201);
   });
@@ -158,9 +177,29 @@ export function appsApi(deps: AppsHttpDeps) {
       ...(b.readTools !== undefined && { readTools: [...new Set(b.readTools)].sort() }),
     };
     if (b.secret !== undefined) patch.secretEnc = b.secret ? deps.apps.encryptSecret(b.secret) : null;
-    if (authKind === "none") patch.secretEnc = null;
+    if (authKind === "none" || authKind === "oauth") patch.secretEnc = null;
     const secretAfter = patch.secretEnc !== undefined ? patch.secretEnc : cur.secretEnc;
-    if (authKind !== "none" && !secretAfter) throw new BadRequest(authKind === "bearer" ? "Enter the token." : "Enter the header value.");
+    if ((authKind === "bearer" || authKind === "header") && !secretAfter) throw new BadRequest(authKind === "bearer" ? "Enter the token." : "Enter the header value.");
+    if (authKind !== "oauth") {
+      if (cur.authKind === "oauth") Object.assign(patch, { oauthEnc: null, oauthClientId: null, oauthScope: null, oauthSignedInAt: null });
+    } else {
+      // A new client, a new scope, a new server or switching to OAuth: the old sign-in no longer applies.
+      const clientChanged = b.oauthClientId !== undefined && (b.oauthClientId || null) !== (cur.oauthClientId || null);
+      const secretChanged = b.oauthClientSecret !== undefined;
+      const scopeChanged = b.oauthScope !== undefined && (b.oauthScope || null) !== cur.oauthScope;
+      if (cur.authKind !== "oauth" || clientChanged || secretChanged || scopeChanged || b.url !== undefined) {
+        const clientId = b.oauthClientId !== undefined ? b.oauthClientId || null : cur.authKind === "oauth" ? cur.oauthClientId : null;
+        if (b.oauthClientSecret && !clientId) throw new BadRequest("Enter the client ID that goes with the client secret.");
+        // Keep a hand-registered client only if the user is (re)entering it; a dynamic one is re-registered.
+        const keepStatic = clientId && (clientChanged || secretChanged);
+        Object.assign(patch, {
+          oauthEnc: keepStatic ? deps.apps.staticClientEnc(clientId, b.oauthClientSecret) : null,
+          oauthClientId: keepStatic ? clientId : null,
+          oauthSignedInAt: null,
+          ...(b.oauthScope !== undefined && { oauthScope: b.oauthScope || null }),
+        });
+      }
+    }
     if (authKind === "header" && !(b.authHeader !== undefined ? b.authHeader : cur.authHeader)) throw new BadRequest("Enter the header name.");
     return c.json(changed(view(await updateAppConnection(deps.db, cur.id, patch, deps.now()))));
   });
@@ -177,6 +216,16 @@ export function appsApi(deps: AppsHttpDeps) {
   };
   app.post("/:id/test", discover);
   app.post("/:id/refresh", discover);
+
+  app.post("/:id/oauth/start", async (c) => {
+    const cur = await getAppConnection(deps.db, c.req.param("id"));
+    const r = await deps.apps.startSignIn(cur.id);
+    return c.json(r.url ? { url: r.url, redirectUri: deps.apps.oauthRedirectUrl() } : changed({ connected: true, connection: view(r.connection) }));
+  });
+  app.post("/:id/oauth/sign-out", async (c) => {
+    const cur = await getAppConnection(deps.db, c.req.param("id"));
+    return c.json(changed(view(await deps.apps.signOut(cur.id))));
+  });
   return app;
 }
 
