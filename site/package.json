@@ -1,0 +1,13 @@
+{
+  "name": "steward-site",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Static home page for Steward (no dependencies).",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node serve.mjs public 8797",
+    "preview": "node build.mjs && node serve.mjs dist 8797"
+  },
+  "engines": { "node": ">=20" }
+}

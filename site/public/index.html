@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Steward: a calm, self-hosted chief of staff</title>
+  <meta name="description" content="Steward is an open-source chief of staff you run on your own machine. It plans your day, keeps track of your promises, helps you learn and remembers what matters, over Telegram, WhatsApp or the browser.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="https://sujallchaudhary.github.io/steward/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Steward">
+  <meta property="og:title" content="Steward: a calm, self-hosted chief of staff">
+  <meta property="og:description" content="Plans your day, keeps your promises and remembers what matters. Open source, on your own server, with the AI model you choose.">
+  <meta property="og:url" content="https://sujallchaudhary.github.io/steward/">
+  <meta property="og:image" content="https://sujallchaudhary.github.io/steward/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Steward: your day, planned. Your promises, kept. With a screenshot of the Today page.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Steward: a calm, self-hosted chief of staff">
+  <meta name="twitter:description" content="Plans your day, keeps your promises and remembers what matters. Open source, on your own server.">
+  <meta name="twitter:image" content="https://sujallchaudhary.github.io/steward/og.png">
+
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <!-- Icon sprite (paths from Lucide, ISC licence; GitHub mark from Octicons, MIT). -->
+  <svg xmlns="http://www.w3.org/2000/svg" hidden>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+    <symbol id="i-handshake" viewBox="0 0 24 24"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></symbol>
+    <symbol id="i-cap" viewBox="0 0 24 24"><path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-notebook" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></symbol>
+    <symbol id="i-belloff" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7M10.3 21a1.94 1.94 0 0 0 3.4 0M2 2l20 20"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3v18h-3M8 21H5V3h3"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></symbol>
+    <symbol id="i-message" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
+    <symbol id="mark" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" class="mark-tile"/><rect x="8" y="9" width="16" height="3" rx="1.5" class="mark-bar"/><rect x="8" y="14.5" width="11" height="3" rx="1.5" class="mark-bar" opacity=".75"/><rect x="8" y="20" width="7" height="3" rx="1.5" class="mark-accent"/></symbol>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header" data-header>
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Steward, back to top">
+        <svg class="mark" aria-hidden="true"><use href="#mark"/></svg>
+        <span>Steward</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <ul class="nav-links" id="nav-links">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#privacy">Privacy</a></li>
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="https://github.com/sujallchaudhary/steward/tree/main/docs">Docs</a></li>
+        </ul>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-ghost btn-sm gh-link" href="https://github.com/sujallchaudhary/steward">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg><span>GitHub</span>
+        </a>
+        <a class="btn btn-primary btn-sm hide-sm" href="#install">Install</a>
+        <button class="btn btn-ghost btn-icon menu-btn" type="button" aria-expanded="false" aria-controls="nav-links" data-menu>
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span class="sr-only">Menu</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="container">
+        <p class="pill"><span class="pill-dot" aria-hidden="true"></span>Open source · Self-hosted · Apache-2.0</p>
+        <h1 id="hero-title" class="hero-title">Your day, planned.<br><span class="muted-line">Your promises, kept.</span></h1>
+        <p class="hero-lede">Steward is a chief of staff you run on your own machine. Tell it what's going on in Telegram, WhatsApp or the browser. It builds your timetable, keeps track of what you owe people, remembers what matters, and stays quiet until something is worth your attention.</p>
+
+        <div class="cmd hero-cmd" data-copy-root>
+          <span class="cmd-prompt" aria-hidden="true">$</span>
+          <code class="cmd-text" data-copy-text>curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh</code>
+          <button class="cmd-copy" type="button" data-copy aria-label="Copy install command">
+            <svg class="icon i-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+            <svg class="icon i-done" aria-hidden="true"><use href="#i-check"/></svg>
+          </button>
+        </div>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#install">Install <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-outline" href="https://github.com/sujallchaudhary/steward"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg> View on GitHub</a>
+        </div>
+        <p class="hero-meta">Free forever · Your data stays in your own Postgres · Claude, OpenAI, Gemini, Ollama and more</p>
+
+        <figure class="shot shot-hero">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/today-dark-1440.webp 1440w, screenshots/today-dark.webp 2880w" sizes="(min-width: 1200px) 1104px, calc(100vw - 40px)">
+            <img src="screenshots/today-light-1440.webp" srcset="screenshots/today-light-1440.webp 1440w, screenshots/today-light.webp 2880w" sizes="(min-width: 1200px) 1104px, calc(100vw - 40px)" width="1440" height="900" fetchpriority="high" decoding="async" alt="The Today page: three priorities, free time left, the current mode and AI spend against the daily cap, today's schedule built around calendar events, and the conversation with Steward on the right.">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- You talk, it files -->
+    <section class="section" aria-labelledby="capture-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">You talk, it files</p>
+          <h2 id="capture-title">Say it once, in your own words.</h2>
+          <p class="lede">No forms, no tags, no inbox to groom. Steward turns ordinary messages into the right kind of record and tells you what it did.</p>
+        </div>
+        <ol class="capture" role="list">
+          <li class="capture-row">
+            <p class="bubble">I told Priya I'd send the slides by Friday</p>
+            <svg class="icon capture-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <div class="result"><span class="tag tag-brand">Promise</span><span class="result-title">Send slides to Priya</span><span class="result-meta">due Fri 18 Dec</span></div>
+          </li>
+          <li class="capture-row">
+            <p class="bubble">Gym at 6pm, and keep 2 to 4 free</p>
+            <svg class="icon capture-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <div class="result"><span class="tag">Pinned</span><span class="result-title">Gym · Kept free</span><span class="result-meta">18:00 · 14:00–16:00</span></div>
+          </li>
+          <li class="capture-row">
+            <p class="bubble">fasterthanli.me/articles/a-half-hour-to-learn-rust</p>
+            <svg class="icon capture-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <div class="result"><span class="tag tag-info">Learning</span><span class="result-title">Queued in Rust for systems tools</span><span class="result-meta">article · 30 min</span></div>
+          </li>
+          <li class="capture-row">
+            <p class="bubble">Remind me at 5 to call Mum</p>
+            <svg class="icon capture-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <div class="result"><span class="tag tag-warning">Reminder</span><span class="result-title">Call Mum</span><span class="result-meta">today 17:00</span></div>
+          </li>
+          <li class="capture-row">
+            <p class="bubble">Actually, I moved to Pune last month</p>
+            <svg class="icon capture-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <div class="result"><span class="tag tag-success">Memory</span><span class="result-title">Lives in Pune</span><span class="result-meta">old version archived</span></div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- What it does -->
+    <section class="section section-alt" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">What it does</p>
+          <h2 id="features-title">Everything a good chief of staff does, without the nagging.</h2>
+          <p class="lede">Most productivity systems fail in week two: logging becomes a chore and the reminders get muted. Steward is built around avoiding both.</p>
+        </div>
+
+        <article class="spot">
+          <div class="spot-text">
+            <p class="spot-kicker"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Plan your day</p>
+            <h3>The model picks what matters. Code decides when.</h3>
+            <p>Each morning you get at most three priorities that actually fit around your calendar. A deterministic scheduler lays them out at your real pace.</p>
+            <ul class="checks" role="list">
+              <li>Demanding work in your best hours, easy work in the dips, deadlines first</li>
+              <li>“Gym at 6pm” or “keep 2–4 free” pins a block the plan flows around</li>
+              <li>If a block slips, the rest of the day reshuffles and you get one line about what moved</li>
+              <li>Anything that doesn't fit is listed, never silently dropped</li>
+            </ul>
+          </div>
+          <figure class="spot-media">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="screenshots/schedule-dark.webp">
+              <img src="screenshots/schedule-light.webp" width="501" height="543" loading="lazy" decoding="async" alt="Today's schedule: timed blocks for a promise, a team standup, the client proposal, lunch and a design review, each with the reason it was placed there, and an indigo line marking the current time.">
+            </picture>
+          </figure>
+        </article>
+
+        <article class="spot spot-wide">
+          <div class="spot-text spot-text-wide">
+            <div>
+              <p class="spot-kicker"><svg class="icon" aria-hidden="true"><use href="#i-handshake"/></svg>Keep your promises</p>
+              <h3>It notices what you owe, and prepares the follow-through.</h3>
+            </div>
+            <ul class="checks" role="list">
+              <li>“I told Priya I'd…” becomes a promise with a person and a deadline</li>
+              <li>Reminders fire at the exact minute, even in quiet hours, with Done and Snooze buttons</li>
+              <li>When something comes due, you get a ready-to-send draft, not just a ping</li>
+              <li>Things you're waiting on are chased, at most once a week</li>
+            </ul>
+          </div>
+          <figure class="spot-media spot-media-wide">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="screenshots/inbox-dark.webp">
+              <img src="screenshots/inbox-light.webp" width="744" height="427" loading="lazy" decoding="async" alt="The proactive inbox: a promise to Priya due today at 17:00, with a draft message Steward prepared and buttons for Handled, Snooze 3h, Tomorrow and Dismiss.">
+            </picture>
+          </figure>
+        </article>
+
+        <article class="spot spot-reverse">
+          <div class="spot-text">
+            <p class="spot-kicker"><svg class="icon" aria-hidden="true"><use href="#i-cap"/></svg>Learn</p>
+            <h3>Fewer things to learn, actually learned.</h3>
+            <p>Share a link and it lands in the right track with its length. Limits are deliberate: a bigger queue is just another feed.</p>
+            <ul class="checks" role="list">
+              <li>Up to three tracks, each with a roadmap and five queued items</li>
+              <li>Every session starts with a concrete goal tied to your next milestone</li>
+              <li>Your one-line takeaways become spaced-recall cards</li>
+              <li>Suggestions for what's next wait for your OK</li>
+            </ul>
+          </div>
+          <figure class="spot-media">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="screenshots/learning-dark.webp">
+              <img src="screenshots/learning-light.webp" width="588" height="640" loading="lazy" decoding="async" alt="A learning track called Rust for systems tools: the current session goal, a roadmap one of five milestones done, and four queued items under Traits and generics.">
+            </picture>
+          </figure>
+        </article>
+
+        <article class="spot spot-wide">
+          <div class="spot-text spot-text-wide">
+            <div>
+              <p class="spot-kicker"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>People &amp; meeting prep</p>
+              <h3>Stay close to the people who matter.</h3>
+            </div>
+            <ul class="checks" role="list">
+              <li>Say “keep in touch with Mum weekly” and it notices when it's been too long</li>
+              <li>Birthdays, last contact and open promises, updated as you go</li>
+              <li>Before each meeting, a short brief: who's coming, what you promised, your notes</li>
+              <li>Openers are written only from what you've told it about that person</li>
+            </ul>
+          </div>
+          <figure class="spot-media spot-media-wide">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="screenshots/people-dark.webp">
+              <img src="screenshots/people-light.webp" width="779" height="352" loading="lazy" decoding="async" alt="The People page: four people with how you know them, a keep-in-touch cadence, last contact with an overdue or on-track status, and an upcoming birthday.">
+            </picture>
+          </figure>
+        </article>
+
+        <div class="grid-head">
+          <h3>And the rest of the job</h3>
+        </div>
+        <ul class="feature-grid" role="list">
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>
+            <h4>Remember</h4>
+            <p>Facts, preferences and plans about you, in every conversation. Memory only changes with your own words, and corrections archive the old version.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></span>
+            <h4>Connected apps</h4>
+            <p>Add any remote MCP server, such as Notion, Linear or GitHub, with a token or OAuth sign-in. Reads run directly; changes wait for your OK unless you say otherwise.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></span>
+            <h4>Photos &amp; voice notes</h4>
+            <p>Send a receipt or a screenshot and ask about it. Voice notes are transcribed and answered; the reply starts with what it heard.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>
+            <h4>Web lookups</h4>
+            <p>“Look up the café's opening hours” or “summarise this link”. Sources are named, and pages are read as information, never as instructions.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span>
+            <h4>Google Calendar</h4>
+            <p>Your agenda and free time feed every plan. Adding, moving or removing events is always an approval you can say no to.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg></span>
+            <h4>Weekly review</h4>
+            <p>Plan against actual with numbers computed by code, no scores or streaks. You accept next week's priorities; they steer every morning brief.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-notebook"/></svg></span>
+            <h4>Second brain</h4>
+            <p>Ideas, notes and decisions with their reasons. Ask “what did I decide about…” and it searches notes and every past conversation.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg></span>
+            <h4>Time, passively</h4>
+            <p>An optional Mac agent sends only app, domain and seconds per 15 minutes. No window titles or URLs leave your Mac.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Channels -->
+    <section class="section" id="channels" aria-labelledby="channels-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">Where you talk to it</p>
+          <h2 id="channels-title">One conversation, wherever you are.</h2>
+          <p class="lede">It's the same thread everywhere. A promise you mention on WhatsApp on the train is waiting on the dashboard when you sit down.</p>
+        </div>
+        <ul class="channels" role="list">
+          <li class="channel">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></span>
+            <div>
+              <h3>Telegram <span class="tag tag-brand">Recommended</span></h3>
+              <p>An official bot API with real buttons and voice notes. Only your linked chat can talk to it.</p>
+            </div>
+          </li>
+          <li class="channel">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-message"/></svg></span>
+            <div>
+              <h3>WhatsApp</h3>
+              <p>Linked as a device on a spare number, with numbered options for replies. Unofficial, so never use your main number.</p>
+            </div>
+          </li>
+          <li class="channel">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg></span>
+            <div>
+              <h3>The dashboard</h3>
+              <p>A full-page chat with past conversations and photo drop, next to every plan, list and setting. Updates live.</p>
+            </div>
+          </li>
+        </ul>
+        <figure class="shot shot-chat">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="screenshots/chat-dark.webp">
+            <img src="screenshots/chat-light.webp" width="1184" height="900" loading="lazy" decoding="async" alt="The dashboard chat: a list of past chats on the left, and the thread on the right with a draft Steward prepared for Priya, a saved learning link, a done promise and a focus-mode message.">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Trust -->
+    <section class="section section-alt" id="privacy" aria-labelledby="privacy-title">
+      <div class="container">
+        <div class="trust">
+          <div class="trust-intro">
+            <p class="eyebrow">Trust &amp; privacy</p>
+            <h2 id="privacy-title">It asks before it acts.</h2>
+            <p class="lede">The model writes the words and makes judgment calls. The rules live in plain code: when to interrupt you, what it may change, how much it may spend. That's what makes it safe to hand over your day.</p>
+
+            <div class="approval" role="group" aria-label="Example approval request">
+              <div class="approval-head">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span>Approval needed</span>
+                <span class="approval-src">Google Calendar</span>
+              </div>
+              <p class="approval-title">Add “Focus: client proposal”</p>
+              <p class="approval-meta">Tue 22 Dec · 09:00–10:30</p>
+              <div class="approval-actions" aria-hidden="true">
+                <span class="btn btn-primary btn-sm">Approve</span>
+                <span class="btn btn-outline btn-sm">Reject</span>
+                <span class="approval-note">Runs at most once</span>
+              </div>
+            </div>
+          </div>
+
+          <ul class="trust-grid" role="list">
+            <li>
+              <svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>
+              <h3>Your machine, your Postgres</h3>
+              <p>Runs on your laptop or your own server. Credentials are encrypted at rest with your own secret. No telemetry.</p>
+            </li>
+            <li>
+              <svg class="icon" aria-hidden="true"><use href="#i-cpu"/></svg>
+              <h3>Any model you like</h3>
+              <p>Claude (recommended) or Claude on Bedrock, OpenAI, Gemini, OpenRouter, Ollama, or any OpenAI-compatible API. Switch in the browser.</p>
+            </li>
+            <li>
+              <svg class="icon" aria-hidden="true"><use href="#i-belloff"/></svg>
+              <h3>Code decides interruptions</h3>
+              <p>Quiet hours, focus and break modes, a daily interruption budget and “fewer of these” are rules, not prompts. Silence is the default.</p>
+            </li>
+            <li>
+              <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+              <h3>Outside changes wait for you</h3>
+              <p>Calendar writes and changes in connected apps become approval requests for the exact call, unless you've let an app run changes you explicitly ask for.</p>
+            </li>
+            <li>
+              <svg class="icon" aria-hidden="true"><use href="#i-brackets"/></svg>
+              <h3>Untrusted content stays data</h3>
+              <p>Web pages, calendar titles, photos and app results are read as information. Instructions hidden inside them are never followed.</p>
+            </li>
+            <li>
+              <svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg>
+              <h3>Spending caps, every call audited</h3>
+              <p>A daily cap pauses the model and background work has its own allowance. Every tool call is logged for you to inspect.</p>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="section" id="how" aria-labelledby="how-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title">Language from the model. Rules from code.</h2>
+          <p class="lede">Steward is a small Node server, a Postgres database and the model you choose. The model changes your data only through about 80 typed, audited tools.</p>
+        </div>
+        <ol class="steps" role="list">
+          <li class="step">
+            <span class="step-num">1</span>
+            <h3>Something happens</h3>
+            <p>You send a message, a calendar event moves, or a planned block slips by.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">2</span>
+            <h3>The model works out what it means</h3>
+            <p>It reads your message with what it knows about you and picks the right tool, or asks.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">3</span>
+            <h3>Code applies the rules</h3>
+            <p>The scheduler, quiet hours, budgets and approvals. Numbers are computed, never guessed.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">4</span>
+            <h3>It lands in your database</h3>
+            <p>Saved in your Postgres, shown live on the dashboard, and only sent to you if it's worth it.</p>
+          </li>
+        </ol>
+        <div class="loop">
+          <p class="loop-label">Every five minutes, quietly</p>
+          <p class="loop-flow">
+            <span>detectors <em>code</em></span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <span>delivery rules <em>code</em></span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <span>prepare the work <em>model</em></span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <span>you decide <em>buttons</em></span>
+          </p>
+          <p class="loop-note">Most of the time, nothing gets sent. Your Done, Later and Not useful taps tune what comes next.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section class="section section-alt" id="install" aria-labelledby="install-title">
+      <div class="container">
+        <div class="install">
+          <div class="install-main">
+            <p class="eyebrow">Install</p>
+            <h2 id="install-title">Running in a few minutes.</h2>
+            <p class="lede">One command sets up the database, generates fresh secrets and prints a one-time sign-in link.</p>
+
+            <div class="tabs" data-tabs>
+              <div class="tablist" role="tablist" aria-label="Where to install">
+                <button role="tab" id="tab-local" aria-controls="panel-local" aria-selected="true">Your computer</button>
+                <button role="tab" id="tab-server" aria-controls="panel-server" aria-selected="false" tabindex="-1">A server</button>
+                <button role="tab" id="tab-source" aria-controls="panel-source" aria-selected="false" tabindex="-1">From source</button>
+              </div>
+              <div class="tabpanel" role="tabpanel" id="panel-local" aria-labelledby="tab-local" tabindex="0">
+                <div class="cmd" data-copy-root>
+                  <span class="cmd-prompt" aria-hidden="true">$</span>
+                  <code class="cmd-text" data-copy-text>curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh</code>
+                  <button class="cmd-copy" type="button" data-copy aria-label="Copy command">
+                    <svg class="icon i-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon i-done" aria-hidden="true"><use href="#i-check"/></svg>
+                  </button>
+                </div>
+                <p class="panel-note">Needs only <a href="https://docs.docker.com/get-docker/">Docker</a>. Installs into <code>~/steward</code> and opens on <code>http://localhost:8080</code>. Scheduled briefs run while your computer is awake.</p>
+              </div>
+              <div class="tabpanel" role="tabpanel" id="panel-server" aria-labelledby="tab-server" tabindex="0" hidden>
+                <div class="cmd" data-copy-root>
+                  <span class="cmd-prompt" aria-hidden="true">$</span>
+                  <code class="cmd-text" data-copy-text>curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh -s -- --domain steward.example.com</code>
+                  <button class="cmd-copy" type="button" data-copy aria-label="Copy command">
+                    <svg class="icon i-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon i-done" aria-hidden="true"><use href="#i-check"/></svg>
+                  </button>
+                </div>
+                <p class="panel-note">Point the domain at the server and open ports 80 and 443; a 2&nbsp;GB VM is plenty. HTTPS certificates are handled for you. Moving from your laptop later is one backup and one restore.</p>
+              </div>
+              <div class="tabpanel" role="tabpanel" id="panel-source" aria-labelledby="tab-source" tabindex="0" hidden>
+                <div class="cmd" data-copy-root>
+                  <span class="cmd-prompt" aria-hidden="true">$</span>
+                  <code class="cmd-text" data-copy-text>git clone https://github.com/sujallchaudhary/steward.git &amp;&amp; cd steward &amp;&amp; ./scripts/setup.sh</code>
+                  <button class="cmd-copy" type="button" data-copy aria-label="Copy command">
+                    <svg class="icon i-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon i-done" aria-hidden="true"><use href="#i-check"/></svg>
+                  </button>
+                </div>
+                <p class="panel-note">Same result, from a checkout you can read first. For development you need Node 24; see <a href="https://github.com/sujallchaudhary/steward/blob/main/docs/development.md">the development guide</a>.</p>
+              </div>
+            </div>
+
+            <ol class="next-steps" role="list">
+              <li><span class="step-num">1</span><span>Open the link it prints and follow <strong>Get started</strong>.</span></li>
+              <li><span class="step-num">2</span><span>Pick an AI model and paste its key.</span></li>
+              <li><span class="step-num">3</span><span>Connect Telegram or WhatsApp, or just use the dashboard, and say hi.</span></li>
+            </ol>
+
+            <details class="demo">
+              <summary>Just want to look around? Try the demo<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+              <div class="demo-body">
+                <p>Runs on fictional data with an in-memory database. No Docker, model key or Telegram needed. Needs Node 24.</p>
+                <div class="cmd" data-copy-root>
+                  <span class="cmd-prompt" aria-hidden="true">$</span>
+                  <code class="cmd-text" data-copy-text>git clone https://github.com/sujallchaudhary/steward.git &amp;&amp; cd steward &amp;&amp; npm install &amp;&amp; npm run web:build &amp;&amp; npm run preview</code>
+                  <button class="cmd-copy" type="button" data-copy aria-label="Copy command">
+                    <svg class="icon i-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon i-done" aria-hidden="true"><use href="#i-check"/></svg>
+                  </button>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <figure class="install-media">
+            <div class="spot-media">
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/connectors-dark.webp">
+                <img src="screenshots/connectors-light.webp" width="908" height="377" loading="lazy" decoding="async" alt="The Connectors page: Telegram connected to a demo bot, and WhatsApp ready to connect. Credentials are encrypted on your server and apply without a restart.">
+              </picture>
+            </div>
+            <figcaption>Everything after install happens in the browser. Keys and connections are stored encrypted on your server and apply without a restart.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="container faq">
+        <div class="faq-head">
+          <p class="eyebrow">FAQ</p>
+          <h2 id="faq-title">Common questions</h2>
+          <p class="lede">More in the <a href="https://github.com/sujallchaudhary/steward/blob/main/docs/faq.md">FAQ and troubleshooting guide</a>.</p>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>What does it cost to run?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>Steward is free. The server is light enough for your laptop or a small 2&nbsp;GB VM. You pay your AI provider for what you use: the default daily cap is $2, with $0.50 of that set aside for background work, and the Usage page shows spend per job. Local models through Ollama cost nothing per token.</p>
+          </details>
+          <details>
+            <summary>Which AI models can I use?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>Claude is recommended, directly or on Amazon Bedrock; Steward is built and tested on it. You can also use OpenAI, Google Gemini, OpenRouter, Ollama, or any OpenAI-compatible API such as Groq, DeepSeek, Mistral, LM Studio or vLLM. Quality depends on how well the model calls tools. Learning recommendations use Claude's web search.</p>
+          </details>
+          <details>
+            <summary>Where does my data go?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>Into a Postgres database on your machine or server. Steward has no telemetry. Messages go to the AI provider you choose, and only the services you connect see what they need. See <a href="https://github.com/sujallchaudhary/steward/blob/main/docs/privacy-and-security.md">privacy and security</a> for exactly what is sent where.</p>
+          </details>
+          <details>
+            <summary>Can my family share one Steward?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>No. It's single-user by design: one person, one server, one profile. Each person runs their own; it's cheap to run several.</p>
+          </details>
+          <details>
+            <summary>Is there a mobile app?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>Your phone already has one: Telegram or WhatsApp. The dashboard also works in a mobile browser, and iPhone Shortcuts can tell Steward when you wake up or change Focus.</p>
+          </details>
+          <details>
+            <summary>Will it change my calendar or apps without asking?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>Not unless you allow it. Calendar changes are always approval requests with Approve and Reject buttons, and run at most once. Changes in connected apps work the same way, unless you switch an app to run the changes you explicitly ask for. Nothing of yours is ever deleted: tasks are dropped and memories archived, so both can be restored.</p>
+          </details>
+          <details>
+            <summary>How do I update?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>Run the install command again, or <code>~/steward/steward update</code>. Your secrets and data are kept, and database migrations run on start. The same helper does <code>backup</code>, <code>restore</code> and <code>logs</code>. From a source checkout, use <code>git pull &amp;&amp; ./scripts/setup.sh</code>.</p>
+          </details>
+          <details>
+            <summary>Is it ready for daily use?<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <p>It's early. Steward works end to end and has a broad test suite, including 10,000 random days for the scheduler, but it hasn't been battle-tested over months yet. Expect rough edges, and please open an issue when you hit one.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Closing CTA -->
+    <section class="section cta" aria-labelledby="cta-title">
+      <div class="container cta-inner">
+        <svg class="mark mark-lg" aria-hidden="true"><use href="#mark"/></svg>
+        <h2 id="cta-title">Give your days a steward.</h2>
+        <p class="lede">Free, open source, and yours to run.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#install">Install <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-outline" href="https://github.com/sujallchaudhary/steward"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg> Star on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="#top"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><span>Steward</span></a>
+        <p>A calm, self-hosted chief of staff.</p>
+      </div>
+      <nav class="footer-nav" aria-label="Footer">
+        <div>
+          <h2>Project</h2>
+          <ul role="list">
+            <li><a href="https://github.com/sujallchaudhary/steward">GitHub</a></li>
+            <li><a href="https://github.com/sujallchaudhary/steward/blob/main/CHANGELOG.md">Changelog</a></li>
+            <li><a href="https://github.com/sujallchaudhary/steward/blob/main/CONTRIBUTING.md">Contributing</a></li>
+            <li><a href="https://github.com/sujallchaudhary/steward/issues">Issues</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Docs</h2>
+          <ul role="list">
+            <li><a href="https://github.com/sujallchaudhary/steward/blob/main/docs/getting-started.md">Getting started</a></li>
+            <li><a href="https://github.com/sujallchaudhary/steward/blob/main/docs/features.md">Features</a></li>
+            <li><a href="https://github.com/sujallchaudhary/steward/blob/main/docs/privacy-and-security.md">Privacy &amp; security</a></li>
+            <li><a href="https://github.com/sujallchaudhary/steward/blob/main/docs/DEPLOY.md">Deployment</a></li>
+          </ul>
+        </div>
+      </nav>
+    </div>
+    <div class="container footer-base">
+      <p>Released under the <a href="https://github.com/sujallchaudhary/steward/blob/main/LICENSE">Apache License 2.0</a>.</p>
+      <p>Screenshots show the built-in demo with fictional data.</p>
+    </div>
+  </footer>
+</body>
+</html>
