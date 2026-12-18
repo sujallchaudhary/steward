@@ -11,12 +11,13 @@
  */
 import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { DB } from "../db/client.ts";
-import { type MemoryKind, type RetireReason, insights, jobCursors, messages } from "../db/schema.ts";
+import { type InsightEvidence, type MemoryKind, type RetireReason, insights, jobCursors, messages } from "../db/schema.ts";
 import { containsSecret } from "./guardrails.ts";
 import { resolveId } from "./ids.ts";
 
 export type Memory = typeof insights.$inferSelect;
-export type MemorySource = "stated" | "reflection" | "weekly_review" | "dashboard";
+/** user_model = a weekly "picture of you" hypothesis (brain/src/user-model.ts): a proposal like reflection. */
+export type MemorySource = "stated" | "reflection" | "weekly_review" | "dashboard" | "user_model";
 
 const MAX_TEXT = 400;
 const MAX_SOURCES = 10;
@@ -38,6 +39,9 @@ export interface RememberInput {
   /** Id (or 8-char prefix) of the memory this one corrects. */
   replaces?: string | null;
   expiresAt?: Date | null;
+  /** Code-computed evidence (picture-of-you hypotheses). */
+  evidence?: string | null;
+  evidenceItems?: InsightEvidence[] | null;
 }
 
 export interface RememberResult {
@@ -60,7 +64,7 @@ export async function remember(db: DB, input: RememberInput, now = new Date()): 
   if (containsSecret(text) || (input.quote && containsSecret(input.quote))) {
     throw new MemoryError("That looks like a password, key or card number. Secrets are never stored in memory.");
   }
-  const status = input.source === "reflection" || input.source === "weekly_review" ? "proposed" : "confirmed";
+  const status = input.source === "reflection" || input.source === "weekly_review" || input.source === "user_model" ? "proposed" : "confirmed";
   const sources = [...new Set(input.sourceMessageIds ?? [])].slice(0, MAX_SOURCES);
 
   const active = await db.select().from(insights).where(inArray(insights.status, ["proposed", "confirmed"]));
@@ -98,6 +102,8 @@ export async function remember(db: DB, input: RememberInput, now = new Date()): 
       sourceMessageIds: sources,
       replacesId: target?.id ?? null,
       expiresAt: input.expiresAt ?? null,
+      evidence: input.evidence?.slice(0, 500) ?? null,
+      evidenceItems: input.evidenceItems ?? null,
       validFrom: now,
       createdAt: now,
     })

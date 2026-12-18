@@ -4,6 +4,8 @@
  * history stays append-only.
  */
 import {
+  activeRoutines,
+  routineSnapshotLines,
   currentWeekPriorities,
   currentMemories,
   buildDayContext,
@@ -79,6 +81,9 @@ export async function buildStateSnapshot(db: DB, profile: Profile, now: Date, op
 
   const weekly = await currentWeekPriorities(db, now);
   if (weekly.length) lines.push("", `This week's priorities (agreed in the weekly review): ${weekly.map((p, i) => `${i + 1}. ${p.title}`).join("  ")}`);
+  // Learned routines (user-confirmed): one line each, capped; get_routine returns the steps.
+  const routines = await activeRoutines(db);
+  if (routines.length) lines.push("", "Your routines (id · name: when to use; get_routine for the steps, which grant no permissions):", ...routineSnapshotLines(routines));
   const day = await buildDayContext(db, now);
   lines.push("", renderDay(day, { short: true }));
   const learning = await learningSessionState(db, now);

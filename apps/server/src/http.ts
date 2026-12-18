@@ -7,6 +7,15 @@ import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import {
   type DB,
+  RoutineError,
+  addPatternToManual,
+  archiveRoutine,
+  decideRoutine,
+  listRoutines,
+  pictureOfYou,
+  resolveMemoryId,
+  restoreRoutine,
+  updateRoutine,
   ENERGY_LEVELS,
   GOAL_HORIZONS,
   GOAL_STATUSES,
@@ -430,7 +439,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
-    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError) return c.json({ error: err.message }, 400);
+    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof RoutineError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
@@ -970,6 +979,36 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json(await retireMemory(deps.db, c.req.param("id"), reason, now()));
   });
   api.post("/memory/:id/restore", async (c) => c.json(await restoreMemory(deps.db, c.req.param("id"), now())));
+  // ---------- Learned routines + picture of you (core/services/routines.ts, user-model.ts) ----------
+  api.get("/routines", async (c) => {
+    const rows = await listRoutines(deps.db, ["proposed", "active", "archived"]);
+    return c.json({
+      proposed: rows.filter((r) => r.status === "proposed"),
+      active: rows.filter((r) => r.status === "active"),
+      archived: rows.filter((r) => r.status === "archived").sort((a, b) => (b.archivedAt?.getTime() ?? 0) - (a.archivedAt?.getTime() ?? 0)),
+    });
+  });
+  api.post("/routines/:id/decide", async (c) => {
+    const { decision } = await body(c, z.object({ decision: z.enum(["confirm", "reject"]) }));
+    return c.json(await decideRoutine(deps.db, c.req.param("id"), decision, now()));
+  });
+  const routineStep = z.object({ text: z.string().min(2).max(240), tool: z.string().max(60).optional(), argsHint: z.string().max(160).optional() });
+  api.patch("/routines/:id", async (c) => {
+    const b = await body(
+      c,
+      z.object({ name: z.string().min(3).max(80).optional(), whenToUse: z.string().max(200).optional(), triggers: z.array(z.string().max(80)).max(5).optional(), steps: z.array(routineStep).min(1).max(12).optional() }),
+    );
+    return c.json(await updateRoutine(deps.db, c.req.param("id"), b, now()));
+  });
+  api.post("/routines/:id/archive", async (c) => c.json(await archiveRoutine(deps.db, c.req.param("id"), now())));
+  api.post("/routines/:id/restore", async (c) => c.json(await restoreRoutine(deps.db, c.req.param("id"), now())));
+  api.get("/picture", async (c) => c.json(await pictureOfYou(deps.db)));
+  /** "Add to Manual of Me" (confirms a waiting hypothesis first: pressing it is the user's OK). */
+  api.post("/picture/:id/manual", async (c) => {
+    const id = await resolveMemoryId(deps.db, c.req.param("id"));
+    if ((await pendingMemories(deps.db)).some((m) => m.id === id)) await decideMemory(deps.db, id, "confirm", now());
+    return c.json(await addPatternToManual(deps.db, id));
+  });
   /** Everything Steward knows about you, as one JSON file. */
   api.get("/memory/export", async (c) => {
     const [profile, memories, allNotes] = await Promise.all([getProfile(deps.db), deps.db.select().from(insights), deps.db.select().from(notes)]);

@@ -873,6 +873,8 @@ export const insights = pgTable("insights", {
   expiresAt: ts("expires_at"),
   /** The data behind a proposed pattern ("drift peaks 14:00-16:00 on 4 of 5 weekdays"). */
   evidence: text("evidence"),
+  /** Picture of you (brain/src/user-model.ts): the code-computed evidence a hypothesis cites (never model text). */
+  evidenceItems: jsonb("evidence_items").$type<InsightEvidence[]>(),
   reviewId: uuid("review_id"),
   validFrom: ts("valid_from").notNull().defaultNow(),
   validTo: ts("valid_to"),
@@ -1026,4 +1028,73 @@ export const traces = pgTable(
     feedbackAt: ts("feedback_at"),
   },
   (t) => [index("traces_created_idx").on(t.createdAt), index("traces_assistant_msg_idx").on(t.assistantMessageId)],
+);
+
+// ---------- Learned routines (approval-gated "skills"; core/services/routines.ts) ----------
+/**
+ * Picture of you: one piece of evidence behind a hypothesis. `text` is written by code from computed
+ * numbers (kind metric) or is the user's own message verbatim (kind quote), never by the model.
+ */
+export interface InsightEvidence {
+  id: string;
+  kind: "metric" | "quote";
+  text: string;
+  messageId?: number;
+}
+export const ROUTINE_STATUSES = ["proposed", "active", "archived"] as const;
+export type RoutineStatus = (typeof ROUTINE_STATUSES)[number];
+/** detected = repeated tool sequence in traces · asked = the user said "remember how to do this" · chat = save_routine · dashboard */
+export const ROUTINE_ORIGINS = ["detected", "asked", "chat", "dashboard"] as const;
+export type RoutineOrigin = (typeof ROUTINE_ORIGINS)[number];
+export interface RoutineStep {
+  text: string;
+  /** Tool the step usually uses (a hint; routines never grant permissions). */
+  tool?: string;
+  argsHint?: string;
+}
+export const routines = pgTable(
+  "routines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** When to use it, one line ("when I ask to send the monthly invoices"). */
+    whenToUse: text("when_to_use").notNull().default(""),
+    /** Short phrases the user uses for it. */
+    triggers: text("triggers").array().notNull().default([]),
+    steps: jsonb("steps").$type<RoutineStep[]>().notNull().default([]),
+    status: text("status", { enum: ROUTINE_STATUSES }).notNull().default("proposed"),
+    origin: text("origin", { enum: ROUTINE_ORIGINS }).notNull().default("detected"),
+    /** Sorted distinct tool names it was learned from (dedupe: a rejected routine is never re-proposed). */
+    signature: text("signature"),
+    /** The user's own words behind it (verbatim). */
+    quote: text("quote"),
+    sourceMessageIds: integer("source_message_ids").array().notNull().default([]),
+    sourceTraceIds: text("source_trace_ids").array().notNull().default([]),
+    timesUsed: integer("times_used").notNull().default(0),
+    lastUsedAt: ts("last_used_at"),
+    /** rejected (a proposal the user turned down) | user | replaced */
+    archivedReason: text("archived_reason"),
+    confirmedAt: ts("confirmed_at"),
+    archivedAt: ts("archived_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("routines_status_idx").on(t.status)],
+);
+
+/** get_routine fetches, credited to times_used once the chat turn that fetched them completed (per traces). */
+export const routineUses = pgTable(
+  "routine_uses",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    routineId: uuid("routine_id")
+      .notNull()
+      .references(() => routines.id),
+    fetchedAt: ts("fetched_at").notNull(),
+    /** counted | dropped (no completed turn around it) */
+    outcome: text("outcome"),
+    traceId: uuid("trace_id"),
+    settledAt: ts("settled_at"),
+  },
+  (t) => [index("routine_uses_open_idx").on(t.settledAt)],
 );

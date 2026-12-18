@@ -8,6 +8,8 @@
  *   schedules-sync    every 15 min — re-applies ritual times after the user changes them
  *   reminders-fire    every minute — sends due reminders on time (no model call for plain ones)
  *   recall-lenses     every 10 min — extra recall cards (cause/contrast/example/application) for new takeaways
+ *   routines-learn    every 6 h — credit routine uses; propose ≤1 learned routine (cheap model, background allowance)
+ *   user-model        weekly (review day, 04:15) — picture-of-you hypotheses (one call, background allowance)
  */
 import {
   BudgetExceededError,
@@ -30,6 +32,8 @@ import { runReminders } from "./reminders.ts";
 import { runReminderPrompt } from "@steward/brain";
 import { generatePendingLenses, reflectOnMemory } from "@steward/brain";
 import { summariseRecentDays } from "@steward/brain";
+import { learnRoutines, synthesiseUserModel } from "@steward/brain";
+import { offerRoutines } from "./routines.ts";
 import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
@@ -58,6 +62,8 @@ export const QUEUES = {
   maintenance: "maintenance",
   reminders: "reminders-fire",
   lenses: "recall-lenses",
+  routines: "routines-learn",
+  userModel: "user-model",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -129,6 +135,7 @@ export async function runRitual(deps: JobDeps, kind: "morning" | "evening", now 
   await logNudge(deps.db, { type: "ritual", key, message: result.text, sentAt: now, telegramMessageId: id });
   if (kind === "evening") {
     await offerMemories(deps, now);
+    await offerRoutines(deps, now);
     await offerRecall(deps, now);
   }
   return result.fallback ? "sent (fallback)" : "sent";
@@ -143,10 +150,19 @@ export async function offerMemories(deps: Pick<JobDeps, "db" | "notifier">, now 
   for (const m of await pendingMemories(deps.db)) {
     if (offered >= max) break;
     const key = `memory:${m.id}`;
-    if (m.source !== "reflection" || (await nudgeSent(deps.db, key))) continue;
-    const text = `📝 Should I remember this?\n“${m.text}”${m.quote ? `\n(you said: “${m.quote.slice(0, 160)}”)` : ""}${m.replacesId ? "\nIt would replace something I remember now." : ""}`;
+    if ((m.source !== "reflection" && m.source !== "user_model") || (await nudgeSent(deps.db, key))) continue;
     const ref = shortId(m.id);
-    const id = await deps.notifier.send(text, [[{ text: "✅ Keep", data: `i:${ref}:yes` }, { text: "✖ Not right", data: `i:${ref}:no` }]]);
+    // Picture-of-you hypotheses: the code-computed evidence, plus an explicit "add to Manual of Me".
+    const pattern = m.source === "user_model";
+    const text = pattern
+      ? `🔎 Something I think I've noticed about how you work:\n“${m.text}”${m.evidence ? `\nEvidence: ${m.evidence.slice(0, 300)}` : ""}\nIs that right?`
+      : `📝 Should I remember this?\n“${m.text}”${m.quote ? `\n(you said: “${m.quote.slice(0, 160)}”)` : ""}${m.replacesId ? "\nIt would replace something I remember now." : ""}`;
+    const id = await deps.notifier.send(
+      text,
+      pattern
+        ? [[{ text: "✅ True", data: `i:${ref}:yes` }, { text: "📘 True, add to Manual", data: `pm:${ref}:manual` }, { text: "✖ Not really", data: `i:${ref}:no` }]]
+        : [[{ text: "✅ Keep", data: `i:${ref}:yes` }, { text: "✖ Not right", data: `i:${ref}:no` }]],
+    );
     await logNudge(deps.db, { type: "memory", key, message: text, sentAt: now, telegramMessageId: id });
     offered++;
   }
@@ -195,6 +211,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     await boss.schedule(QUEUES.evening, cronAt(p.settings.eveningCheckoutTime), null, { tz: p.timezone });
     await boss.schedule(QUEUES.weekly, cronAt(p.settings.weeklyReviewTime).replace(/\*$/, String(p.settings.weeklyReviewDay)), null, { tz: p.timezone });
     await boss.schedule(QUEUES.digest, cronAt(p.settings.digestTime).replace(/\*$/, String(p.settings.digestDay)), null, { tz: p.timezone });
+    await boss.schedule(QUEUES.userModel, `15 4 * * ${p.settings.weeklyReviewDay}`, null, { tz: p.timezone });
   };
   await applyRitualSchedules();
   const work = (name: string, handler: () => Promise<unknown>) => boss.work(name, guardedJob(deps, name, handler));
@@ -292,6 +309,19 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     });
     if (days.some((d) => d.saved)) deps.onChange?.();
     log.info({ pruned: await pruneActivity(deps.db, now), memory: await maintainMemory(deps.db, now) }, "maintenance");
+  });
+
+  // Learned routines and the picture of you (proposals only; the user confirms).
+  await boss.schedule(QUEUES.routines, "23 */6 * * *");
+  await work(QUEUES.routines, async () => {
+    const r = await learnRoutines({ db: deps.db, client: deps.client, ...deps.limits() });
+    if (r.candidates || r.uses.counted) log.info(r, "routines");
+    if (r.proposed || r.uses.counted) deps.onChange?.();
+  });
+  await work(QUEUES.userModel, async () => {
+    const r = await synthesiseUserModel({ db: deps.db, client: deps.client, ...deps.limits() });
+    log.info(r, "picture of you");
+    if (r.proposed) deps.onChange?.();
   });
 
   await boss.schedule(QUEUES.reminders, "* * * * *");

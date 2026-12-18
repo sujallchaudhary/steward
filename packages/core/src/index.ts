@@ -48,3 +48,5 @@ export * from "./services/heartbeat.ts";
 export * from "./planning/habits.ts";
 export * from "./planning/workhours.ts";
 export * from "./services/habits.ts";
+export * from "./services/routines.ts";
+export * from "./services/user-model.ts";

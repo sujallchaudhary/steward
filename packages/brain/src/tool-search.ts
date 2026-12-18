@@ -35,6 +35,8 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "save_link", "learning_status", "update_learning_item",
   // web
   "web_search",
+  // learned routines: listed in the state snapshot, so fetching the steps must not need a search
+  "get_routine",
   // calendar, read
   "calendar_events",
 ]);
