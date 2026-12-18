@@ -4,7 +4,7 @@
  * directly (Dialog, DropdownMenu, Table, Tabs…) for everything else.
  */
 import { type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, forwardRef } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, ChevronDown } from "lucide-react";
 import { Button as UIButton } from "@/components/ui/button";
 import { Spinner as UISpinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -103,12 +103,13 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...rest }, ref) => (
   <textarea ref={ref} className={cn(FIELD, "min-h-16 py-2", className)} {...rest} />
 ));
-/** Native select styled like the inputs (keyboard-friendly, works with <option> children). */
+/** Native select styled like the inputs (keyboard-friendly, works with <option> children). `className` sizes the wrapper. */
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(({ className, ...rest }, ref) => (
-  <select ref={ref} className={cn(FIELD, "h-9 cursor-pointer appearance-none bg-[length:16px] bg-[right_0.5rem_center] bg-no-repeat pr-8", SELECT_CHEVRON, className)} {...rest} />
+  <span className={cn("relative inline-flex w-full min-w-0", className)}>
+    <select ref={ref} className={cn(FIELD, "h-9 w-full cursor-pointer appearance-none pr-8")} {...rest} />
+    <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+  </span>
 ));
-const SELECT_CHEVRON =
-  "bg-[url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")]";
 
 /** Quiet empty state. */
 export function Empty({ children, icon, action }: { children: ReactNode; icon?: ReactNode; action?: ReactNode }) {
