@@ -25,3 +25,4 @@ export * from "./tool-search.ts";
 export * from "./heartbeat.ts";
 export * from "./tools-watch.ts";
 export * from "./tools-web.ts";
+export * from "./tools-apps.ts";

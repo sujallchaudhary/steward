@@ -1027,3 +1027,83 @@ export const traces = pgTable(
   },
   (t) => [index("traces_created_idx").on(t.createdAt), index("traces_assistant_msg_idx").on(t.assistantMessageId)],
 );
+
+// ---------- Connected apps (Steward as an MCP client; apps/server/src/mcp-client.ts) ----------
+export const MCP_AUTH_KINDS = ["none", "bearer", "header"] as const;
+export type McpAuthKind = (typeof MCP_AUTH_KINDS)[number];
+export const MCP_CONNECTION_STATUSES = ["untested", "ok", "error"] as const;
+export type McpConnectionStatus = (typeof MCP_CONNECTION_STATUSES)[number];
+/** One tool as discovered from the app's MCP server (`tools/list`), cached until the next refresh. */
+export interface McpToolInfo {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+}
+/** An MCP Events subscription the user picked (extension io.modelcontextprotocol/events; not wired yet). */
+export interface McpEventSubscription {
+  name: string;
+  /** Server-derived subscription id (`events/subscribe` result), used for dedupe. */
+  id?: string;
+  refreshBefore?: string | null;
+}
+
+/**
+ * Another app's remote MCP server (Notion, Linear, GitHub, …). Read tools run directly; anything not
+ * clearly read-only goes through the approval gate, and is only exposed when `allow_writes` is on.
+ * The secret is AES-GCM encrypted with APP_SECRET by the server and never returned by the API.
+ */
+export const mcpConnections = pgTable(
+  "mcp_connections",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** Stable, sanitised name used in tool names (`mcp__<slug>__<tool>`). */
+    slug: text("slug").notNull(),
+    url: text("url").notNull(),
+    transport: text("transport", { enum: ["http"] }).notNull().default("http"),
+    authKind: text("auth_kind", { enum: MCP_AUTH_KINDS }).notNull().default("none"),
+    /** Header name for authKind "header" (e.g. X-API-Key). */
+    authHeader: text("auth_header"),
+    /** Encrypted `{ secret }` (bearer token or header value). */
+    secretEnc: text("secret_enc"),
+    enabled: boolean("enabled").notNull().default(true),
+    allowWrites: boolean("allow_writes").notNull().default(false),
+    /** The user accepted that this server lives on their own network (skips the public-address check). */
+    allowLocalNetwork: boolean("allow_local_network").notNull().default(false),
+    /** Denylist: tools the user switched off. */
+    disabledTools: jsonb("disabled_tools").$type<string[]>().notNull().default([]),
+    /** Allowlist: tools the user marked as read-only (run without approval even without the hint). */
+    readTools: jsonb("read_tools").$type<string[]>().notNull().default([]),
+    toolsCache: jsonb("tools_cache").$type<McpToolInfo[]>().notNull().default([]),
+    toolsRefreshedAt: ts("tools_refreshed_at"),
+    serverInfo: jsonb("server_info").$type<{ name?: string; version?: string; instructions?: string } | null>(),
+    lastStatus: text("last_status", { enum: MCP_CONNECTION_STATUSES }).notNull().default("untested"),
+    lastError: text("last_error"),
+    eventSubscriptions: jsonb("event_subscriptions").$type<McpEventSubscription[]>().notNull().default([]),
+    /** Encrypted webhook signing secret (`whsec_…`) for MCP Events deliveries. */
+    webhookSecretEnc: text("webhook_secret_enc"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("mcp_connections_slug_uq").on(t.slug)],
+);
+
+/** Delivered MCP Events, kept briefly: deduped by connection + subscription + event id. Payloads are untrusted. */
+export const mcpEvents = pgTable(
+  "mcp_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    connectionId: uuid("connection_id").notNull().references(() => mcpConnections.id, { onDelete: "cascade" }),
+    subscriptionId: text("subscription_id").notNull(),
+    eventId: text("event_id").notNull(),
+    name: text("name").notNull(),
+    data: jsonb("data").$type<unknown>(),
+    occurredAt: ts("occurred_at"),
+    receivedAt: ts("received_at").notNull(),
+    /** Turned into an `app_event` matter. */
+    processedAt: ts("processed_at"),
+  },
+  (t) => [uniqueIndex("mcp_events_dedupe_uq").on(t.connectionId, t.subscriptionId, t.eventId), index("mcp_events_pending_idx").on(t.processedAt)],
+);

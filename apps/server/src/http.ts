@@ -154,6 +154,8 @@ import { createMcpApp } from "./mcp.ts";
 import { helpText, parseHelp } from "./help.ts";
 import { assertSafeUrl } from "./integrations/web.ts";
 import type { Problem } from "./alerts.ts";
+import { appEventsWebhook, appsApi } from "./apps-http.ts";
+import type { AppsClient } from "./mcp-client.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
@@ -208,6 +210,8 @@ export interface HttpDeps {
   alerts?: { active(): Problem[]; dismiss(key: string): boolean };
   /** Semantic memory model id when embeddings are on (related note after a missed recall card; no model call). */
   semanticModel?: () => string | undefined;
+  /** Connected apps (Steward as an MCP client): /api/mcp-connections and the /mcp-events webhook. */
+  apps?: AppsClient;
   now?: () => Date;
 }
 
@@ -1204,6 +1208,11 @@ export function createHttpApp(deps: HttpDeps) {
     c.json({ events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) }),
   );
 
+  if (deps.apps) {
+    const appsDeps = { db: deps.db, apps: deps.apps, config: deps.config, publicUrl: deps.env.PUBLIC_URL, now, onChange: () => deps.bus?.emit("all") };
+    api.route("/mcp-connections", appsApi({ ...appsDeps, onChange: undefined })); // the api middleware already emits
+    app.route("/mcp-events", appEventsWebhook(appsDeps));
+  }
   app.route("/api", api);
   app.route(
     "/mcp",

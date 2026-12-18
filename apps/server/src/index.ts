@@ -28,6 +28,7 @@ import type { TraceChannel } from "@steward/core";
 import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
 import { chatModelView } from "./chat-model.ts";
 import { createWebData } from "./integrations/webdata.ts";
+import { createAppsClient } from "./mcp-client.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -132,6 +133,15 @@ const webData = createWebData({
   firecrawl: () => config.get("firecrawl"),
 });
 
+// Connected apps (Steward as an MCP client): tools from the user's other apps, writes via approvals.
+const appsClient = createAppsClient({
+  db,
+  secret: env.APP_SECRET,
+  maxTools: () => config.get("apps").maxTools,
+  eventsEnabled: () => config.get("apps").events === "on",
+  log,
+});
+
 const calendarAccess = {
   sync: async () => {
     const r = await syncCalendarNow(google, store, db, new Date());
@@ -184,6 +194,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number; channel?: 
       ops,
       calendar: calendarAccess,
       web: webData,
+      apps: appsClient.access,
     },
     text,
     meta,
@@ -241,7 +252,7 @@ const telegram: TelegramRuntime = new TelegramRuntime(
       loginLink: () => createLoginLink(db, env.PUBLIC_URL),
       capture: (url, note) => capture(url, { note, source: "telegram" }),
       onChange: () => bus.emit("all"),
-      decideApproval: (id, d) => decide({ db, google, store })(id, d),
+      decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d),
       llm: sessionLlm,
     }),
   config,
@@ -256,7 +267,7 @@ const whatsapp = new WhatsAppRuntime({
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   ritual,
   transcribe: transcribeNote,
-  buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store })(id, d), llm: sessionLlm },
+  buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d), llm: sessionLlm },
   onChange: () => bus.emit("all"),
 });
 
@@ -321,6 +332,7 @@ jobDeps = {
   },
   onChange: () => bus.emit("all"),
   alerts,
+  apps: appsClient,
 };
 
 config.onChange(async (section) => {
@@ -355,7 +367,7 @@ const system: SystemControl = {
 /** What the agent's ops tools may do on the server (tools-ops.ts): same paths as the dashboard and buttons. */
 const ops: OpsContext = {
   ritual: (kind) => ritual(kind),
-  decideApproval: (id, d) => decide({ db, google, store })(id, d),
+  decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d),
   limits,
   setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
   connections: () => connectorList({ db, env, store, google, config, system }, new Date()),
@@ -381,12 +393,13 @@ const app = createHttpApp({
   ritual,
   bus,
   requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
-  decideApproval: decide({ db, google, store }),
+  decideApproval: decide({ db, google, store, mcp: appsClient }),
   onWake: () => (jobDeps ? onWake(jobDeps) : Promise.resolve("not ready")),
   webDist: fileURLToPath(new URL("../../web/dist", import.meta.url)),
   config,
   system,
   alerts,
+  apps: appsClient,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 

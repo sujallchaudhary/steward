@@ -8,6 +8,8 @@
  *        → proactive budget check (worst case) → prepare (LLM) → send with buttons
  */
 import {
+  APP_EVENT_MATTER_TYPE,
+  appEventCandidates,
   reshuffleIfSlipped,
   DETECTOR_TYPES,
   HEARTBEAT_MATTER_TYPE,
@@ -134,6 +136,8 @@ export async function observerTick(deps: ObserverDeps, now = (deps.now ?? (() =>
   report.candidates = candidates.length;
   for (const c of candidates) await upsertMatter(db, c, now);
   await resolveMissing(db, [...DETECTOR_TYPES], candidates.map((c) => c.key));
+  // 1b. Connected apps' events (MCP Events, services/apps.ts): one matter per event, not in DETECTOR_TYPES.
+  for (const c of await appEventCandidates(db, now, ctx.tz)) await upsertMatter(db, c, now);
 
   // 2. Anything due? If not, no model call at all.
   const due = await dueMatters(db, now, 5);
@@ -173,7 +177,9 @@ export async function observerTick(deps: ObserverDeps, now = (deps.now ?? (() =>
 
       // 3b. Reflective heartbeat findings (heartbeat.ts) already carry the fast model's judgement and
       //     message: no screen, no second model call. Delivery rules above still applied.
-      if (m.type === HEARTBEAT_MATTER_TYPE) {
+      //     App events (MCP Events) are sent as their code-built summary: the payload is outside
+      //     text, so it never reaches a model here.
+      if (m.type === HEARTBEAT_MATTER_TYPE || m.type === APP_EVENT_MATTER_TYPE) {
         const text = (m.prepared ?? m.summary).trim();
         const messageId = await deps.notify.send(text, buttonsFor(m));
         await markOffered(db, m, text, now, messageId);

@@ -29,13 +29,14 @@ import {
   recordUsage,
   spendSince,
 } from "@steward/core";
-import { type ModelMessage, generateText, stepCountIs, tool } from "ai";
+import { type ModelMessage, generateText, jsonSchema, stepCountIs, tool } from "ai";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
 import { chatRoute, estimateCostUsd } from "./models.ts";
 import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor, providerOf } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { autoRecall } from "./retrieval.ts";
 import { chatTools } from "./tool-search.ts";
+import { type AppRunnableTool, connectedAppTools } from "./tools-apps.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
 import { type TurnTrace, startTurnTrace } from "./trace.ts";
 
@@ -59,6 +60,8 @@ export interface AgentDeps {
   chatModel?: string;
   /** Defer rarely used tools behind tool search (dashboard toggle; applied on the Claude API only). */
   deferTools?: boolean;
+  /** Connected apps' MCP servers (tools-apps.ts): their tools follow Steward's own, in a fixed order. */
+  apps?: ToolContext["apps"];
 }
 
 export interface AgentReply {
@@ -157,7 +160,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   const state = await buildStateSnapshot(db, profile, at, { recalled });
 
   const route = chatRoute(deps.chatModel);
-  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, onToolCall: trace.tool };
+  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, apps: deps.apps, onToolCall: trace.tool };
   if (client.ai) {
     trace.model = client.ai.modelIds.main;
     const r = await respondWithAiSdk(client.ai, {
@@ -165,7 +168,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
       history: toHistory(history) as ModelMessage[],
       userText,
       state,
-      tools: buildTools(toolCtx),
+      tools: [...buildTools(toolCtx), ...(await connectedAppTools(toolCtx, { deferred: false }))],
       maxTokens: route.maxTokens,
       record: (u) => recordUsage(db, { route: "chat", ...u }),
     });
@@ -173,6 +176,9 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     return r;
   }
   const cache = cachePolicy(client);
+  const deferRare = Boolean(deps.deferTools) && providerOf(client).toolSearch === true;
+  // Connected apps' tools go after Steward's own (and before the tool search tool), from the cached discovery.
+  const appTools = await connectedAppTools(toolCtx, { deferred: deferRare });
   const runner = client.beta.messages.toolRunner({
     model: modelFor(client, route.model),
     max_tokens: route.maxTokens,
@@ -184,7 +190,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
       { type: "text", text: SYSTEM_PROMPT, cache_control: cache.stable },
       { type: "text", text: await memoryBlock(db, profile), cache_control: cache.stable },
     ],
-    tools: chatTools(buildTools(toolCtx), { deferRare: Boolean(deps.deferTools) && providerOf(client).toolSearch === true }),
+    tools: chatTools([...buildTools(toolCtx), ...appTools] as ReturnType<typeof buildTools>, { deferRare }),
     messages: [
       ...toHistory(history),
       // Next turn this message is replayed as plain text; the marker isn't part of the cached bytes.
@@ -228,7 +234,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   return { text, stopReason: final?.stop_reason ?? null, costUsd, usage };
 }
 
-type StewardTool = ReturnType<typeof buildTools>[number];
+type StewardTool = ReturnType<typeof buildTools>[number] | AppRunnableTool;
 
 /**
  * The same agent on a non-Claude provider (AI SDK tool loop): same tools (audit log included),
@@ -252,7 +258,8 @@ async function respondWithAiSdk(
       t.name,
       tool({
         description: (t as { description?: string }).description ?? t.name,
-        inputSchema: t.zodSchema,
+        // Connected apps' tools carry the app's JSON Schema instead of a zod schema.
+        inputSchema: "zodSchema" in t ? t.zodSchema : jsonSchema(t.input_schema as Parameters<typeof jsonSchema>[0]),
         // Tool errors go back to the model as text so it can recover (as with the Claude tool runner).
         execute: async (input: unknown) => {
           try {

@@ -1,0 +1,364 @@
+/**
+ * Connected apps: Steward as an MCP client of the user's other apps (Notion, Linear, GitHub, any
+ * remote MCP server over Streamable HTTP). Counterpart of mcp.ts, which serves Steward's own tools.
+ *
+ * Guardrails:
+ *   - remote http(s) only; the URL must pass assertSafeUrl and resolve to public addresses, and the
+ *     connection uses a fetch that re-checks every DNS answer at connect time. A connection the user
+ *     explicitly marked "local network allowed" skips both (self-hosters run MCP servers on their LAN);
+ *   - secrets (bearer token / header value) are AES-GCM encrypted with APP_SECRET and never returned;
+ *   - discovery (`tools/list`) runs on demand (add, test, refresh) and in the daily job, never per chat
+ *     request, so the chat's tool list stays byte-stable;
+ *   - read tools are checked again here before running (the model can't reach a write tool through
+ *     the read path); writes run only from the `mcp_call` approval executor, and only while the
+ *     connection still allows writes and still offers that tool;
+ *   - results are the app's text: brain/src/tools-apps.ts wraps them with untrusted() and caps them.
+ *
+ * MCP Events (extension io.modelcontextprotocol/events, protocol 2026-07-28): the SDK installed here
+ * (@modelcontextprotocol/sdk 1.32.x, protocol 2025-11-25) has no `server/discover` or `events/*`
+ * support, so Steward can't subscribe yet. What's built: per-connection webhook secret, a signed
+ * webhook receiver (Standard Webhooks profile, behind config apps.events), dedupe and the `app_event`
+ * matter. See `eventsSupport`.
+ */
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import type { AppsAccess, ConnectedAppInfo } from "@steward/brain";
+import {
+  type DB,
+  type McpConnection,
+  type McpToolInfo,
+  AppConnectionError,
+  NotFoundError,
+  appToolName,
+  exposedAppTools,
+  getAppConnection,
+  isReadTool,
+  listAppConnections,
+  recordAppDiscovery,
+} from "@steward/core";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { Logger } from "pino";
+import { decryptJson, encryptJson } from "./crypto.ts";
+import { BlockedUrlError, assertSafeUrl, isPrivateAddress, publicOnlyFetch } from "./integrations/web.ts";
+
+/** A problem the user can fix (bad URL, refused address, unknown tool): shown as a 400. */
+export class AppsError extends Error {}
+
+const DISCOVERY_TIMEOUT_MS = 30_000;
+const CALL_TIMEOUT_MS = 60_000;
+const MAX_TOOLS_PER_APP = 300;
+/** Executor results are stored on the approval (2000 chars there). */
+const MAX_EXECUTOR_RESULT = 1_500;
+
+export const eventsSupport = {
+  subscribe: false,
+  reason:
+    "App events need MCP protocol 2026-07-28 (Events extension). The MCP SDK Steward uses doesn't support subscribing yet, so this stays off until it does.",
+} as const;
+
+export interface AppsClientDeps {
+  db: DB;
+  /** APP_SECRET: encrypts connection secrets. */
+  secret: string;
+  /** Cap on app tools in chat when deferred tools are off (config apps.maxTools), read at use time. */
+  maxTools: () => number;
+  /** Webhook receiver switch (config apps.events), read at use time. */
+  eventsEnabled?: () => boolean;
+  /** Tests: the HTTP layer (defaults to a public-only fetch, or plain fetch for local-network connections). */
+  fetch?: FetchLike;
+  /** Tests: DNS lookup. */
+  resolve?: (host: string) => Promise<string[]>;
+  now?: () => Date;
+  log?: Pick<Logger, "warn" | "info">;
+}
+
+const defaultResolve = async (host: string) => (await lookup(host, { all: true })).map((a) => a.address);
+
+/** http(s), no credentials; unless local network is allowed: standard port, public host, public DNS. */
+export async function assertAppUrl(raw: string, allowLocalNetwork: boolean, resolve: (host: string) => Promise<string[]> = defaultResolve): Promise<URL> {
+  if (allowLocalNetwork) {
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      throw new AppsError("That isn't a valid URL.");
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw new AppsError("Only http(s) MCP servers are supported.");
+    if (u.username || u.password) throw new AppsError("Put credentials in the auth settings, not in the URL.");
+    return u;
+  }
+  let u: URL;
+  try {
+    u = assertSafeUrl(raw);
+  } catch (err) {
+    throw new AppsError(`Can't connect to that address: ${err instanceof BlockedUrlError ? err.message : "not a valid URL"}. If the server is on your own network, tick "local network allowed".`);
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  if (!isIP(host)) {
+    let addrs: string[];
+    try {
+      addrs = await resolve(host);
+    } catch {
+      throw new AppsError(`Can't connect: ${host} doesn't resolve.`);
+    }
+    if (!addrs.length || addrs.some(isPrivateAddress)) {
+      throw new AppsError(`Can't connect: ${host} points to a private network address. If the server is on your own network, tick "local network allowed".`);
+    }
+  }
+  return u;
+}
+
+export const newWebhookSecret = () => `whsec_${randomBytes(32).toString("base64")}`;
+
+/**
+ * Standard Webhooks signature check (the MCP Events webhook profile): HMAC-SHA256 over
+ * `${id}.${timestamp}.${body}` with the base64-decoded bytes after `whsec_`; the header may list
+ * several space-separated `v1,<base64>` signatures (rotation). Timestamps older/newer than 5 min fail.
+ */
+export function verifyWebhook(secret: string, h: { id?: string; timestamp?: string; signature?: string }, body: string, nowMs: number): boolean {
+  if (!h.id || !h.timestamp || !h.signature || !secret.startsWith("whsec_")) return false;
+  const ts = Number(h.timestamp);
+  if (!Number.isFinite(ts) || Math.abs(nowMs / 1000 - ts) > 300) return false;
+  const expected = createHmac("sha256", Buffer.from(secret.slice(6), "base64")).update(`${h.id}.${h.timestamp}.${body}`).digest();
+  return h.signature.split(" ").some((part) => {
+    const [v, sig] = part.split(",");
+    if (v !== "v1" || !sig) return false;
+    const got = Buffer.from(sig, "base64");
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  });
+}
+
+type CallResult = {
+  content?: Array<{ type: string; text?: string; uri?: string; name?: string; resource?: { uri: string; text?: string } }>;
+  structuredContent?: unknown;
+  isError?: boolean;
+  toolResult?: unknown;
+};
+
+/** An MCP tool result as plain text (images/audio are left out; this is a text chat). */
+export function resultText(r: CallResult): string {
+  const parts: string[] = [];
+  for (const c of r.content ?? []) {
+    if (c.type === "text" && c.text !== undefined) parts.push(c.text);
+    else if (c.type === "resource" && c.resource) parts.push(c.resource.text ?? `[file ${c.resource.uri}]`);
+    else if (c.type === "resource_link") parts.push(`[link ${c.name ?? ""} ${c.uri ?? ""}]`.replace(/\s+\]/, "]"));
+    else parts.push(`[${c.type} omitted]`);
+  }
+  if (!parts.length && r.structuredContent !== undefined) parts.push(JSON.stringify(r.structuredContent));
+  if (!parts.length && r.toolResult !== undefined) parts.push(JSON.stringify(r.toolResult));
+  return parts.join("\n").trim();
+}
+
+/** What the dashboard sees for one connection. Never the secret. */
+export function connectionView(c: McpConnection, publicUrl?: string) {
+  const exposed = new Set(exposedAppTools([{ ...c, enabled: true }]).map((t) => t.tool));
+  return {
+    id: c.id,
+    name: c.name,
+    slug: c.slug,
+    url: c.url,
+    authKind: c.authKind,
+    authHeader: c.authHeader,
+    hasSecret: Boolean(c.secretEnc),
+    enabled: c.enabled,
+    allowWrites: c.allowWrites,
+    allowLocalNetwork: c.allowLocalNetwork,
+    status: c.lastStatus,
+    lastError: c.lastError,
+    toolsRefreshedAt: c.toolsRefreshedAt,
+    server: c.serverInfo ? { name: c.serverInfo.name ?? null, version: c.serverInfo.version ?? null } : null,
+    tools: [...c.toolsCache]
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map((t) => ({
+        name: t.name,
+        agentName: appToolName(c.slug, t.name),
+        title: t.title ?? null,
+        description: (t.description ?? "").slice(0, 300),
+        access: isReadTool(t, c.readTools) ? ("read" as const) : ("write" as const),
+        hint: t.annotations?.destructiveHint ? ("destructive" as const) : t.annotations?.readOnlyHint ? ("read_only" as const) : ("none" as const),
+        markedRead: c.readTools.includes(t.name),
+        enabled: !c.disabledTools.includes(t.name),
+        exposed: exposed.has(t.name),
+      })),
+    events: {
+      supported: eventsSupport.subscribe,
+      reason: eventsSupport.reason,
+      subscriptions: c.eventSubscriptions.map((s) => s.name),
+      webhookUrl: publicUrl ? `${publicUrl.replace(/\/$/, "")}/mcp-events/${c.id}` : null,
+    },
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  };
+}
+export type ConnectionView = ReturnType<typeof connectionView>;
+
+export function createAppsClient(deps: AppsClientDeps) {
+  const now = deps.now ?? (() => new Date());
+  const resolve = deps.resolve ?? defaultResolve;
+
+  const secretOf = (c: McpConnection): string | null => (c.secretEnc ? decryptJson<{ secret: string }>(deps.secret, c.secretEnc).secret : null);
+
+  function headersFor(c: McpConnection): Record<string, string> {
+    const s = secretOf(c);
+    if (c.authKind === "bearer" && s) return { authorization: `Bearer ${s}` };
+    if (c.authKind === "header" && s && c.authHeader) return { [c.authHeader]: s };
+    return {};
+  }
+
+  /** Connect, run `fn`, always close. The URL is re-checked at use time (DNS can change). */
+  async function withClient<T>(c: McpConnection, fn: (client: Client) => Promise<T>, timeout: number): Promise<T> {
+    const url = await assertAppUrl(c.url, c.allowLocalNetwork, resolve);
+    const transport = new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: headersFor(c) },
+      fetch: deps.fetch ?? (c.allowLocalNetwork ? undefined : publicOnlyFetch),
+    });
+    const client = new Client({ name: "steward", version: "1.0.0" });
+    try {
+      await client.connect(transport, { timeout });
+      return await fn(client);
+    } finally {
+      // End a stateful server's session (DELETE) instead of leaving it to time out.
+      if (transport.sessionId) await transport.terminateSession().catch(() => {});
+      await client.close().catch(() => {});
+    }
+  }
+
+  const friendly = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/\b401\b|unauthori[sz]ed/i.test(msg)) return "The server refused the credentials (401). Check the token or header.";
+    if (/\b403\b|forbidden/i.test(msg)) return "The server refused access (403). The token may lack permissions.";
+    if (/EBLOCKED|private address/i.test(msg)) return "Blocked: the server resolves to a private network address.";
+    return msg.slice(0, 300);
+  };
+
+  async function discover(id: string): Promise<McpConnection> {
+    const c = await getAppConnection(deps.db, id);
+    try {
+      const { tools, serverInfo } = await withClient(
+        c,
+        async (client) => {
+          const out: McpToolInfo[] = [];
+          let cursor: string | undefined;
+          for (let page = 0; page < 10 && out.length < MAX_TOOLS_PER_APP; page++) {
+            const r = await client.listTools(cursor ? { cursor } : undefined, { timeout: DISCOVERY_TIMEOUT_MS });
+            for (const t of r.tools) {
+              out.push({
+                name: t.name,
+                ...(t.title && { title: t.title }),
+                ...(t.description && { description: t.description }),
+                inputSchema: t.inputSchema as Record<string, unknown>,
+                ...(t.annotations && {
+                  annotations: {
+                    ...(t.annotations.readOnlyHint !== undefined && { readOnlyHint: t.annotations.readOnlyHint }),
+                    ...(t.annotations.destructiveHint !== undefined && { destructiveHint: t.annotations.destructiveHint }),
+                    ...(t.annotations.idempotentHint !== undefined && { idempotentHint: t.annotations.idempotentHint }),
+                    ...(t.annotations.openWorldHint !== undefined && { openWorldHint: t.annotations.openWorldHint }),
+                  },
+                }),
+              });
+            }
+            cursor = r.nextCursor;
+            if (!cursor) break;
+          }
+          const v = client.getServerVersion();
+          const instructions = client.getInstructions();
+          return {
+            tools: out.slice(0, MAX_TOOLS_PER_APP),
+            serverInfo: { ...(v?.name && { name: v.name }), ...(v?.version && { version: v.version }), ...(instructions && { instructions: instructions.slice(0, 2000) }) },
+          };
+        },
+        DISCOVERY_TIMEOUT_MS,
+      );
+      return recordAppDiscovery(deps.db, c.id, { ok: true, tools, serverInfo }, now());
+    } catch (err) {
+      if (err instanceof AppsError) return recordAppDiscovery(deps.db, c.id, { ok: false, error: err.message }, now());
+      return recordAppDiscovery(deps.db, c.id, { ok: false, error: friendly(err) }, now());
+    }
+  }
+
+  async function call(c: McpConnection, tool: string, args: Record<string, unknown>): Promise<string> {
+    const r = (await withClient(c, (client) => client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS }), CALL_TIMEOUT_MS)) as CallResult;
+    const text = resultText(r);
+    if (r.isError) throw new AppsError(`${c.name} returned an error: ${text.slice(0, 500) || "(no details)"}`);
+    return text;
+  }
+
+  const findTool = (c: McpConnection, tool: string) => c.toolsCache.find((t) => t.name === tool);
+
+  /** Run a read tool for the agent (re-checked: enabled, offered, read-only). */
+  async function callRead(connectionId: string, tool: string, args: Record<string, unknown>): Promise<string> {
+    const c = await getAppConnection(deps.db, connectionId);
+    const t = findTool(c, tool);
+    if (!c.enabled || !t || c.disabledTools.includes(tool)) throw new AppsError(`${tool} isn't available in ${c.name} any more.`);
+    if (!isReadTool(t, c.readTools)) throw new AppsError(`${tool} changes data in ${c.name}; it needs the user's approval.`);
+    return call(c, tool, args);
+  }
+
+  /** The `mcp_call` approval executor: runs exactly the approved tool + arguments, if still allowed. */
+  async function runApproved(payload: Record<string, unknown>): Promise<string> {
+    const connectionId = String(payload.connectionId ?? "");
+    const tool = String(payload.tool ?? "");
+    const args = (payload.arguments && typeof payload.arguments === "object" ? payload.arguments : {}) as Record<string, unknown>;
+    let c: McpConnection;
+    try {
+      c = await getAppConnection(deps.db, connectionId);
+    } catch (err) {
+      if (err instanceof AppConnectionError || err instanceof NotFoundError) throw new AppsError("That connected app was removed.");
+      throw err;
+    }
+    if (!c.enabled) throw new AppsError(`${c.name} is switched off.`);
+    const t = findTool(c, tool);
+    if (!t || c.disabledTools.includes(tool)) throw new AppsError(`${tool} isn't available in ${c.name} any more.`);
+    if (!isReadTool(t, c.readTools) && !c.allowWrites) throw new AppsError(`Changes in ${c.name} are switched off (allow writes).`);
+    const text = await call(c, tool, args);
+    const out = `Ran ${tool} in ${c.name}.${text ? `\n${text}` : ""}`;
+    return out.length > MAX_EXECUTOR_RESULT ? `${out.slice(0, MAX_EXECUTOR_RESULT)}…` : out;
+  }
+
+  async function connections(): Promise<ConnectedAppInfo[]> {
+    return (await listAppConnections(deps.db)).map((c) => {
+      const read = c.toolsCache.filter((t) => !c.disabledTools.includes(t.name) && isReadTool(t, c.readTools)).length;
+      const write = c.toolsCache.filter((t) => !c.disabledTools.includes(t.name) && !isReadTool(t, c.readTools)).length;
+      return { name: c.name, slug: c.slug, enabled: c.enabled, status: c.lastStatus, allowWrites: c.allowWrites, readTools: read, writeTools: write, lastError: c.lastError };
+    });
+  }
+
+  const access: AppsAccess = {
+    tools: async () => exposedAppTools(await listAppConnections(deps.db)),
+    maxTools: () => deps.maxTools(),
+    callRead,
+    connections,
+  };
+
+  return {
+    access,
+    discover,
+    callRead,
+    runApproved,
+    connections,
+    encryptSecret: (secret: string) => encryptJson(deps.secret, { secret }),
+    webhookSecret: (c: McpConnection) => (c.webhookSecretEnc ? decryptJson<{ secret: string }>(deps.secret, c.webhookSecretEnc).secret : null),
+    newWebhookSecretEnc: () => encryptJson(deps.secret, { secret: newWebhookSecret() }),
+    validateUrl: (url: string, allowLocalNetwork: boolean) => assertAppUrl(url, allowLocalNetwork, resolve),
+    eventsEnabled: () => deps.eventsEnabled?.() ?? false,
+    /** Daily job: refresh every enabled connection's tool list. */
+    async refreshAll(): Promise<{ ok: number; failed: number }> {
+      let ok = 0;
+      let failed = 0;
+      for (const c of await listAppConnections(deps.db)) {
+        if (!c.enabled) continue;
+        const r = await discover(c.id);
+        if (r.lastStatus === "ok") ok++;
+        else {
+          failed++;
+          deps.log?.warn({ app: c.name, err: r.lastError }, "connected app refresh failed");
+        }
+      }
+      return { ok, failed };
+    },
+  };
+}
+export type AppsClient = ReturnType<typeof createAppsClient>;

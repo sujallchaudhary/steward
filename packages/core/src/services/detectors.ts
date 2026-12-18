@@ -20,8 +20,9 @@ export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slippi
 /**
  * Every matter type the user can mute or see. `heartbeat` (brain/src/heartbeat.ts) is created by the
  * reflective heartbeat, not by detectMatters, so it stays out of DETECTOR_TYPES (resolveMissing would close it).
+ * `app_event` (services/apps.ts) comes from connected apps' MCP Events, for the same reason.
  */
-export const MATTER_TYPES = [...DETECTOR_TYPES, "heartbeat"] as const;
+export const MATTER_TYPES = [...DETECTOR_TYPES, "heartbeat", "app_event"] as const;
 export const DRIFT_WINDOW_MIN = 75;
 export const DRIFT_THRESHOLD_MIN = 45;
 
