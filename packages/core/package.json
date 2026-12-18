@@ -12,7 +12,7 @@
     "@date-fns/tz": "^1.5.0",
     "date-fns": "^4.4.0",
     "drizzle-orm": "^0.45.4",
-    "postgres": "^3.4.7",
+    "postgres": "^4.3.0",
     "ts-fsrs": "6.0.1"
   },
   "devDependencies": {
