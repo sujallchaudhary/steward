@@ -1,7 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Brain as BrainIcon, HelpCircle, Lightbulb, Link2, MessageSquareQuote, Plus, Scale, Search, Sparkle } from "lucide-react";
+import { Archive, Brain as BrainIcon, HelpCircle, Lightbulb, Link2, MessageSquareQuote, Plus, Scale, Search, Sparkle, X } from "lucide-react";
 import { useDeferredValue, useState } from "react";
-import { Badge, Button, Card, Empty, ErrorNote, Input, PageHeader, Select, Spinner, Textarea, cn } from "../components/ui.tsx";
+import { Button as UIButton } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, Textarea, cn } from "../components/ui.tsx";
 import { type Note, type NoteKind, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 
@@ -14,6 +18,54 @@ const KINDS: Array<{ id: NoteKind; label: string; icon: typeof Lightbulb }> = [
   { id: "reference", label: "References", icon: Link2 },
 ];
 const iconFor = (k: NoteKind) => KINDS.find((x) => x.id === k)?.icon ?? BrainIcon;
+const singular = (k: NoteKind) => (KINDS.find((x) => x.id === k)?.label ?? k).replace(/s$/, "");
+
+function NoteRow({ n, onArchive, archiving }: { n: Note; onArchive: () => void; archiving: boolean }) {
+  const Icon = iconFor(n.kind);
+  return (
+    <li className="group flex items-start gap-3 px-5 py-3.5 transition-colors hover:bg-muted/40">
+      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground">
+        <Icon className="size-3.5" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start gap-3">
+          <h3 className="min-w-0 flex-1 text-sm font-medium leading-snug">{n.title}</h3>
+          <span className="shrink-0 pt-px text-xs text-muted-foreground">{relative(n.createdAt)}</span>
+        </div>
+        {n.body && <p className="mt-1 line-clamp-3 text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground">{n.body}</p>}
+        {n.rationale && (
+          <p className="mt-2 border-l-2 pl-3 text-[13px] leading-relaxed text-foreground">
+            <span className="font-medium text-muted-foreground">Why: </span>
+            {n.rationale}
+          </p>
+        )}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Badge>{singular(n.kind)}</Badge>
+          {n.tags.map((t) => (
+            <span key={t} className="font-mono text-[11px] text-muted-foreground">
+              #{t}
+            </span>
+          ))}
+        </div>
+      </div>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <UIButton
+            variant="ghost"
+            size="icon-xs"
+            onClick={onArchive}
+            disabled={archiving}
+            aria-label={`Archive ${n.title}`}
+            className="size-7 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
+          >
+            <Archive />
+          </UIButton>
+        </TooltipTrigger>
+        <TooltipContent>Archive</TooltipContent>
+      </Tooltip>
+    </li>
+  );
+}
 
 export function Brain() {
   const qc = useQueryClient();
@@ -44,98 +96,144 @@ export function Brain() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["notes"] }),
   });
   const tags = [...new Set((data ?? []).flatMap((n) => n.tags))].slice(0, 20);
+  const filtered = Boolean(q || kind || tag);
 
   return (
     <>
       <PageHeader
         title="Second brain"
-        subtitle="Ideas, decisions (with why you made them), learnings and questions. Capture them by just telling Steward; ask it to recall anything later."
+        subtitle="Ideas, decisions (with why you made them), learnings and questions. Capture them by telling Steward; ask it to recall anything later."
       />
-      <div className="grid gap-5 lg:grid-cols-[1fr_22rem]">
-        <div>
-          <div className="mb-4 flex flex-wrap gap-2">
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="min-w-0 space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="relative min-w-60 flex-1">
-              <Search className="absolute left-3 top-2.5 size-4 text-stone-400" />
-              <Input className="pl-9" placeholder='Search, e.g. tutor, "pricing model", -draft' value={q} onChange={(e) => setQ(e.target.value)} />
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input className="pl-9" placeholder='Search, e.g. tutor, "pricing model", -draft' value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search notes" />
+              {q && (
+                <UIButton variant="ghost" size="icon-xs" className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground" onClick={() => setQ("")} aria-label="Clear search">
+                  <X />
+                </UIButton>
+              )}
             </div>
-            <Select className="w-40" value={kind} onChange={(e) => setKind(e.target.value as NoteKind | "")}>
-              <option value="">All kinds</option>
-              {KINDS.map((k) => (
-                <option key={k.id} value={k.id}>{k.label}</option>
-              ))}
-            </Select>
+          </div>
+          <div className="-mx-1 overflow-x-auto px-1">
+            <Tabs value={kind || "all"} onValueChange={(v) => setKind(v === "all" ? "" : (v as NoteKind))}>
+              <TabsList>
+                <TabsTrigger value="all" className="px-3">
+                  All
+                </TabsTrigger>
+                {KINDS.map((k) => (
+                  <TabsTrigger key={k.id} value={k.id} className="px-3">
+                    {k.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
           </div>
           {tags.length > 0 && (
-            <div className="mb-4 flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs text-muted-foreground">Tags</span>
               {tags.map((t) => (
-                <button key={t} onClick={() => setTag(tag === t ? "" : t)}>
-                  <Badge tone={tag === t ? "accent" : "neutral"}>#{t}</Badge>
+                <button
+                  key={t}
+                  onClick={() => setTag(tag === t ? "" : t)}
+                  aria-pressed={tag === t}
+                  className={cn(
+                    "inline-flex h-6 items-center rounded-md border px-2 font-mono text-[11px] transition-colors",
+                    tag === t ? "border-brand/30 bg-brand-soft text-brand" : "bg-card text-muted-foreground hover:bg-muted hover:text-foreground",
+                  )}
+                >
+                  #{t}
                 </button>
               ))}
+              {tag && (
+                <button onClick={() => setTag("")} className="ml-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                  Clear
+                </button>
+              )}
             </div>
           )}
-          {isLoading ? (
-            <Spinner />
-          ) : error ? (
-            <ErrorNote error={error} />
-          ) : !data?.length ? (
-            <Card><Empty>{q || kind || tag ? "Nothing matches." : "Nothing captured yet. Tell Steward an idea in Telegram, or add one here."}</Empty></Card>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {data.map((n) => {
-                const Icon = iconFor(n.kind);
-                return (
-                  <Card key={n.id} className="group flex flex-col gap-2 p-4">
-                    <div className="flex items-start gap-2">
-                      <Icon className={cn("mt-0.5 size-4 shrink-0", n.kind === "decision" ? "text-violet-500" : "text-accent")} />
-                      <h3 className="flex-1 text-sm font-medium">{n.title}</h3>
-                      <button onClick={() => archive.mutate(n.id)} className="text-stone-300 opacity-0 transition group-hover:opacity-100 hover:text-stone-600" aria-label="Archive">
-                        <Archive className="size-4" />
-                      </button>
-                    </div>
-                    {n.body && <p className="whitespace-pre-wrap text-sm text-stone-600 dark:text-stone-300">{n.body}</p>}
-                    {n.rationale && (
-                      <p className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900 dark:bg-violet-950/50 dark:text-violet-200">
-                        <span className="font-medium">Why: </span>
-                        {n.rationale}
-                      </p>
-                    )}
-                    <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1 text-xs text-stone-400">
-                      <Badge>{n.kind}</Badge>
-                      {n.tags.map((t) => (
-                        <span key={t}>#{t}</span>
-                      ))}
-                      <span className="ml-auto">{relative(n.createdAt)}</span>
-                    </div>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
+
+          <section className="overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs">
+            <header className="flex items-center justify-between gap-3 border-b px-5 py-2.5">
+              <p className="text-xs font-medium text-muted-foreground">{filtered ? "Results" : "All notes"}</p>
+              {data && <span className="tabular font-mono text-xs text-muted-foreground">{data.length}</span>}
+            </header>
+            {isLoading ? (
+              <Spinner />
+            ) : error ? (
+              <div className="p-5">
+                <ErrorNote error={error} />
+              </div>
+            ) : !data?.length ? (
+              <Empty icon={filtered ? <Search /> : <BrainIcon />}>{filtered ? "Nothing matches." : "Nothing captured yet. Tell Steward an idea in Telegram, or add one here."}</Empty>
+            ) : (
+              <ul className="divide-y divide-border/60">
+                {data.map((n) => (
+                  <NoteRow key={n.id} n={n} onArchive={() => archive.mutate(n.id)} archiving={archive.isPending && archive.variables === n.id} />
+                ))}
+              </ul>
+            )}
+            {archive.error && (
+              <div className="border-t p-3">
+                <ErrorNote error={archive.error} />
+              </div>
+            )}
+          </section>
         </div>
 
-        <Card className="h-fit">
-          <h2 className="mb-3 text-sm font-semibold">Capture</h2>
+        <Card className="lg:sticky lg:top-6">
+          <CardTitle icon={<Plus />} description="Or just tell Steward in chat.">
+            Capture
+          </CardTitle>
           <form
-            className="space-y-2"
+            className="grid gap-3"
             onSubmit={(e) => {
               e.preventDefault();
               if (draft.title.trim()) create.mutate();
             }}
           >
-            <Select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as NoteKind })}>
-              {KINDS.map((k) => (
-                <option key={k.id} value={k.id}>{k.label.replace(/s$/, "")}</option>
-              ))}
-            </Select>
-            <Input placeholder="Title" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-            <Textarea rows={4} placeholder="Details (optional)" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+            <div className="grid gap-1.5">
+              <Label htmlFor="note-kind" className="text-xs text-muted-foreground">
+                Kind
+              </Label>
+              <Select id="note-kind" value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as NoteKind })}>
+                {KINDS.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.label.replace(/s$/, "")}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="note-title" className="text-xs text-muted-foreground">
+                Title
+              </Label>
+              <Input id="note-title" placeholder="The idea in one line" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="note-body" className="text-xs text-muted-foreground">
+                Details
+              </Label>
+              <Textarea id="note-body" rows={4} placeholder="Optional" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+            </div>
             {draft.kind === "decision" && (
-              <Textarea rows={3} placeholder="Why did you decide this?" value={draft.rationale} onChange={(e) => setDraft({ ...draft, rationale: e.target.value })} />
+              <div className="grid gap-1.5">
+                <Label htmlFor="note-why" className="text-xs text-muted-foreground">
+                  Why did you decide this?
+                </Label>
+                <Textarea id="note-why" rows={3} placeholder="The reasoning you'll want later" value={draft.rationale} onChange={(e) => setDraft({ ...draft, rationale: e.target.value })} />
+              </div>
             )}
-            <Input placeholder="Tags (comma separated)" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} />
+            <div className="grid gap-1.5">
+              <Label htmlFor="note-tags" className="text-xs text-muted-foreground">
+                Tags
+              </Label>
+              <Input id="note-tags" placeholder="Comma separated" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} />
+            </div>
             <Button variant="primary" className="w-full" type="submit" loading={create.isPending} disabled={!draft.title.trim()}>
-              <Plus className="size-4" /> Save
+              Save {singular(draft.kind).toLowerCase()}
             </Button>
             <ErrorNote error={create.error} />
           </form>

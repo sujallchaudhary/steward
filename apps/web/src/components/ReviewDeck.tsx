@@ -6,17 +6,32 @@
  * note. Leeches (paused after too many lapses) get Rewrite / Split / Drop.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Brain, ExternalLink, X } from "lucide-react";
+import { ArrowUpRight, CircleCheck, Layers, Pencil, Scissors, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Button as UIButton } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { Progress } from "@/components/ui/progress";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type LeechCard, type MissedCardContext, type RecallRateResult, type RecallRating, type RecallResponse, type RecallReveal, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
-import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, cn } from "./ui.tsx";
+import { Badge, Button, Empty, ErrorNote, Input, cn } from "./ui.tsx";
 
-const RATINGS: Array<{ key: RecallRating; label: string; tone: string }> = [
-  { key: "again", label: "Again", tone: "text-red-700 dark:text-red-300" },
-  { key: "hard", label: "Hard", tone: "text-amber-800 dark:text-amber-300" },
-  { key: "good", label: "Good", tone: "text-emerald-700 dark:text-emerald-300" },
-  { key: "easy", label: "Easy", tone: "text-sky-700 dark:text-sky-300" },
+const RATINGS: Array<{ key: RecallRating; label: string; dot: string }> = [
+  { key: "again", label: "Again", dot: "bg-danger" },
+  { key: "hard", label: "Hard", dot: "bg-warning" },
+  { key: "good", label: "Good", dot: "bg-success" },
+  { key: "easy", label: "Easy", dot: "bg-info" },
 ];
 
 export function useRecall() {
@@ -43,48 +58,54 @@ export function TrackRetention({ trackId }: { trackId: string }) {
   const t = data?.status.tracks.find((x) => x.trackId === trackId);
   if (!t) return null;
   const parts = [
-    t.reviewed ? `${t.retained.toFixed(1)} of ${t.cards} retained` : `${t.cards} to recall`,
+    t.reviewed ? `${t.retained.toFixed(1)}/${t.cards} retained` : `${t.cards} to recall`,
     ...(t.trueRetention !== null ? [`${pct(t.trueRetention)} remembered`] : []),
     ...(t.due ? [`${t.due} due`] : []),
   ];
   return (
-    <span
-      title={`Knowledge retained: the sum of your estimated chances of recalling each of the ${t.cards} cards today (FSRS).${
-        t.trueRetention !== null ? ` Remembered: ${t.reviews30} reviews in the last 30 days not rated "again".` : ""
-      }${t.due ? ` ${t.due} cards due now.` : ""}`}
-    >
-      {parts.join(" · ")} ·{" "}
-    </span>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="tabular cursor-default">{parts.join(" · ")}</span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-72">
+        Knowledge retained: the sum of your estimated chances of recalling each of the {t.cards} cards today (FSRS).
+        {t.trueRetention !== null ? ` Remembered: ${t.reviews30} reviews in the last 30 days not rated "again".` : ""}
+        {t.due ? ` ${t.due} cards due now.` : ""}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
 /** After a miss: the whole takeaway, where it came from, and one related note (no model call). */
 function MissedPanel({ m, onClose }: { m: MissedCardContext; onClose: () => void }) {
   return (
-    <div className="mb-3 rounded-lg bg-stone-50 px-3 py-2 text-sm dark:bg-stone-800/60">
-      <div className="flex items-start gap-2">
-        <p className="label mb-1 flex-1">Worth a second look</p>
-        <button type="button" onClick={onClose} className="text-stone-400 hover:text-stone-600" aria-label="Dismiss">
-          <X className="size-3.5" />
-        </button>
+    <div className="border-b bg-muted/40 px-5 py-3.5">
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="text-xs font-medium text-muted-foreground">Worth a second look</p>
+          {m.takeaway && <p className="text-sm leading-relaxed text-foreground">{m.takeaway}</p>}
+          <p className="text-xs text-muted-foreground">
+            From{" "}
+            {m.url ? (
+              <a href={m.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-0.5 font-medium text-foreground underline-offset-2 hover:underline">
+                {m.itemTitle}
+                <ArrowUpRight className="size-3" />
+              </a>
+            ) : (
+              <span className="font-medium text-foreground">{m.itemTitle}</span>
+            )}
+          </p>
+          {m.related && (
+            <p className="text-xs text-muted-foreground">
+              Related: <span className="font-medium text-foreground">{m.related.title}</span>
+              {m.related.text ? ` · ${m.related.text}` : ""}
+            </p>
+          )}
+        </div>
+        <UIButton variant="ghost" size="icon-xs" onClick={onClose} aria-label="Dismiss" className="text-muted-foreground">
+          <X />
+        </UIButton>
       </div>
-      {m.takeaway && <p className="text-stone-700 dark:text-stone-200">{m.takeaway}</p>}
-      <p className="mt-1 text-xs text-stone-500">
-        From{" "}
-        {m.url ? (
-          <a href={m.url} target="_blank" rel="noreferrer noopener" className="hover:underline">
-            {m.itemTitle} <ExternalLink className="inline size-3" />
-          </a>
-        ) : (
-          m.itemTitle
-        )}
-      </p>
-      {m.related && (
-        <p className="mt-2 text-xs text-stone-500">
-          Related: <span className="font-medium text-stone-600 dark:text-stone-300">{m.related.title}</span>
-          {m.related.text ? ` · ${m.related.text}` : ""}
-        </p>
-      )}
     </div>
   );
 }
@@ -100,40 +121,74 @@ function LeechRow({ leech }: { leech: LeechCard }) {
   const split = useMutation({ mutationFn: () => api.post(`/api/recall/${leech.id}/split`), onSuccess: done });
   const drop = useMutation({ mutationFn: () => api.post(`/api/recall/${leech.id}/drop`), onSuccess: done });
   return (
-    <li className="py-2.5">
-      <p className="label mb-0.5">
-        {leech.trackTitle ? `${leech.trackTitle} · ` : ""}
-        {leech.itemTitle} · slipped {leech.lapses}×
-      </p>
+    <li className="group px-5 py-3 transition-colors hover:bg-muted/40">
+      <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate">
+          {leech.trackTitle ? `${leech.trackTitle} · ` : ""}
+          {leech.itemTitle}
+        </span>
+        <Badge tone="warn" className="ml-auto">
+          Missed {leech.lapses}×
+        </Badge>
+      </div>
       {editing ? (
-        <div className="space-y-2">
-          <Input value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="One clear question, one idea" aria-label="Question" />
+        <form
+          className="mt-2 space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (prompt.trim().length >= 3) rewrite.mutate();
+          }}
+        >
+          <Input value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="One clear question, one idea" aria-label="Question" autoFocus />
           <Input value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Short answer, in your words" aria-label="Answer" />
           <div className="flex gap-2">
-            <Button size="sm" variant="primary" onClick={() => rewrite.mutate()} loading={rewrite.isPending} disabled={prompt.trim().length < 3}>
-              Save
+            <Button size="sm" variant="primary" type="submit" loading={rewrite.isPending} disabled={prompt.trim().length < 3}>
+              Save card
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+            <Button size="sm" variant="ghost" type="button" onClick={() => setEditing(false)}>
               Cancel
             </Button>
           </div>
-        </div>
+        </form>
       ) : (
-        <>
-          <p className="text-sm font-medium leading-snug">{leech.prompt}</p>
-          <p className="mt-0.5 text-xs text-stone-500">{leech.answer}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => setEditing(true)} title="Word it so it asks one thing">
-              Rewrite
-            </Button>
-            <Button size="sm" onClick={() => split.mutate()} loading={split.isPending} title="Two smaller cards from your takeaway">
-              Split
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => drop.mutate()} loading={drop.isPending} title="Stop asking it for good">
-              Drop
-            </Button>
+        <div className="flex items-start gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium leading-snug">{leech.prompt}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">{leech.answer}</p>
           </div>
-        </>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setEditing(true)} title="Word it so it asks one thing">
+              <Pencil /> Rewrite
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => split.mutate()} loading={split.isPending} title="Two smaller cards from your takeaway">
+              {!split.isPending && <Scissors />} Split
+            </Button>
+            <AlertDialog>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <AlertDialogTrigger asChild>
+                    <UIButton variant="ghost" size="icon-sm" disabled={drop.isPending} aria-label="Drop card" className="text-muted-foreground hover:text-destructive">
+                      <Trash2 />
+                    </UIButton>
+                  </AlertDialogTrigger>
+                </TooltipTrigger>
+                <TooltipContent>Drop: stop asking it for good</TooltipContent>
+              </Tooltip>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Drop this card?</AlertDialogTitle>
+                  <AlertDialogDescription>Steward will stop asking “{leech.prompt}”. Your takeaway and its other cards stay.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Keep it</AlertDialogCancel>
+                  <AlertDialogAction variant="destructive" onClick={() => drop.mutate()}>
+                    Drop card
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+        </div>
       )}
       <ErrorNote error={rewrite.error ?? split.error ?? drop.error} />
     </li>
@@ -196,24 +251,46 @@ export function ReviewDeck() {
   if (!data) return null;
   const s = data.status;
   const capped = s.leftToday === 0 && s.due > 0;
+  const left = data.due.length;
+  const reviewed = s.reviewedToday;
+  const session = reviewed + left;
 
   return (
-    <Card>
-      <CardTitle
-        icon={<Brain className="size-4 text-violet-500" />}
-        action={
-          s.retention !== null ? (
-            <Badge tone="neutral" title={`Mean estimated recall across your reviewed cards (target ${pct(s.desiredRetention)})`}>
-              recall {pct(s.retention)}
-            </Badge>
-          ) : undefined
-        }
-      >
-        Review · {data.due.length} today{s.due > data.due.length ? ` (${s.due} due)` : ""}
-      </CardTitle>
+    <section className="overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-5 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Layers className="size-4 text-muted-foreground" />
+          <h2 className="text-sm font-semibold tracking-tight">Review</h2>
+          <span className="tabular text-xs text-muted-foreground">
+            {left} left today{s.due > left ? ` · ${s.due} due` : ""}
+          </span>
+        </div>
+        <div className="ml-auto flex items-center gap-3">
+          {session > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="tabular font-mono text-xs text-muted-foreground">
+                {reviewed}/{session}
+              </span>
+              <Progress value={(reviewed / session) * 100} className="h-1 w-24 bg-muted [&>*]:bg-brand" aria-label="Reviewed today" />
+            </div>
+          )}
+          {s.retention !== null && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex cursor-default items-center gap-1.5 text-xs text-muted-foreground">
+                  Recall <span className="tabular font-mono font-medium text-foreground">{pct(s.retention)}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>Mean estimated recall across your reviewed cards (target {pct(s.desiredRetention)})</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      </header>
+
       {missed && <MissedPanel m={missed} onClose={() => setMissed(null)} />}
+
       {!card ? (
-        <Empty>
+        <Empty icon={<CircleCheck />}>
           {capped
             ? `That's today's ${s.dailyCap} reviews. The other ${s.due} wait for tomorrow (change the daily cap in Settings).`
             : s.total
@@ -222,44 +299,76 @@ export function ReviewDeck() {
         </Empty>
       ) : (
         <div>
-          <p className="label mb-1">{card.trackTitle ? `${card.trackTitle} · ` : ""}{card.itemTitle}</p>
-          <p className="text-[15px] font-medium leading-snug">{card.prompt}</p>
-          {shown ? (
-            <>
-              <p className="mt-3 rounded-lg bg-stone-50 px-3 py-2 text-sm text-stone-700 dark:bg-stone-800/60 dark:text-stone-200">{shown.answer}</p>
-              <p className="mt-3 mb-1.5 text-xs text-stone-500">How well did you remember it?</p>
-              <div className="grid grid-cols-4 gap-2">
+          <div className="mx-auto flex min-h-56 max-w-2xl flex-col justify-center px-6 py-8 text-center">
+            <p className="mb-3 truncate text-xs text-muted-foreground">
+              {card.trackTitle ? `${card.trackTitle} · ` : ""}
+              {card.itemTitle}
+            </p>
+            <p className="text-lg font-medium leading-snug tracking-tight text-balance">{card.prompt}</p>
+            {shown && (
+              <div className="animate-enter mt-6 border-t pt-6">
+                <p className="text-[15px] leading-relaxed text-pretty text-muted-foreground">{shown.answer}</p>
+              </div>
+            )}
+            {card.lapses > 0 && <p className="mt-5 text-xs text-muted-foreground">Forgotten {card.lapses}× before</p>}
+          </div>
+
+          <div className="border-t bg-muted/30 px-5 py-3">
+            {shown ? (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {RATINGS.map((r, i) => (
-                  <Button key={r.key} size="sm" onClick={() => doRate(r.key)} disabled={rate.isPending} className="h-auto flex-col py-1.5" title={`Press ${i + 1}`}>
-                    <span className={cn("font-semibold", r.tone)}>{r.label}</span>
-                    <span className="text-[11px] font-normal text-stone-500">
-                      <kbd className="mr-1 font-mono">{i + 1}</kbd>
-                      {interval(shown.intervals[r.key])}
+                  <UIButton
+                    key={r.key}
+                    variant="outline"
+                    onClick={() => doRate(r.key)}
+                    disabled={rate.isPending}
+                    className="h-auto justify-between gap-3 bg-card px-3 py-2"
+                    title={`Press ${i + 1}`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className={cn("size-1.5 rounded-full", r.dot)} aria-hidden />
+                      <span className="text-sm font-medium">{r.label}</span>
                     </span>
-                  </Button>
+                    <span className="flex items-center gap-1.5">
+                      <span className="tabular font-mono text-xs font-normal text-muted-foreground">{interval(shown.intervals[r.key])}</span>
+                      <Kbd className="border bg-background font-mono">{i + 1}</Kbd>
+                    </span>
+                  </UIButton>
                 ))}
               </div>
-            </>
-          ) : (
-            <Button className="mt-3" variant="primary" onClick={doReveal} loading={reveal.isPending}>
-              Show answer <kbd className="ml-1 font-mono text-[11px] opacity-70">space</kbd>
-            </Button>
-          )}
-          {card.lapses > 0 && <p className="mt-2 text-xs text-stone-400">Forgotten {card.lapses}× before</p>}
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-muted-foreground">Answer in your head first, then reveal.</p>
+                <Button variant="primary" onClick={doReveal} loading={reveal.isPending}>
+                  Show answer
+                  <Kbd className="bg-primary-foreground/15 text-primary-foreground/80">Space</Kbd>
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       )}
-      <ErrorNote error={reveal.error ?? rate.error} />
+      {(reveal.error || rate.error) && (
+        <div className="px-5 pb-3">
+          <ErrorNote error={reveal.error ?? rate.error} />
+        </div>
+      )}
+
       {data.leeches.length > 0 && (
-        <div className="mt-4 border-t border-[var(--hairline)] pt-3">
-          <p className="text-xs font-medium text-stone-600 dark:text-stone-300">Paused: these keep slipping</p>
-          <p className="text-xs text-stone-500">Usually a card asks for too much at once or is worded vaguely. Fix it or let it go.</p>
-          <ul className="divide-y divide-[var(--hairline)]">
+        <div className="border-t">
+          <div className="px-5 pt-4 pb-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold tracking-tight">
+              Paused cards <Badge>{data.leeches.length}</Badge>
+            </h3>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">These keep slipping. Usually a card asks for too much at once or is worded vaguely. Fix it or let it go.</p>
+          </div>
+          <ul className="divide-y divide-border/60 pb-1">
             {data.leeches.map((l) => (
               <LeechRow key={l.id} leech={l} />
             ))}
           </ul>
         </div>
       )}
-    </Card>
+    </section>
   );
 }
