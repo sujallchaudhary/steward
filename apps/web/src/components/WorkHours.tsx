@@ -1,4 +1,5 @@
-import { Input, Select } from "./ui.tsx";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Input, cn } from "./ui.tsx";
 import type { Settings, WeekdayCode } from "../lib/api.ts";
 
 const DAYS: Array<[WeekdayCode, string]> = [
@@ -11,6 +12,7 @@ const DAYS: Array<[WeekdayCode, string]> = [
   ["SU", "Sunday"],
 ];
 type Hours = NonNullable<Settings["workHours"]>;
+type Mode = "learned" | "hours" | "off";
 
 /**
  * Per-weekday working hours (Settings → Timetable rhythm). "Learned" leaves the day out (wake time →
@@ -25,30 +27,43 @@ export function WorkHours({ value, onChange }: { value: Settings["workHours"]; o
     onChange(Object.keys(next).length ? next : null);
   };
   return (
-    <div className="space-y-1.5">
+    <div className="divide-y overflow-hidden rounded-md border">
       {DAYS.map(([code, label]) => {
         const h = hours[code];
-        const mode = h === undefined ? "learned" : h === null ? "off" : "hours";
+        const mode: Mode = h === undefined ? "learned" : h === null ? "off" : "hours";
         return (
-          <div key={code} className="grid grid-cols-[6.5rem_7rem_1fr] items-center gap-2">
-            <span className="text-sm">{label}</span>
-            <Select
+          <div key={code} className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 sm:flex-nowrap">
+            <span className={cn("w-24 shrink-0 text-[13px] font-medium", mode === "off" && "text-muted-foreground")}>{label}</span>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
               aria-label={`${label} working hours`}
               value={mode}
-              onChange={(e) => set(code, e.target.value === "learned" ? undefined : e.target.value === "off" ? null : { start: "09:00", end: "17:00" })}
+              onValueChange={(v: string) => {
+                if (!v || v === mode) return;
+                set(code, v === "learned" ? undefined : v === "off" ? null : { start: "09:00", end: "17:00" });
+              }}
+              className="shrink-0"
             >
-              <option value="learned">Learned</option>
-              <option value="hours">Hours</option>
-              <option value="off">Off</option>
-            </Select>
+              <ToggleGroupItem value="learned" className="h-7 px-2.5 text-xs">
+                Learned
+              </ToggleGroupItem>
+              <ToggleGroupItem value="hours" className="h-7 px-2.5 text-xs">
+                Hours
+              </ToggleGroupItem>
+              <ToggleGroupItem value="off" className="h-7 px-2.5 text-xs">
+                Off
+              </ToggleGroupItem>
+            </ToggleGroup>
             {h ? (
-              <div className="flex items-center gap-1.5">
-                <Input type="time" aria-label={`${label} start`} value={h.start} onChange={(e) => set(code, { ...h, start: e.target.value })} />
-                <span className="text-stone-400">–</span>
-                <Input type="time" aria-label={`${label} end`} value={h.end} onChange={(e) => set(code, { ...h, end: e.target.value })} />
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Input type="time" aria-label={`${label} start`} className="tabular h-8 w-full max-w-32" value={h.start} onChange={(e) => set(code, { ...h, start: e.target.value })} />
+                <span className="text-xs text-muted-foreground">to</span>
+                <Input type="time" aria-label={`${label} end`} className="tabular h-8 w-full max-w-32" value={h.end} onChange={(e) => set(code, { ...h, end: e.target.value })} />
               </div>
             ) : (
-              <span className="text-xs text-stone-500 dark:text-stone-400">{h === null ? "No work scheduled" : "Wake time to your usual end of day"}</span>
+              <span className="min-w-0 flex-1 text-xs text-muted-foreground">{h === null ? "No work scheduled" : "Wake time to your usual end of day"}</span>
             )}
           </div>
         );
