@@ -321,6 +321,7 @@ jobDeps = {
   },
   onChange: () => bus.emit("all"),
   alerts,
+  web: webData,
 };
 
 config.onChange(async (section) => {

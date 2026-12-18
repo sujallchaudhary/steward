@@ -13,6 +13,7 @@ import { advancePast, parseRecurrence } from "../planning/recurrence.ts";
 import { getProfile } from "./profile.ts";
 import { resolveGoalId, touchGoal } from "./goals.ts";
 import { resolveId } from "./ids.ts";
+import { touchByName } from "./people.ts";
 import { urgency } from "./urgency.ts";
 
 export type Task = typeof tasks.$inferSelect;
@@ -66,6 +67,8 @@ export async function updateTask(db: DB, idOrPrefix: string, patch: Partial<Task
     const [existing] = await db.select().from(tasks).where(eq(tasks.id, id));
     if (existing && existing.status !== "done") {
       await db.insert(taskCompletions).values({ taskId: id, title: existing.title, goalId: existing.goalId, completedAt: now });
+      // People: finishing a promise or follow-up with someone counts as being in touch with them.
+      if (existing.kind !== "task") await touchByName(db, patch.person ?? existing.person, now, "promise");
       const rule = patch.recurrence === undefined ? existing.recurrence : patch.recurrence;
       if (rule) return advanceRecurring(db, existing, rule, patch, now);
     }

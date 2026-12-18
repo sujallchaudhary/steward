@@ -111,6 +111,11 @@ export interface ProfileSettings {
   workHours?: Partial<Record<WeekdayCode, { start: string; end: string } | null>> | null;
   /** Minutes kept free right after each calendar event (the margin after a meeting is at least 5). */
   postMeetingBufferMin: number;
+  // ---- People and meeting prep (services/people.ts) ----
+  /** Minutes before a meeting with other people to send a short brief; 0 = off. Absent = 30. */
+  meetingPrepMinutes?: number;
+  /** Add 2-3 web highlights about an attendee's company to the brief (only when Exa is connected). Absent = on. */
+  meetingPrepWeb?: boolean;
 }
 
 /** Weekday codes, as in recurrence rules (planning/recurrence.ts): index = JS getDay() (0 = Sunday). */
@@ -557,6 +562,19 @@ export const taskCompletions = pgTable(
 );
 
 // ---------- Calendar (mirrored from Google, read-only) ----------
+/**
+ * One invitee of a calendar event, as Google reports it. The user's own entry keeps only
+ * `self` and `responseStatus` (never their address); `internal` = same email domain as the user.
+ */
+export interface CalendarAttendee {
+  email?: string;
+  name?: string;
+  self?: boolean;
+  organizer?: boolean;
+  internal?: boolean;
+  /** needsAction | declined | tentative | accepted */
+  responseStatus?: string;
+}
 export const calendarEvents = pgTable(
   "calendar_events",
   {
@@ -571,6 +589,8 @@ export const calendarEvents = pgTable(
     /** false when the event is marked "free"/transparent. */
     busy: boolean("busy").notNull().default(true),
     status: text("status").notNull().default("confirmed"),
+    /** Invitees (people feature); null = unknown (synced before attendees were stored, or not from Google). */
+    attendees: jsonb("attendees").$type<CalendarAttendee[]>(),
     updatedAt: updatedAt(),
   },
   (t) => [index("calendar_events_start_idx").on(t.start)],
@@ -1026,4 +1046,35 @@ export const traces = pgTable(
     feedbackAt: ts("feedback_at"),
   },
   (t) => [index("traces_created_idx").on(t.createdAt), index("traces_assistant_msg_idx").on(t.assistantMessageId)],
+);
+
+// ---------- People (light personal CRM: keeping in touch, meeting prep) ----------
+/** Someone the user knows. Never deleted: archive sets archived_at. */
+export const people = pgTable(
+  "people",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** Other names the user uses for them ("Mom", "Priya S"); matched case-insensitively. */
+    aliases: text("aliases").array().notNull().default([]),
+    /** "sister", "manager at Acme", "college friend". */
+    relationship: text("relationship"),
+    notes: text("notes"),
+    /** Lower-case addresses, matched against calendar attendees. */
+    emails: text("emails").array().notNull().default([]),
+    /** Keep in touch at least every N days; null = no cadence. */
+    cadenceDays: integer("cadence_days"),
+    birthdayMonth: integer("birthday_month"),
+    birthdayDay: integer("birthday_day"),
+    birthdayYear: integer("birthday_year"),
+    lastContactAt: ts("last_contact_at"),
+    /** chat | promise | calendar | dashboard | nudge */
+    lastContactSource: text("last_contact_source"),
+    /** chat | dashboard | tasks | memory */
+    source: text("source").notNull().default("chat"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [index("people_archived_idx").on(t.archivedAt)],
 );

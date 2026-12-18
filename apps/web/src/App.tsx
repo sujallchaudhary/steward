@@ -14,6 +14,7 @@ import { Inbox } from "./pages/Inbox.tsx";
 import { Settings } from "./pages/Settings.tsx";
 import { Tasks } from "./pages/Tasks.tsx";
 import { Learning } from "./pages/Learning.tsx";
+import { People } from "./pages/People.tsx";
 import { Time } from "./pages/Time.tsx";
 import { Today } from "./pages/Today.tsx";
 // Recharts is heavy: load the Usage page on demand.
@@ -24,6 +25,7 @@ const PAGES: Record<string, React.ComponentType> = {
   "/": Today,
   "/tasks": Tasks,
   "/goals": Goals,
+  "/people": People,
   "/learning": Learning,
   "/review": Review,
   "/time": Time,

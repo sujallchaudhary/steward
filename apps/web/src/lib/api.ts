@@ -791,3 +791,89 @@ export interface RecallReveal {
   answer: string;
   intervals: Record<RecallRating, number>;
 }
+
+// ---------- People (light CRM) and meeting prep: /api/people, /api/meetings ----------
+/** Meeting prep settings (merged into Settings): minutes before (0 = off, absent = 30) and the company web lookup (absent = on). */
+export interface Settings {
+  meetingPrepMinutes?: number;
+  meetingPrepWeb?: boolean;
+}
+
+/** GET /api/people: one person with what the list shows. */
+export interface Person {
+  id: string;
+  name: string;
+  aliases: string[];
+  relationship: string | null;
+  notes: string | null;
+  emails: string[];
+  cadenceDays: number | null;
+  birthdayMonth: number | null;
+  birthdayDay: number | null;
+  birthdayYear: number | null;
+  lastContactAt: string | null;
+  lastContactSource: string | null;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+  openPromises: number;
+  /** Days past the cadence (> 0 = overdue); null without a cadence. */
+  overdueDays: number | null;
+  nextBirthday: { date: string; inDays: number } | null;
+}
+
+/** GET /api/people/:id */
+export interface PersonDetail {
+  person: Person;
+  promises: Array<{ id: string; title: string; kind: TaskKind; status: TaskStatus; dueAt: string | null }>;
+  notes: Array<{ id: string; title: string; kind: string; createdAt: string }>;
+}
+
+/** POST /api/people, PATCH /api/people/:id (cadence: days or "weekly"/"every 2 weeks"; birthday: "March 4" / "1990-03-04"). */
+export interface PersonInput {
+  name?: string;
+  relationship?: string | null;
+  notes?: string | null;
+  aliases?: string[];
+  emails?: string[];
+  cadence?: number | string | null;
+  birthday?: string | null;
+}
+
+/** GET /api/meetings/upcoming: meetings with other people in the next 7 days. */
+export interface UpcomingMeeting {
+  id: string;
+  summary: string | null;
+  location: string | null;
+  start: string;
+  end: string;
+  attendees: Array<{ name: string | null; email: string | null; responseStatus: string | null; internal: boolean; personId: string | null }>;
+  /** The brief the observer prepared/sent, if any. */
+  brief: { state: string; offeredAt: string | null; message: string | null } | null;
+}
+export interface UpcomingMeetings {
+  prepMinutes: number;
+  prepWeb: boolean;
+  meetings: UpcomingMeeting[];
+}
+
+/** GET /api/meetings/:id/facts: what a brief is built from (code only, no model call). */
+export interface MeetingFacts {
+  id: string;
+  summary: string | null;
+  start: string;
+  attendees: Array<{
+    label: string;
+    email: string | null;
+    internal: boolean;
+    personId: string | null;
+    relationship: string | null;
+    lastContactAt: string | null;
+    promises: Array<{ id: string; title: string; kind: string; dueAt: string | null }>;
+  }>;
+  notes: Array<{ id: string; title: string; body: string; createdAt: string }>;
+  mentions: Array<{ role: string; createdAt: string; snippet: string }>;
+  companyDomains: string[];
+  prepared: string | null;
+}

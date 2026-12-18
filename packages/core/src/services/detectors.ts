@@ -12,11 +12,12 @@ import { minuteToHHmm } from "../planning/slots.ts";
 import { CATEGORIES, isCategory } from "../planning/categories.ts";
 import { recentUnplannedLeisure } from "./activity.ts";
 import { deadlineRisks, riskSummary } from "./outlook.ts";
+import { keepInTouchCandidates, meetingPrepCandidates, touchFromCalendar } from "./people.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift", "learning_stalled", "deadline_risk"] as const;
+export const DETECTOR_TYPES = ["due_soon", "follow_up", "free_gap", "plan_slipping", "goal_neglected", "drift", "learning_stalled", "deadline_risk", "keep_in_touch", "meeting_prep"] as const;
 /**
  * Every matter type the user can mute or see. `heartbeat` (brain/src/heartbeat.ts) is created by the
  * reflective heartbeat, not by detectMatters, so it stays out of DETECTOR_TYPES (resolveMissing would close it).
@@ -189,6 +190,11 @@ export async function detectMatters(db: DB, ctx: DayContext): Promise<MatterCand
       summary: riskSummary(r, tz),
     });
   }
+  // 9. People (services/people.ts): past meetings count as contact first, then keep-in-touch cadences
+  //    and birthdays (evidence: person, when it fell due, bucket / date), then briefs before meetings
+  //    with other people (evidence: event id + start; deadline = start).
+  await touchFromCalendar(db, now);
+  out.push(...(await keepInTouchCandidates(db, ctx)), ...(await meetingPrepCandidates(db, ctx)));
   return out;
 }
 

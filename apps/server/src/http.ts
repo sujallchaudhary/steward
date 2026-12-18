@@ -154,6 +154,8 @@ import { createMcpApp } from "./mcp.ts";
 import { helpText, parseHelp } from "./help.ts";
 import { assertSafeUrl } from "./integrations/web.ts";
 import type { Problem } from "./alerts.ts";
+import { PeopleError } from "@steward/core";
+import { mountPeopleRoutes } from "./http-people.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
@@ -430,7 +432,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
-    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError) return c.json({ error: err.message }, 400);
+    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof PeopleError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
@@ -725,6 +727,9 @@ export function createHttpApp(deps: HttpDeps) {
   });
   api.post("/watch/:id/archive", async (c) => c.json(await archiveWatchItem(deps.db, c.req.param("id"), now())));
 
+  // People (light CRM) and upcoming meeting briefs: http-people.ts.
+  mountPeopleRoutes(api, { db: deps.db, now, body });
+
   api.get("/usage", async (c) => {
     const days = Math.min(Number(c.req.query("days")) || 14, 90);
     const tz = (await getProfile(deps.db)).timezone;
@@ -790,6 +795,9 @@ export function createHttpApp(deps: HttpDeps) {
               )
               .nullable(),
             postMeetingBufferMin: z.number().int().min(0).max(60),
+            // Meeting prep: minutes before a meeting with other people (0 = off), and the optional company web lookup.
+            meetingPrepMinutes: z.number().int().min(0).max(240),
+            meetingPrepWeb: z.boolean(),
           })
           .partial()
           .optional(),

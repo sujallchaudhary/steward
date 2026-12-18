@@ -19,6 +19,7 @@ import {
   Settings,
   Sun,
   Target,
+  Users,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -69,6 +70,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     items: [
       { href: "/tasks", label: "Tasks", icon: ListChecks },
       { href: "/goals", label: "Goals", icon: Target },
+      { href: "/people", label: "People", icon: Users },
       { href: "/review", label: "Weekly review", icon: CalendarRange },
     ],
   },
