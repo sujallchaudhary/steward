@@ -58,6 +58,7 @@ import {
 import { type Button, type LlmDeps, startLearningSession, suggestRecallSplit } from "@steward/brain";
 import { eq } from "drizzle-orm";
 import { reminderButton } from "./reminders.ts";
+import { patternManualButton, routineButton } from "./routines.ts";
 
 export interface ButtonDeps {
   db: DB;
@@ -245,6 +246,12 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
     const match = (await listInsights(deps.db, ["proposed"])).find((x) => x.id.startsWith(ref));
     if (match) await respondInsight(deps.db, match.id, action === "yes" ? "confirm" : "reject", at);
     toast = action === "yes" ? "👍 Noted. I'll keep that in mind" : "👎 Dropped";
+  } else if (kind === "rt" && ref && action) {
+    // Learned routines: rt:<id>:yes|no
+    toast = await routineButton(deps.db, ref, action, at);
+  } else if (kind === "pm" && ref && action === "manual") {
+    // Picture of you: pm:<insight>:manual (keep the pattern and add it to the Manual of Me)
+    toast = await patternManualButton(deps.db, ref, at);
   } else if (kind === "u" && ref && action) {
     const p = await getProfile(deps.db);
     const set = new Set(p.settings.mutedNudgeTypes);

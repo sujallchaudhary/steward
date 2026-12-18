@@ -811,4 +811,51 @@ export interface ChatRequest {
 }
 export interface ChatResponse {
   reply: string;
+// ---------- Learned routines + picture of you (server: core/services/routines.ts, user-model.ts) ----------
+export interface RoutineStep {
+  text: string;
+  /** Tool the step usually uses (a hint; routines grant no permissions). */
+  tool?: string;
+  argsHint?: string;
+}
+export type RoutineStatus = "proposed" | "active" | "archived";
+export interface Routine {
+  id: string;
+  name: string;
+  whenToUse: string;
+  triggers: string[];
+  steps: RoutineStep[];
+  status: RoutineStatus;
+  /** detected = repeated in your chats · asked = you said "remember how to do this" · chat = saved in chat · dashboard */
+  origin: "detected" | "asked" | "chat" | "dashboard";
+  signature: string | null;
+  quote: string | null;
+  sourceMessageIds: number[];
+  sourceTraceIds: string[];
+  timesUsed: number;
+  lastUsedAt: string | null;
+  /** rejected (a proposal you turned down) | user */
+  archivedReason: string | null;
+  confirmedAt: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface RoutinesResponse {
+  proposed: Routine[];
+  active: Routine[];
+  archived: Routine[];
+}
+/** One piece of evidence behind a hypothesis: computed numbers (metric) or your own words (quote). */
+export interface InsightEvidence {
+  id: string;
+  kind: "metric" | "quote";
+  text: string;
+  messageId?: number;
+}
+export type Hypothesis = Memory & { evidenceItems: InsightEvidence[] | null; inManual: boolean };
+export interface PictureResponse {
+  proposed: Hypothesis[];
+  confirmed: Hypothesis[];
+  past: Hypothesis[];
 }

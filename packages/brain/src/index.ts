@@ -27,3 +27,6 @@ export * from "./tools-watch.ts";
 export * from "./tools-web.ts";
 export * from "./images.ts";
 export * from "./vision.ts";
+export * from "./routines.ts";
+export * from "./user-model.ts";
+export * from "./tools-routines.ts";
