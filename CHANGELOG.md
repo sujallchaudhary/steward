@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 - Install: a one-line installer (`curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh`, add `-s -- --domain <name>` for HTTPS on a server) that runs the prebuilt image with no git checkout, plus a `steward` helper (update, backup, restore, logs, sign-in link, uninstall), `deploy/compose.yml` for any Docker host, multi-arch release images, and a **Get started** page in the dashboard for first-run setup.
 - New dashboard design on shadcn/ui: neutral surfaces with one indigo accent, Inter + Geist Mono, a collapsible sidebar with breadcrumbs, a ⌘K command menu, light/dark/system themes, and every page rebuilt (tables, sheets, dialogs, toasts).
@@ -48,6 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The timetable keeps 10 minutes free after each calendar event by default (was 5); set it to 0 in Settings for the old margin. Existing timetables shift slightly.
 
 ### Fixed
+- Restoring a backup over a running install failed on pg-boss's partitioned tables; restore now saves the current data, recreates the database and loads the backup in one transaction.
 - Messages Steward sent before your first message in the replayed history (a weekly review, a brief, a nudge you're answering) were dropped from the conversation, so replies like "swap the running one, rest is good" lost their context. They're now kept as context.
 - Cost estimates and the spend cap now price 1-hour prompt-cache writes at 2× input (they were counted at the 5-minute rate, 1.25×).
 - Haiku 5.5 requests no longer send server-side `fallbacks`, which that model doesn't support.
