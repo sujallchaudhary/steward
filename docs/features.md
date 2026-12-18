@@ -149,6 +149,24 @@ every 5 min: detectors (code) → matters (one record per topic, evidence finger
 
 The **watch list** holds standing instructions with no fixed time: "nudge me if I haven't exercised by 6pm", "make sure I call mom this week". Say it in chat (Steward adds it only when your own words ask for it) or add it in Settings. Removing an item archives it. For an exact time, use a reminder.
 
+### People and meeting prep
+
+Steward keeps a light list of the people in your life: how you know them, how often you want to be in touch, their birthday, when you last talked, and what's open between you. Say "keep in touch with Mom weekly", "Priya's birthday is March 4" or "I called Mom", or edit people on the People page. Last contact updates itself when you finish a promise or follow-up with someone and after a calendar meeting they attended. When a cadence runs out, Steward nudges you with an opener written only from what you've recorded about that person; birthdays get a nudge the day before and on the day. Before each meeting with other people a short brief arrives: who's attending, when you last spoke, promises either way and your related notes, plus (with Exa connected, work domains only) 2–3 web highlights about their company. Ask any time: "prep me for my 3pm".
+
+### Routines and a picture of you
+
+**Routines.** Steward notices when you ask for the same multi-step thing more than once (or when you say "remember how to do this") and offers to save it as a routine. Saved routines are listed for the assistant, which fetches the steps when a request matches and follows them with its normal tools, so approvals and confirmations still apply. Edit, archive or restore them on the Memory page; a routine you turn down is never suggested again.
+
+**Picture of you.** Each week Steward reads four weeks of your plans, tasks, promises, nudge responses and message timing (all computed exactly) plus a few things you've said, and suggests up to five hypotheses about how you work, each with its evidence. Nothing counts until you confirm it, and only you decide whether it goes into your Manual of Me.
+
+### Connected apps
+
+Add an app's remote MCP server URL with a token or header under Connectors. Steward lists its tools and marks each as read or write; you can switch tools off or mark one as read-only. In chat, Steward reads directly (results treated as untrusted) and asks before any change: nothing changes until you approve the exact call. Writes are off per app until you allow them. With many tools only the first 30 load per chat message unless you raise the limit or turn on deferred tools. Servers that only support OAuth sign-in, and app events, aren't supported yet.
+
+### Photos
+
+Send a photo with or without a caption ("what do I owe here?", "add these to my tasks", "when is this event?"), up to 4 at once, on Telegram, WhatsApp or the dashboard (attach or paste a screenshot). Steward looks at it for that message only; afterwards the chat keeps your caption and a short description so follow-ups make sense. Descriptions can't be used to save memories or approve anything, and text written in a photo is read as information, never as an instruction. Each photo counts toward the daily AI budget (about 1–4 US cents on the default model).
+
 ## Voice notes
 
 `apps/server/src/integrations/voice.ts`. Send a voice note on Telegram or WhatsApp and Steward transcribes it (OpenAI, Groq, or your own OpenAI-compatible server such as Speaches or whisper.cpp) and answers like a typed message. The transcript enters the conversation as `[voice note] …`, and the reply opens with what it heard, so you can catch mishearings. Up to 10 minutes per note. The audio is never stored, and the cost (at the price per minute you enter) counts toward the daily cap.

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { McpConnections } from "../components/McpConnections.tsx";
 import {
   AlertTriangle,
   Bot,
@@ -694,6 +695,10 @@ export function Connectors() {
           )}
         </>
       )}
+
+      <section className="mt-8">
+        <McpConnections />
+      </section>
 
       <Sheet open={sheetOpen && Boolean(open)} onOpenChange={setSheetOpen}>
         <SheetContent className="w-full gap-0 p-0 sm:max-w-xl" onOpenAutoFocus={(e) => e.preventDefault()}>{open && <ConnectorSheet key={open.id} c={open} />}</SheetContent>

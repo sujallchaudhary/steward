@@ -9,6 +9,7 @@ import { type Rhythm, type Settings as S, type SettingsResponse, api } from "../
 import { hhmm } from "../lib/format.ts";
 import { ConfigForm, SettingField, SettingsCard } from "../components/ConfigForm.tsx";
 import { ReflectiveSettings } from "../components/Reflective.tsx";
+import { PeopleSettings } from "../components/PeopleSettings.tsx";
 import { WorkHours } from "../components/WorkHours.tsx";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -21,6 +22,7 @@ const SECTIONS = [
   { id: "timetable", label: "Timetable" },
   { id: "recall", label: "Spaced recall" },
   { id: "reflective", label: "Check-ins" },
+  { id: "meetings", label: "People & meetings" },
   { id: "limits", label: "Spending limits" },
   { id: "manual", label: "Manual of Me" },
 ] as const;
@@ -327,6 +329,10 @@ export function Settings() {
           </SettingsCard>
 
           <ReflectiveSettings id="reflective" s={s} setS={setS} />
+
+          <div id="meetings" className="scroll-mt-20">
+            <PeopleSettings />
+          </div>
 
           <div id="limits" className="scroll-mt-20">
             <ConfigForm

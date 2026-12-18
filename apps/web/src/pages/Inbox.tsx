@@ -17,6 +17,9 @@ const TYPE_LABEL: Record<string, string> = {
   goal_neglected: "Quiet goal",
   heartbeat: "Check-in",
   deadline_risk: "Deadline risk",
+  keep_in_touch: "Keep in touch",
+  meeting_prep: "Meeting brief",
+  app_event: "App event",
 };
 const STATE_TONE = { offered: "accent", open: "info", snoozed: "neutral", resolved: "good", dismissed: "neutral" } as const;
 const STATE_LABEL = { offered: "Offered", open: "Open", snoozed: "Snoozed", resolved: "Resolved", dismissed: "Dismissed" } as const;

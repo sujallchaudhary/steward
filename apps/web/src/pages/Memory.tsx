@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PictureOfYou } from "../components/PictureOfYou.tsx";
+import { Routines } from "../components/Routines.tsx";
 import { Archive, ArrowUpRight, BookOpen, Check, ChevronDown, Download, MoreHorizontal, Pencil, RotateCcw, Trash2, UserRound, X } from "lucide-react";
 import { useState } from "react";
 import { Button as UIButton } from "@/components/ui/button";
@@ -395,7 +397,13 @@ export function MemoryPage() {
         }
       />
       <Pending items={data.pending} />
+      <div className="mb-6">
+        <PictureOfYou />
+      </div>
       <Known items={data.current} />
+      <div className="mb-6">
+        <Routines />
+      </div>
       <Manual text={data.manualMd} />
       <ArchiveList items={data.archive} />
     </>

@@ -23,7 +23,7 @@ const range = (ws: string) => {
 const NUDGE_LABEL: Record<string, string> = {
   due_soon: "Coming due", follow_up: "Follow-ups", free_gap: "Free time", plan_slipping: "Plan slipping",
   goal_neglected: "Quiet goals", drift: "Drift check-ins", learning_stalled: "Stalled learning", heartbeat: "Reflective check-ins",
-  deadline_risk: "Deadline risks",
+  deadline_risk: "Deadline risks", keep_in_touch: "Keep in touch", meeting_prep: "Meeting briefs", app_event: "App events",
 };
 
 /** Recharts tooltip styled like a popover (text in text inks; the swatch carries identity). */

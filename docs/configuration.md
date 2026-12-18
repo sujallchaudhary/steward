@@ -117,6 +117,21 @@ Optional web data for chat: `web_search` (Exa) and `read_link` (Firecrawl).
 
 Both count toward the daily AI spend cap (usage route `web`), and both stop for the day once it's reached.
 
+### Connected apps (Connectors → Connected apps)
+
+Connections are managed in the dashboard (table `mcp_connections`); secrets are encrypted and never returned.
+
+| Field | Env override | Notes |
+|---|---|---|
+| Tools per chat message | `STEWARD_MCP_MAX_TOOLS` | Default 30 (0–100): app tools sent per chat request when deferred tools are off. |
+| App events (experimental) | `STEWARD_MCP_EVENTS` | `off`/`on`: enables the signed webhook receiver at `/mcp-events/<connection id>`. Subscribing waits on MCP SDK support. |
+
+"Local network allowed" on a connection skips the public-address check (for MCP servers on your own network).
+
+### Images (Connectors → AI model)
+
+`STEWARD_MODEL_IMAGES` (`on`/`off`, shown for non-Claude providers): set `off` for a text-only model so Steward explains instead of failing on photos.
+
 ### AI spending limits (Settings → AI spending limits)
 
 | Field | Env override | Default | Notes |
@@ -149,6 +164,7 @@ These aren't settings but tokens: **Add Mac**, **Add iPhone** and **Add client**
 | Working hours (per weekday) | learned | Hours per weekday for priorities, due items and the queue (`workHours`, keyed `MO`..`SU`, e.g. `{"FR": {"start": "09:00", "end": "15:00"}, "SA": null}`). Off (`null`) = no work that day; Learned = wake time to the learned end of day. Learning and habits ignore it. |
 | Free after meetings | 10 min | Minutes kept clear after each calendar event (`postMeetingBufferMin`, 0–60; the margin is never under 5). |
 | Reflective check-ins | on | Gated heartbeat (`reflectiveCheckins`) and its max per day (`maxBeatsPerDay`, 1–6, default 6). The watch list is managed in the same card; both can also be changed in chat. |
+| Meeting prep | 30 min | Minutes before a meeting with other people that the brief is sent (`meetingPrepMinutes`, 0 = off), and whether to add web highlights about their company when Exa is connected (`meetingPrepWeb`, default on; usage route `web_background`). |
 | Manual of Me | empty | Longer prose about how you work, mostly written during onboarding. In every conversation. |
 
 Ritual time changes take effect within 15 minutes. Muted nudge types are managed from chat ("stop sending these") and on the Weekly review page.

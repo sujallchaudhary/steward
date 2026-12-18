@@ -8,6 +8,7 @@ import { Textarea as UITextarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type ChatMessage, type Feedback, api } from "../lib/api.ts";
 import { Card, ErrorNote, Monogram, cn } from "./ui.tsx";
+import { ImageAttachButton, ImageThumbnails, filesToPayload, imagesFromClipboard, useImageAttachments } from "./ImageAttach.tsx";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -139,8 +140,12 @@ export function Chat({ className }: { className?: string }) {
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const att = useImageAttachments();
   const send = useMutation({
-    mutationFn: (t: string) => api.post<{ reply: string }>("/api/chat", { text: t }),
+    mutationFn: async ({ t, files }: { t: string; files: File[] }) => {
+      const images = files.length ? await filesToPayload(files) : undefined;
+      return api.post<{ reply: string }>("/api/chat", { text: t, ...(images && { images }) });
+    },
     onSettled: async () => {
       await qc.invalidateQueries(); // the agent may have changed tasks, plans, notes…
       setPendingText(null);
@@ -153,10 +158,12 @@ export function Chat({ className }: { className?: string }) {
 
   const submit = () => {
     const t = text.trim();
-    if (!t || send.isPending) return;
-    setPendingText(t);
+    const files = att.files;
+    if ((!t && !files.length) || send.isPending) return;
+    setPendingText(files.length ? `${t}${t ? " " : ""}[${files.length} photo${files.length > 1 ? "s" : ""}]` : t);
     setText("");
-    send.mutate(t);
+    att.clear();
+    send.mutate({ t, files });
   };
 
   return (
@@ -233,9 +240,16 @@ export function Chat({ className }: { className?: string }) {
           submit();
         }}
       >
-        <div className="flex items-end gap-2 rounded-lg border border-input bg-background py-1.5 pr-1.5 pl-3 shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+        {att.files.length > 0 && <ImageThumbnails files={att.files} onRemove={att.remove} className="mb-2" />}
+        {att.error && <p className="mb-2 text-xs text-danger">{att.error}</p>}
+        <div className="flex items-end gap-2 rounded-lg border border-input bg-background py-1.5 pr-1.5 pl-1.5 shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+          <ImageAttachButton onFiles={att.add} count={att.files.length} disabled={send.isPending} />
           <UITextarea
             ref={field}
+            onPaste={(e) => {
+              const files = imagesFromClipboard(e.clipboardData);
+              if (files.length) att.add(files);
+            }}
             rows={1}
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -249,7 +263,7 @@ export function Chat({ className }: { className?: string }) {
             aria-label="Message Steward"
             className="max-h-32 min-h-0 resize-none rounded-none border-0 bg-transparent px-0 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent"
           />
-          <UIButton type="submit" size="icon-sm" className="size-7 shrink-0" disabled={!text.trim() || send.isPending} aria-label="Send">
+          <UIButton type="submit" size="icon-sm" className="size-7 shrink-0" disabled={(!text.trim() && !att.files.length) || send.isPending} aria-label="Send">
             {send.isPending ? <UISpinner className="size-3.5" /> : <ArrowUp className="size-4" />}
           </UIButton>
         </div>
