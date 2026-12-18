@@ -220,7 +220,8 @@ export const scenarios: Scenario[] = [
       await createNote(db, { kind: "decision", title: "AI tutor: start with Hindi", rationale: "nephew speaks it, easy first tester" }, new Date("2026-11-14T12:00:00Z"));
     },
     turns: ["what was that AI tutor thing I was thinking about last month?"],
-    checks: [called("recall")],
+    // Automatic retrieval may already put the notes in context, so a recall call isn't required; the judge checks the answer.
+    checks: [replyMatches(/hindi/i)],
     judge: { rubric: "Recalls the maths-through-stories tutor idea AND the decision to start with Hindi (with the nephew reason), citing roughly when (November).", failure: "wrong" },
   },
   {
