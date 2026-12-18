@@ -5,7 +5,7 @@
  *     POST   /                      add (then a first discovery)
  *     PUT    /settings              { maxTools }
  *     POST   /refresh               refresh every enabled connection
- *     PATCH  /:id                   name, url, auth, switches, tool allow/deny lists
+ *     PATCH  /:id                   name, url, auth, switches, tool policies ({ toolPolicies: { tool: auto|allow|ask|off } })
  *     DELETE /:id
  *     POST   /:id/test | /:id/refresh   connect and list tools now
  *     POST   /:id/oauth/start       OAuth: returns the app's sign-in URL ({ url }) or { connected: true }
@@ -14,11 +14,15 @@
  *   /mcp-events/:connectionId       MCP Events webhook receiver (signed; config apps.events)
  * Secrets are accepted, encrypted, and never returned (views carry `hasSecret` only).
  */
+import { MAX_DEFERRED_APP_TOOLS, directAppTools } from "@steward/brain";
 import {
   type DB,
   MCP_AUTH_KINDS,
   type McpConnection,
+  TOOL_POLICIES,
+  applyToolPolicies,
   createAppConnection,
+  exposedAppTools,
   getAppConnection,
   listAppConnections,
   recordAppEvent,
@@ -70,8 +74,12 @@ const patchBody = z.object({
   enabled: z.boolean().optional(),
   allowWrites: z.boolean().optional(),
   allowLocalNetwork: z.boolean().optional(),
+  /** Per-tool policy changes; tools not named keep theirs. */
+  toolPolicies: z.record(z.string().min(1).max(200), z.enum(TOOL_POLICIES)).optional(),
+  /** Older dashboards: the raw lists (off / always allow / ask first). */
   disabledTools: toolNames.optional(),
   readTools: toolNames.optional(),
+  askTools: toolNames.optional(),
   /** OAuth: "" or null removes the hand-registered client (back to automatic registration). Changing it signs out. */
   oauthClientId: z.string().trim().max(300).optional().nullable(),
   oauthClientSecret: z.string().trim().max(2000).optional().nullable(),
@@ -88,8 +96,20 @@ async function parse<S extends z.ZodType>(c: Context, schema: S): Promise<z.infe
 
 export function appsApi(deps: AppsHttpDeps) {
   const app = new Hono();
-  const view = (c: McpConnection) => connectionView(c, deps.publicUrl);
   const changed = <T>(v: T) => (deps.onChange?.(), v);
+
+  /** Agent names loaded as their own tools in chat right now (the rest are reachable via app_call). */
+  const directNames = (rows: McpConnection[]) => {
+    const deferred = deps.config?.get("chat").deferTools === "on";
+    const cap = deferred ? MAX_DEFERRED_APP_TOOLS : (deps.config?.get("apps").maxTools ?? 30);
+    return new Set(directAppTools(exposedAppTools(rows), cap).map((d) => d.name));
+  };
+  const reach = (rows: McpConnection[]) => {
+    const reachable = exposedAppTools(rows).length;
+    const direct = directNames(rows).size;
+    return { reachable, direct, viaSearch: reachable - direct };
+  };
+  const view = async (c: McpConnection) => connectionView(c, deps.publicUrl, directNames(await listAppConnections(deps.db)));
 
   app.onError((err, c) => {
     if (err instanceof BadRequest || err instanceof AppsError) return c.json({ error: err.message }, 400);
@@ -110,8 +130,9 @@ export function appsApi(deps: AppsHttpDeps) {
 
   app.get("/", async (c) => {
     const rows = await listAppConnections(deps.db);
-    const exposed = (await deps.apps.access.tools()).length;
-    return c.json({ connections: rows.map(view), settings: settings(), exposedTools: exposed });
+    const direct = directNames(rows);
+    const r = reach(rows);
+    return c.json({ connections: rows.map((row) => connectionView(row, deps.publicUrl, direct)), settings: settings(), exposedTools: r.reachable, reach: r });
   });
 
   app.put("/settings", async (c) => {
@@ -153,9 +174,9 @@ export function appsApi(deps: AppsHttpDeps) {
       deps.now(),
     );
     // OAuth apps need a sign-in before anything can be listed: the dashboard starts it next.
-    if (row.authKind === "oauth") return c.json(changed(view(row)), 201);
+    if (row.authKind === "oauth") return c.json(changed(await view(row)), 201);
     // First discovery right away; a failure is stored on the row, not an error for the request.
-    return c.json(changed(view(await deps.apps.discover(row.id))), 201);
+    return c.json(changed(await view(await deps.apps.discover(row.id))), 201);
   });
 
   app.patch("/:id", async (c) => {
@@ -175,7 +196,12 @@ export function appsApi(deps: AppsHttpDeps) {
       ...(b.allowLocalNetwork !== undefined && { allowLocalNetwork: b.allowLocalNetwork }),
       ...(b.disabledTools !== undefined && { disabledTools: [...new Set(b.disabledTools)].sort() }),
       ...(b.readTools !== undefined && { readTools: [...new Set(b.readTools)].sort() }),
+      ...(b.askTools !== undefined && { askTools: [...new Set(b.askTools)].sort() }),
     };
+    if (b.toolPolicies) {
+      const base = { disabledTools: patch.disabledTools ?? cur.disabledTools, askTools: patch.askTools ?? cur.askTools, readTools: patch.readTools ?? cur.readTools };
+      Object.assign(patch, applyToolPolicies(base, b.toolPolicies));
+    }
     if (b.secret !== undefined) patch.secretEnc = b.secret ? deps.apps.encryptSecret(b.secret) : null;
     if (authKind === "none" || authKind === "oauth") patch.secretEnc = null;
     const secretAfter = patch.secretEnc !== undefined ? patch.secretEnc : cur.secretEnc;
@@ -201,7 +227,7 @@ export function appsApi(deps: AppsHttpDeps) {
       }
     }
     if (authKind === "header" && !(b.authHeader !== undefined ? b.authHeader : cur.authHeader)) throw new BadRequest("Enter the header name.");
-    return c.json(changed(view(await updateAppConnection(deps.db, cur.id, patch, deps.now()))));
+    return c.json(changed(await view(await updateAppConnection(deps.db, cur.id, patch, deps.now()))));
   });
 
   app.delete("/:id", async (c) => {
@@ -212,7 +238,7 @@ export function appsApi(deps: AppsHttpDeps) {
 
   const discover = async (c: Context) => {
     const cur = await getAppConnection(deps.db, c.req.param("id")!);
-    return c.json(changed(view(await deps.apps.discover(cur.id))));
+    return c.json(changed(await view(await deps.apps.discover(cur.id))));
   };
   app.post("/:id/test", discover);
   app.post("/:id/refresh", discover);
@@ -220,11 +246,11 @@ export function appsApi(deps: AppsHttpDeps) {
   app.post("/:id/oauth/start", async (c) => {
     const cur = await getAppConnection(deps.db, c.req.param("id"));
     const r = await deps.apps.startSignIn(cur.id);
-    return c.json(r.url ? { url: r.url, redirectUri: deps.apps.oauthRedirectUrl() } : changed({ connected: true, connection: view(r.connection) }));
+    return c.json(r.url ? { url: r.url, redirectUri: deps.apps.oauthRedirectUrl() } : changed({ connected: true, connection: await view(r.connection) }));
   });
   app.post("/:id/oauth/sign-out", async (c) => {
     const cur = await getAppConnection(deps.db, c.req.param("id"));
-    return c.json(changed(view(await deps.apps.signOut(cur.id))));
+    return c.json(changed(await view(await deps.apps.signOut(cur.id))));
   });
   return app;
 }

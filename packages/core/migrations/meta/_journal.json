@@ -141,6 +141,13 @@
       "when": 1797633982956,
       "tag": "0019_chat_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797634646822,
+      "tag": "0020_mcp_tool_policies",
+      "breakpoints": true
     }
   ]
 }

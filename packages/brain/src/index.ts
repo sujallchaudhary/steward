@@ -31,5 +31,6 @@ export * from "./routines.ts";
 export * from "./user-model.ts";
 export * from "./tools-routines.ts";
 export * from "./tools-apps.ts";
+export * from "./app-trust.ts";
 export * from "./people.ts";
 export * from "./tools-people.ts";

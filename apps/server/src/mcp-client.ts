@@ -1,6 +1,7 @@
 /**
  * Connected apps: Steward as an MCP client of the user's other apps (Notion, Linear, GitHub, any
- * remote MCP server over Streamable HTTP). Counterpart of mcp.ts, which serves Steward's own tools.
+ * remote MCP server over Streamable HTTP, falling back to the legacy HTTP+SSE transport at the same
+ * URL). Counterpart of mcp.ts, which serves Steward's own tools.
  *
  * Guardrails:
  *   - remote http(s) only; the URL must pass assertSafeUrl and resolve to public addresses, and the
@@ -9,10 +10,13 @@
  *   - secrets (bearer token / header value) are AES-GCM encrypted with APP_SECRET and never returned;
  *   - discovery (`tools/list`) runs on demand (add, test, refresh) and in the daily job, never per chat
  *     request, so the chat's tool list stays byte-stable;
- *   - read tools are checked again here before running (the model can't reach a write tool through
- *     the read path); writes run only from the `mcp_call` approval executor, and only while the
- *     connection still allows writes and still offers that tool;
- *   - results are the app's text: brain/src/tools-apps.ts wraps them with untrusted() and caps them.
+ *   - every call is re-checked here against the stored tool policy and how the agent cleared it
+ *     (`AppCallGrant`: readOnlyHint, "allow", or the trust check's verdict; a change cleared by the
+ *     trust check also needs allow_writes); "ask" tools and everything the trust check didn't clear
+ *     run only from the `mcp_call` approval executor, while the tool is still offered and not "off";
+ *   - results and errors have the connection's secret / OAuth tokens removed (plain, JSON-escaped and
+ *     URL-encoded forms) before anything sees them; brain/src/tools-apps.ts wraps them with
+ *     untrusted() and caps them.
  *
  * MCP Events (extension io.modelcontextprotocol/events, protocol 2026-07-28): the SDK installed here
  * (@modelcontextprotocol/sdk 1.32.x, protocol 2025-11-25) has no `server/discover` or `events/*`
@@ -23,7 +27,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import type { AppsAccess, ConnectedAppInfo } from "@steward/brain";
+import type { AppCallGrant, AppsAccess, ConnectedAppInfo } from "@steward/brain";
 import {
   type DB,
   type McpConnection,
@@ -33,13 +37,15 @@ import {
   appToolName,
   exposedAppTools,
   getAppConnection,
-  isReadTool,
+  hintedRead,
   listAppConnections,
   recordAppDiscovery,
+  toolPolicy,
 } from "@steward/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError, auth } from "@modelcontextprotocol/sdk/client/auth.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Logger } from "pino";
 import { decryptJson, encryptJson } from "./crypto.ts";
@@ -156,9 +162,57 @@ export function resultText(r: CallResult): string {
   return parts.join("\n").trim();
 }
 
-/** What the dashboard sees for one connection. Never the secret. */
-export function connectionView(c: McpConnection, publicUrl?: string) {
-  const exposed = new Set(exposedAppTools([{ ...c, enabled: true }]).map((t) => t.tool));
+/**
+ * Decide whether a failed Streamable HTTP connect should be retried with the legacy HTTP+SSE
+ * transport: a client error (4xx) other than 401/403 (an SSE-only server answers the POST with
+ * 404/405/400). Auth problems, network errors and blocked addresses never fall back.
+ */
+export function shouldFallbackToSse(err: unknown): boolean {
+  if (err instanceof UnauthorizedError) return false;
+  if (!(err instanceof StreamableHTTPError)) return false;
+  const code = err.code;
+  return typeof code === "number" && code >= 400 && code < 500 && code !== 401 && code !== 403;
+}
+
+/** Shorter secrets aren't redacted (they'd match ordinary text). */
+const MIN_REDACT_LEN = 6;
+
+/** Remove each secret from `text` in its plain, JSON-escaped and URL-encoded forms. */
+export function redactSecrets(text: string, secrets: ReadonlyArray<string | null | undefined>): string {
+  let out = text;
+  for (const s of secrets) {
+    if (!s || s.length < MIN_REDACT_LEN) continue;
+    const forms = [...new Set([s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s), encodeURIComponent(s).replace(/%20/g, "+")])].sort((a, b) => b.length - a.length);
+    for (const f of forms) out = out.split(f).join("[redacted]");
+  }
+  return out;
+}
+
+/** Where a tool is reachable from the chat: as its own tool, only via app_tools_search/app_call, or not at all. */
+export type ToolReach = "direct" | "search" | "off";
+
+/**
+ * What the dashboard sees for one connection. Never the secret. `direct` = agent names loaded as
+ * their own tools in chat (after the cap); without it, any tool with a small enough schema counts.
+ */
+export function connectionView(c: McpConnection, publicUrl?: string, direct?: ReadonlySet<string>) {
+  const reachable = new Map(exposedAppTools([{ ...c, enabled: true }]).map((t) => [t.tool, t]));
+  const tools = [...c.toolsCache]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((t) => {
+      const policy = toolPolicy(c, t.name);
+      const def = reachable.get(t.name);
+      const reach: ToolReach = policy === "off" || !def ? "off" : (direct ? direct.has(def.name) : def.direct) ? "direct" : "search";
+      return {
+        name: t.name,
+        agentName: appToolName(c.slug, t.name),
+        title: t.title ?? null,
+        description: (t.description ?? "").slice(0, 300),
+        policy,
+        hint: t.annotations?.destructiveHint ? ("destructive" as const) : t.annotations?.readOnlyHint ? ("read_only" as const) : ("none" as const),
+        reach,
+      };
+    });
   return {
     id: c.id,
     name: c.name,
@@ -178,19 +232,13 @@ export function connectionView(c: McpConnection, publicUrl?: string) {
     lastError: c.lastError,
     toolsRefreshedAt: c.toolsRefreshedAt,
     server: c.serverInfo ? { name: c.serverInfo.name ?? null, version: c.serverInfo.version ?? null } : null,
-    tools: [...c.toolsCache]
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      .map((t) => ({
-        name: t.name,
-        agentName: appToolName(c.slug, t.name),
-        title: t.title ?? null,
-        description: (t.description ?? "").slice(0, 300),
-        access: isReadTool(t, c.readTools) ? ("read" as const) : ("write" as const),
-        hint: t.annotations?.destructiveHint ? ("destructive" as const) : t.annotations?.readOnlyHint ? ("read_only" as const) : ("none" as const),
-        markedRead: c.readTools.includes(t.name),
-        enabled: !c.disabledTools.includes(t.name),
-        exposed: exposed.has(t.name),
-      })),
+    tools,
+    counts: {
+      total: tools.length,
+      direct: tools.filter((t) => t.reach === "direct").length,
+      search: tools.filter((t) => t.reach === "search").length,
+      off: tools.filter((t) => t.reach === "off").length,
+    },
     events: {
       supported: eventsSupport.subscribe,
       reason: eventsSupport.reason,
@@ -235,28 +283,100 @@ export function createAppsClient(deps: AppsClientDeps) {
   const oauthProvider = (c: McpConnection) => new ConnectionOAuthProvider(deps.db, deps.secret, c, redirectUrl(), now);
   const signInAgain = (c: McpConnection) => new AppsError(`Sign in to ${c.name} again: Connectors → Connected apps → Sign in.`);
 
+  /** Connections that only answered the legacy HTTP+SSE transport last time (tried first next time). */
+  const legacySse = new Set<string>();
+
+  type Transport = StreamableHTTPClientTransport | SSEClientTransport;
+
+  /**
+   * Streamable HTTP first; on a client error other than 401/403, the legacy HTTP+SSE transport at
+   * the same URL with the same auth (headers or the OAuth provider) and the same fetch. If both
+   * fail, Streamable HTTP's error is the one reported.
+   */
+  async function connect(c: McpConnection, url: URL, timeout: number, provider?: ConnectionOAuthProvider): Promise<{ client: Client; transport: Transport }> {
+    const authOpts = c.authKind === "oauth" ? { authProvider: provider ?? oauthProvider(c) } : { requestInit: { headers: headersFor(c) } };
+    const attempt = async (kind: "http" | "sse") => {
+      const transport: Transport = kind === "sse" ? new SSEClientTransport(url, { ...authOpts, fetch: fetchFor(c) }) : new StreamableHTTPClientTransport(url, { ...authOpts, fetch: fetchFor(c) });
+      const client = new Client({ name: "steward", version: "1.0.0" });
+      try {
+        await client.connect(transport, { timeout });
+        return { client, transport };
+      } catch (err) {
+        await client.close().catch(() => {});
+        throw err;
+      }
+    };
+    if (legacySse.has(c.id)) {
+      try {
+        return await attempt("sse");
+      } catch {
+        legacySse.delete(c.id);
+      }
+    }
+    try {
+      return await attempt("http");
+    } catch (err) {
+      if (!shouldFallbackToSse(err)) throw err;
+      try {
+        const r = await attempt("sse");
+        legacySse.add(c.id);
+        deps.log?.info({ app: c.name }, "connected app uses the legacy HTTP+SSE transport");
+        return r;
+      } catch {
+        throw err;
+      }
+    }
+  }
+
   /** Connect, run `fn`, always close. The URL is re-checked at use time (DNS can change). */
-  async function withClient<T>(c: McpConnection, fn: (client: Client) => Promise<T>, timeout: number): Promise<T> {
+  async function withClient<T>(c: McpConnection, fn: (client: Client) => Promise<T>, timeout: number, provider?: ConnectionOAuthProvider): Promise<T> {
     const url = await assertAppUrl(c.url, c.allowLocalNetwork, resolve);
     if (c.authKind === "oauth" && !c.oauthSignedInAt) throw signInAgain(c);
     // OAuth: the SDK attaches the token and refreshes it on a 401 through the provider.
-    const transport = new StreamableHTTPClientTransport(url, {
-      ...(c.authKind === "oauth" ? { authProvider: oauthProvider(c) } : { requestInit: { headers: headersFor(c) } }),
-      fetch: fetchFor(c),
-    });
-    const client = new Client({ name: "steward", version: "1.0.0" });
+    let conn: { client: Client; transport: Transport };
     try {
-      await client.connect(transport, { timeout });
+      conn = await connect(c, url, timeout, provider);
+    } catch (err) {
+      if (err instanceof UnauthorizedError && c.authKind === "oauth") throw signInAgain(c);
+      throw err;
+    }
+    const { client, transport } = conn;
+    try {
       return await fn(client);
     } catch (err) {
       if (err instanceof UnauthorizedError && c.authKind === "oauth") throw signInAgain(c);
       throw err;
     } finally {
       // End a stateful server's session (DELETE) instead of leaving it to time out.
-      if (transport.sessionId) await transport.terminateSession().catch(() => {});
+      if (transport instanceof StreamableHTTPClientTransport && transport.sessionId) await transport.terminateSession().catch(() => {});
       await client.close().catch(() => {});
     }
   }
+
+  /** Everything secret about a connection that an app could echo back: the token / header value, OAuth tokens. */
+  const secretsOf = (c: McpConnection, provider?: ConnectionOAuthProvider): string[] => {
+    const out: string[] = [];
+    try {
+      const s = secretOf(c);
+      if (s) out.push(s);
+    } catch {
+      /* undecryptable: nothing to redact */
+    }
+    const t = provider?.tokens();
+    if (t?.access_token) out.push(t.access_token);
+    if (t?.refresh_token) out.push(t.refresh_token);
+    return out;
+  };
+
+  /** Redact an error in place (message and stack) so it can be rethrown. */
+  const redactError = (err: unknown, secrets: string[]): unknown => {
+    if (err instanceof Error) {
+      err.message = redactSecrets(err.message, secrets);
+      if (err.stack) err.stack = redactSecrets(err.stack, secrets);
+      return err;
+    }
+    return new Error(redactSecrets(String(err), secrets));
+  };
 
   const friendly = (err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
@@ -268,6 +388,7 @@ export function createAppsClient(deps: AppsClientDeps) {
 
   async function discover(id: string): Promise<McpConnection> {
     const c = await getAppConnection(deps.db, id);
+    const provider = c.authKind === "oauth" ? oauthProvider(c) : undefined;
     try {
       const { tools, serverInfo } = await withClient(
         c,
@@ -303,33 +424,50 @@ export function createAppsClient(deps: AppsClientDeps) {
           };
         },
         DISCOVERY_TIMEOUT_MS,
+        provider,
       );
       return recordAppDiscovery(deps.db, c.id, { ok: true, tools, serverInfo }, now());
     } catch (err) {
-      if (err instanceof AppsError) return recordAppDiscovery(deps.db, c.id, { ok: false, error: err.message }, now());
-      return recordAppDiscovery(deps.db, c.id, { ok: false, error: friendly(err) }, now());
+      const msg = err instanceof AppsError ? err.message : friendly(err);
+      return recordAppDiscovery(deps.db, c.id, { ok: false, error: redactSecrets(msg, secretsOf(c, provider)) }, now());
     }
   }
 
+  /** One tool call. The result text and any error have the connection's secrets removed. */
   async function call(c: McpConnection, tool: string, args: Record<string, unknown>): Promise<string> {
-    const r = (await withClient(c, (client) => client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS }), CALL_TIMEOUT_MS)) as CallResult;
-    const text = resultText(r);
+    const provider = c.authKind === "oauth" ? oauthProvider(c) : undefined;
+    let r: CallResult;
+    try {
+      r = (await withClient(c, (client) => client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS }), CALL_TIMEOUT_MS, provider)) as CallResult;
+    } catch (err) {
+      throw redactError(err, secretsOf(c, provider));
+    }
+    const text = redactSecrets(resultText(r), secretsOf(c, provider));
     if (r.isError) throw new AppsError(`${c.name} returned an error: ${text.slice(0, 500) || "(no details)"}`);
     return text;
   }
 
   const findTool = (c: McpConnection, tool: string) => c.toolsCache.find((t) => t.name === tool);
 
-  /** Run a read tool for the agent (re-checked: enabled, offered, read-only). */
-  async function callRead(connectionId: string, tool: string, args: Record<string, unknown>): Promise<string> {
+  /**
+   * Run a tool for the agent, re-checked against the stored policy: enabled, offered, not "off",
+   * not "ask", and cleared the way the agent says (`grant`). Everything else needs an approval.
+   */
+  async function callTool(connectionId: string, tool: string, args: Record<string, unknown>, grant: AppCallGrant): Promise<string> {
     const c = await getAppConnection(deps.db, connectionId);
     const t = findTool(c, tool);
-    if (!c.enabled || !t || c.disabledTools.includes(tool)) throw new AppsError(`${tool} isn't available in ${c.name} any more.`);
-    if (!isReadTool(t, c.readTools)) throw new AppsError(`${tool} changes data in ${c.name}; it needs the user's approval.`);
+    const policy = t ? toolPolicy(c, tool) : "off";
+    if (!c.enabled || !t || policy === "off") throw new AppsError(`${tool} isn't available in ${c.name} any more.`);
+    if (policy === "ask") throw new AppsError(`${tool} in ${c.name} is set to ask first; it needs the user's approval.`);
+    const cleared =
+      policy === "allow" ||
+      (grant.via === "hint" && hintedRead(t)) ||
+      (grant.via === "trusted" && (grant.kind !== "change" || c.allowWrites));
+    if (!cleared) throw new AppsError(`${tool} in ${c.name} needs the user's approval.`);
     return call(c, tool, args);
   }
 
-  /** The `mcp_call` approval executor: runs exactly the approved tool + arguments, if still allowed. */
+  /** The `mcp_call` approval executor: runs exactly the approved tool + arguments, if still offered. */
   async function runApproved(payload: Record<string, unknown>): Promise<string> {
     const connectionId = String(payload.connectionId ?? "");
     const tool = String(payload.tool ?? "");
@@ -343,8 +481,8 @@ export function createAppsClient(deps: AppsClientDeps) {
     }
     if (!c.enabled) throw new AppsError(`${c.name} is switched off.`);
     const t = findTool(c, tool);
-    if (!t || c.disabledTools.includes(tool)) throw new AppsError(`${tool} isn't available in ${c.name} any more.`);
-    if (!isReadTool(t, c.readTools) && !c.allowWrites) throw new AppsError(`Changes in ${c.name} are switched off (allow writes).`);
+    if (!t || toolPolicy(c, tool) === "off") throw new AppsError(`${tool} isn't available in ${c.name} any more (switched off or no longer offered).`);
+    // The user's own approval is the consent here: "Run changes I ask for without asking" isn't needed.
     const text = await call(c, tool, args);
     const out = `Ran ${tool} in ${c.name}.${text ? `\n${text}` : ""}`;
     return out.length > MAX_EXECUTOR_RESULT ? `${out.slice(0, MAX_EXECUTOR_RESULT)}…` : out;
@@ -352,9 +490,9 @@ export function createAppsClient(deps: AppsClientDeps) {
 
   async function connections(): Promise<ConnectedAppInfo[]> {
     return (await listAppConnections(deps.db)).map((c) => {
-      const read = c.toolsCache.filter((t) => !c.disabledTools.includes(t.name) && isReadTool(t, c.readTools)).length;
-      const write = c.toolsCache.filter((t) => !c.disabledTools.includes(t.name) && !isReadTool(t, c.readTools)).length;
-      return { name: c.name, slug: c.slug, enabled: c.enabled, status: c.lastStatus, allowWrites: c.allowWrites, readTools: read, writeTools: write, lastError: c.lastError };
+      const policies = { auto: 0, allow: 0, ask: 0, off: 0 };
+      for (const t of c.toolsCache) policies[toolPolicy(c, t.name)]++;
+      return { name: c.name, slug: c.slug, enabled: c.enabled, status: c.lastStatus, allowWrites: c.allowWrites, tools: c.toolsCache.length, policies, lastError: c.lastError };
     });
   }
 
@@ -409,14 +547,14 @@ export function createAppsClient(deps: AppsClientDeps) {
   const access: AppsAccess = {
     tools: async () => exposedAppTools(await listAppConnections(deps.db)),
     maxTools: () => deps.maxTools(),
-    callRead,
+    callTool,
     connections,
   };
 
   return {
     access,
     discover,
-    callRead,
+    callTool,
     runApproved,
     connections,
     startSignIn,

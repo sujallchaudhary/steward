@@ -37,6 +37,7 @@ import { chatRoute, estimateCostUsd } from "./models.ts";
 import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor, providerOf } from "./provider.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { autoRecall } from "./retrieval.ts";
+import { createTrustChecker } from "./app-trust.ts";
 import { chatTools } from "./tool-search.ts";
 import { type AppRunnableTool, connectedAppTools } from "./tools-apps.ts";
 import { type ToolContext, buildTools } from "./tools.ts";
@@ -182,7 +183,11 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   trace.userMessageId = (await appendMessage(db, "user", stored, meta.telegramMessageId, at)).id;
   const state = await buildStateSnapshot(db, profile, at, { recalled });
 
-  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, apps: deps.apps, onToolCall: trace.tool };
+  // Connected apps' trust check (app-trust.ts): sees only the user's own words, never tool output.
+  const appTrust = deps.apps
+    ? createTrustChecker({ db, client, now, dailyBudgetUsd: budget, userWords: [...history.filter((m) => m.role === "user").map((m) => m.content), turnText] })
+    : undefined;
+  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, apps: deps.apps, appTrust, onToolCall: trace.tool };
   if (client.ai) {
     trace.model = client.ai.modelIds.main;
     const r = await respondWithAiSdk(client.ai, {

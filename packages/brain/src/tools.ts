@@ -118,6 +118,7 @@ import { watchTools } from "./tools-watch.ts";
 import { type WebAccess, webTools } from "./tools-web.ts";
 import { routineTools } from "./tools-routines.ts";
 import { type AppsAccess, appsTools } from "./tools-apps.ts";
+import type { AppTrustCheck } from "./app-trust.ts";
 import { PEOPLE_READ_TOOLS, peopleTools } from "./tools-people.ts";
 
 export interface ToolContext {
@@ -144,6 +145,8 @@ export interface ToolContext {
   web?: WebAccess;
   /** Connected apps' MCP servers (tools-apps.ts); their tools are added by agent.ts, never over MCP. */
   apps?: AppsAccess;
+  /** Connected apps' per-call trust check for this turn (app-trust.ts). Absent = every unchecked call asks. */
+  appTrust?: AppTrustCheck;
 }
 
 /** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
@@ -160,7 +163,7 @@ export const READ_ONLY_TOOLS = new Set([
   "watch_list",
   "list_habits",
   "list_routines", "get_routine",
-  "list_connected_apps",
+  "list_connected_apps", "app_tools_search",
   ...PEOPLE_READ_TOOLS, // list_people, person, meeting_brief
 ]);
 
@@ -177,7 +180,7 @@ export const NOT_FOR_MCP = new Set([
   "edit_memory", "move_reminder", "set_chat_model",
   "web_search", "read_link", // spend the user's web-data credits and pull outside text in: owner's chat only
   "save_routine", "update_routine", "archive_routine", "pattern_to_manual", // change what the agent does later / the Manual of Me: owner's own words only
-  "list_connected_apps", // connected apps (and every mcp__* tool, see isAppToolName) are the owner's chat only
+  "list_connected_apps", "app_tools_search", "app_call", // connected apps (and every mcp__* tool, see isAppToolName) are the owner's chat only
   "import_birthdays_from_memory", // reads memories; applying needs the user's own words
 ]);
 

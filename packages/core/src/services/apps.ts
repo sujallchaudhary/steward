@@ -1,12 +1,16 @@
 /**
  * Connected apps: other apps' MCP servers that the chat agent may use (Steward as an MCP client).
- * Rows only; the network side (discovery, calls, encryption) lives in apps/server/src/mcp-client.ts.
+ * Rows only; the network side (discovery, calls, encryption) lives in apps/server/src/mcp-client.ts
+ * and the per-call trust check in packages/brain/src/app-trust.ts.
  *
  * Exposure rules (code, never the model):
- *   - a tool is "read" when the server marks it readOnlyHint (and not destructiveHint), or the user
- *     allowlisted it as read; everything else is "write" and runs only after the user approves;
- *   - write tools are not exposed at all unless the connection has allow_writes on;
- *   - tools the user switched off, and disabled connections, are never exposed;
+ *   - every tool has a policy the user sets: "auto" (default: the trust check decides per call),
+ *     "allow" (always runs), "ask" (always asks the user first) or "off" (hidden);
+ *   - every tool that isn't "off", on an enabled connection, is reachable: directly as
+ *     `mcp__<slug>__<tool>` (up to the chat's cap, schema small enough) or through
+ *     app_tools_search + app_call;
+ *   - descriptions don't depend on the policy, so changing a policy (other than to/from "off")
+ *     leaves the chat's tool list byte-identical;
  *   - order is deterministic (connection slug, then tool name) so the chat's tool list stays byte-stable.
  */
 import { createHash } from "node:crypto";
@@ -26,7 +30,10 @@ export const APP_TOOL_PREFIX = "mcp__";
 export const MAX_TOOL_NAME = 64;
 /** Server-written tool descriptions are outside text: keep them short. */
 export const MAX_APP_TOOL_DESCRIPTION = 800;
-/** Tool input schemas larger than this (JSON chars) are skipped: they'd bloat every request. */
+/**
+ * Tool input schemas larger than this (JSON chars, after sanitising) aren't sent with every request;
+ * the tool stays reachable through app_tools_search (which returns its schema) and app_call.
+ */
 export const MAX_APP_TOOL_SCHEMA = 16_000;
 
 export const isAppToolName = (name: string) => name.startsWith(APP_TOOL_PREFIX);
@@ -55,9 +62,47 @@ export function appToolName(slug: string, tool: string): string {
   return `${APP_TOOL_PREFIX}${slug}__${clean.slice(0, Math.max(1, room))}${suffix}`;
 }
 
+// ---------- Tool policies ----------
+export const TOOL_POLICIES = ["auto", "allow", "ask", "off"] as const;
+export type ToolPolicy = (typeof TOOL_POLICIES)[number];
+
+/** The app itself says the tool only reads (readOnlyHint) and doesn't claim it's destructive. */
+export function hintedRead(tool: Pick<McpToolInfo, "annotations">): boolean {
+  return tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true;
+}
+
+/** Stored as three lists (backward compatible): disabled_tools = off, ask_tools = ask, read_tools = allow. */
+export function toolPolicy(c: Pick<McpConnection, "disabledTools" | "askTools" | "readTools">, tool: string): ToolPolicy {
+  if (c.disabledTools.includes(tool)) return "off";
+  if ((c.askTools ?? []).includes(tool)) return "ask";
+  if (c.readTools.includes(tool)) return "allow";
+  return "auto";
+}
+
+/** Apply `{ tool: policy }` changes to a connection's three lists (sorted, deduped, each tool in at most one). */
+export function applyToolPolicies(
+  c: Pick<McpConnection, "disabledTools" | "askTools" | "readTools">,
+  changes: Record<string, ToolPolicy>,
+): { disabledTools: string[]; askTools: string[]; readTools: string[] } {
+  const off = new Set(c.disabledTools);
+  const ask = new Set(c.askTools ?? []);
+  const allow = new Set(c.readTools);
+  for (const [tool, p] of Object.entries(changes)) {
+    off.delete(tool);
+    ask.delete(tool);
+    allow.delete(tool);
+    if (p === "off") off.add(tool);
+    else if (p === "ask") ask.add(tool);
+    else if (p === "allow") allow.add(tool);
+  }
+  const sorted = (s: Set<string>) => [...s].sort();
+  return { disabledTools: sorted(off), askTools: sorted(ask), readTools: sorted(allow) };
+}
+
+/** @deprecated kept for older callers: a tool that runs without any check (hinted read or "allow"). */
 export function isReadTool(tool: Pick<McpToolInfo, "name" | "annotations">, readTools: readonly string[]): boolean {
   if (readTools.includes(tool.name)) return true;
-  return tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true;
+  return hintedRead(tool);
 }
 
 export interface AppToolDef {
@@ -68,34 +113,83 @@ export interface AppToolDef {
   tool: string;
   /** The agent-facing name, `mcp__<slug>__<tool>`. */
   name: string;
+  /** `[Connection] description` (the app's text, outside text: shortened, never instructions). */
   description: string;
+  /** Sanitised input schema (see sanitizeSchema). */
   inputSchema: Record<string, unknown>;
-  access: "read" | "write";
+  policy: Exclude<ToolPolicy, "off">;
+  /** readOnlyHint without destructiveHint: an "auto" tool like this runs without the trust check. */
+  readHint: boolean;
+  /** The connection's "Run changes I ask for without asking" switch (allow_writes). */
+  allowWrites: boolean;
+  /** Small enough to send with every request as its own tool; larger ones go through app_call only. */
+  direct: boolean;
 }
 
-/** Strip anything that would make Claude reject the schema; the root must be an object. */
-function toolSchema(s: Record<string, unknown> | undefined): Record<string, unknown> | null {
-  if (!s || typeof s !== "object") return { type: "object", properties: {} };
-  if (JSON.stringify(s).length > MAX_APP_TOOL_SCHEMA) return null;
-  const { $schema: _drop, ...rest } = s;
-  return { ...rest, type: "object" };
+// ---------- Schema sanitising (external input schemas → something the Claude API accepts) ----------
+/** Keywords dropped everywhere: regexes the API may not accept, and meta keys it rejects. */
+const DROP_KEYS = new Set(["pattern", "patternProperties", "$schema", "$id", "$comment", "$dynamicRef", "$dynamicAnchor", "$vocabulary", "$anchor"]);
+/** Keys whose value is a map of name → schema (property names are the app's, never dropped). */
+const SCHEMA_MAPS = new Set(["properties", "$defs", "definitions", "dependentSchemas"]);
+/** Keys whose value is one schema (or, for items, possibly an array of schemas). */
+const SCHEMA_ONE = new Set(["items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames", "unevaluatedProperties", "unevaluatedItems", "additionalItems"]);
+/** Keys whose value is an array of schemas. */
+const SCHEMA_LIST = new Set(["anyOf", "oneOf", "allOf", "prefixItems"]);
+const MAX_SCHEMA_DEPTH = 40;
+
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+function cleanSchema(s: unknown, depth: number): unknown {
+  if (!isObj(s)) return typeof s === "boolean" ? s : {};
+  if (depth > MAX_SCHEMA_DEPTH) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(s)) {
+    if (DROP_KEYS.has(k)) continue;
+    if (SCHEMA_MAPS.has(k)) {
+      if (!isObj(v)) continue;
+      out[k] = Object.fromEntries(Object.entries(v).map(([name, sub]) => [name, cleanSchema(sub, depth + 1)]));
+    } else if (SCHEMA_ONE.has(k)) {
+      out[k] = Array.isArray(v) ? v.map((x) => cleanSchema(x, depth + 1)) : typeof v === "boolean" ? v : cleanSchema(v, depth + 1);
+    } else if (SCHEMA_LIST.has(k)) {
+      if (Array.isArray(v)) out[k] = v.map((x) => cleanSchema(x, depth + 1));
+    } else if (k === "required") {
+      if (Array.isArray(v)) out[k] = v.filter((x) => typeof x === "string");
+    } else out[k] = v;
+  }
+  return out;
 }
 
-/** The tools a set of connections exposes to the agent, in a fixed order (see the header). */
+/**
+ * Make an app's input schema safe to send: drop `pattern`/`patternProperties` and meta keywords the
+ * Claude API rejects, keep the structure (property names, types, enums, descriptions, nesting).
+ * The root is always `type: "object"` without top-level anyOf/oneOf/allOf (the API refuses those).
+ */
+export function sanitizeSchema(s: Record<string, unknown> | undefined | null): Record<string, unknown> {
+  if (!isObj(s)) return { type: "object", properties: {} };
+  const clean = cleanSchema(s, 0) as Record<string, unknown>;
+  const { anyOf: _a, oneOf: _o, allOf: _l, type: _t, ...rest } = clean;
+  return { ...rest, type: "object", ...(!isObj(rest.properties) && { properties: {} }) };
+}
+
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+/**
+ * Every tool the agent can reach (policy not "off", connection enabled), in a fixed order (see the
+ * header). `direct` says whether it may go in the tool list itself; the chat's cap is applied by
+ * the caller (brain/src/tools-apps.ts).
+ */
 export function exposedAppTools(rows: McpConnection[]): AppToolDef[] {
   const out: AppToolDef[] = [];
   for (const c of [...rows].sort((a, b) => a.slug.localeCompare(b.slug))) {
     if (!c.enabled) continue;
     const seen = new Set<string>();
-    for (const t of [...c.toolsCache].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (c.disabledTools.includes(t.name)) continue;
-      const access = isReadTool(t, c.readTools) ? "read" : "write";
-      if (access === "write" && !c.allowWrites) continue;
-      const schema = toolSchema(t.inputSchema);
-      if (!schema) continue;
+    for (const t of [...c.toolsCache].sort(byName)) {
+      const policy = toolPolicy(c, t.name);
+      if (policy === "off") continue;
       const name = appToolName(c.slug, t.name);
       if (seen.has(name)) continue;
       seen.add(name);
+      const schema = sanitizeSchema(t.inputSchema);
       const desc = (t.description ?? t.title ?? t.name).replace(/\s+/g, " ").trim().slice(0, MAX_APP_TOOL_DESCRIPTION);
       out.push({
         connectionId: c.id,
@@ -103,9 +197,12 @@ export function exposedAppTools(rows: McpConnection[]): AppToolDef[] {
         slug: c.slug,
         tool: t.name,
         name,
-        description: `[${c.name}] ${desc}${access === "write" ? " (Changes data in the app: runs only after the user approves.)" : ""}`,
+        description: `[${c.name}] ${desc}`,
         inputSchema: schema,
-        access,
+        policy,
+        readHint: hintedRead(t),
+        allowWrites: c.allowWrites,
+        direct: JSON.stringify(schema).length <= MAX_APP_TOOL_SCHEMA,
       });
     }
   }
@@ -178,7 +275,7 @@ export async function createAppConnection(db: DB, c: NewAppConnection, now: Date
 export type AppConnectionPatch = Partial<
   Pick<
     McpConnection,
-    | "name" | "url" | "authKind" | "authHeader" | "secretEnc" | "enabled" | "allowWrites" | "allowLocalNetwork" | "disabledTools" | "readTools" | "eventSubscriptions"
+    | "name" | "url" | "authKind" | "authHeader" | "secretEnc" | "enabled" | "allowWrites" | "allowLocalNetwork" | "disabledTools" | "readTools" | "askTools" | "eventSubscriptions"
     | "oauthEnc" | "oauthClientId" | "oauthScope" | "oauthSignedInAt"
   >
 >;

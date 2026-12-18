@@ -1,12 +1,13 @@
 /**
- * Connected apps (Steward as an MCP client): add another app's remote MCP server, test it, choose
- * which of its tools the chat may use, and whether it may change anything (always with approval).
+ * Connected apps (Steward as an MCP client): add another app's remote MCP server, test it, set a
+ * policy per tool (Auto / Always allow / Ask first / Off), and whether changes you ask for run
+ * without asking. "Auto" calls go through the server's trust check (apps/server, brain/app-trust.ts).
  * Server: apps/server/src/apps-http.ts. Rendered on the Connectors page.
  */
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Blocks, ChevronRight, Lock, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
+import { AlertTriangle, Blocks, ChevronRight, Lock, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, Zap } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,10 +23,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import { Select as UISelect, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, Select, Spinner, StatusDot, type Tone, cn } from "./ui.tsx";
-import { type McpAuthKind, type McpConnectionInput, type McpConnectionPatch, type McpConnectionView, type McpConnectionsResponse, type McpToolView, api } from "../lib/api.ts";
+import { type McpAuthKind, type McpConnectionInput, type McpConnectionPatch, type McpConnectionView, type McpConnectionsResponse, type McpToolPolicy, type McpToolView, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 
 const KEY = ["mcp-connections"];
@@ -60,13 +62,12 @@ export function McpConnections() {
   const [adding, setAdding] = useState(false);
   const data = q.data;
   const cap = data?.settings.maxTools ?? 30;
-  const overCap = data && !data.settings.deferredTools && data.exposedTools > cap;
 
   return (
     <Card>
       <CardTitle
         icon={<Blocks />}
-        description="Let Steward use your other apps' MCP servers (Notion, Linear, GitHub…). Reading runs directly; any change waits for your OK."
+        description="Let Steward use your other apps' MCP servers (Notion, Linear, GitHub…). It calls their tools for you; each call is checked against what you asked, and anything you didn't ask for waits for your OK."
         action={
           <Button size="sm" variant="primary" onClick={() => setAdding(true)}>
             <Plus /> Add app
@@ -93,13 +94,7 @@ export function McpConnections() {
       )}
 
       {data && data.connections.length > 0 && (
-        <ChatCap
-          maxTools={cap}
-          locked={data.settings.maxToolsLocked}
-          deferred={data.settings.deferredTools}
-          exposed={data.exposedTools}
-          overCap={Boolean(overCap)}
-        />
+        <ChatCap maxTools={cap} locked={data.settings.maxToolsLocked} deferred={data.settings.deferredTools} reach={data.reach} />
       )}
 
       <ConnectionDialog open={adding} onOpenChange={setAdding} />
@@ -107,8 +102,8 @@ export function McpConnections() {
   );
 }
 
-/** How many app tools the chat loads (prompt size), and what's left out. */
-function ChatCap({ maxTools, locked, deferred, exposed, overCap }: { maxTools: number; locked: boolean; deferred: boolean; exposed: number; overCap: boolean }) {
+/** How many app tools the chat loads as their own tools (prompt size); the rest are reached through search. */
+function ChatCap({ maxTools, locked, deferred, reach }: { maxTools: number; locked: boolean; deferred: boolean; reach: McpConnectionsResponse["reach"] }) {
   const qc = useQueryClient();
   const [value, setValue] = useState(String(maxTools));
   const save = useMutation({
@@ -125,11 +120,20 @@ function ChatCap({ maxTools, locked, deferred, exposed, overCap }: { maxTools: n
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted-foreground">
       <p className="min-w-0 max-w-xl">
         {deferred ? (
-          <>All {exposed} app tools are available on demand (deferred tools are on).</>
+          <>
+            All {reach.direct} app tool{reach.direct === 1 ? "" : "s"} load on demand (deferred tools are on)
+            {reach.viaSearch > 0 && <>; {reach.viaSearch} with very large inputs are reached through search</>}.
+          </>
         ) : (
           <>
-            {Math.min(exposed, maxTools)} of {exposed} app tool{exposed === 1 ? "" : "s"} loaded in chat.
-            {overCap && <span className="text-foreground"> The rest are left out; switch off tools you don't need, raise the limit, or turn on deferred tools.</span>}
+            <span className="text-foreground tabular">{reach.direct}</span> of {reach.reachable} app tool{reach.reachable === 1 ? "" : "s"} loaded directly in chat
+            {reach.viaSearch > 0 ? (
+              <>
+                ; the other <span className="text-foreground tabular">{reach.viaSearch}</span> are still usable: Steward finds them with its app tool search.
+              </>
+            ) : (
+              "."
+            )}
           </>
         )}
       </p>
@@ -215,8 +219,7 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
     onError: (e) => toast.error(errText(e)),
   });
 
-  const reads = c.tools.filter((t) => t.enabled && t.access === "read").length;
-  const writes = c.tools.filter((t) => t.enabled && t.access === "write").length;
+  const usable = c.counts.total - c.counts.off;
   const s = STATUS[c.status];
 
   return (
@@ -245,8 +248,10 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
           </Button>
         )}
         <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
-          <Badge>{reads} read</Badge>
-          {c.allowWrites ? <Badge tone="accent">{writes} write · approval</Badge> : <Badge>Writes off</Badge>}
+          <Badge>
+            {usable} tool{usable === 1 ? "" : "s"}
+          </Badge>
+          {c.allowWrites ? <Badge tone="accent">Runs changes you ask for</Badge> : <Badge>Changes need your OK</Badge>}
         </div>
         <Switch checked={c.enabled} onCheckedChange={(v) => patch.mutate({ enabled: v })} aria-label={`Use ${c.name}`} />
         <DropdownMenu>
@@ -311,8 +316,8 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
 
           <SettingRow
             id={`writes-${c.id}`}
-            title="Allow changes"
-            description="Offer this app's write tools to the chat. Each change is shown to you with its exact arguments and runs only after you approve."
+            title="Run changes I ask for without asking"
+            description="Steward checks every call against your own recent messages (never against what apps return). Reads run; with this on, a change runs straight away only when your words asked for it. Anything else waits for your OK with the exact details."
             checked={c.allowWrites}
             onChange={(v) => patch.mutate({ allowWrites: v })}
           />
@@ -381,67 +386,70 @@ function SettingRow({
   );
 }
 
-const HINT_LABEL: Record<McpToolView["hint"], string> = { read_only: "App says read-only", destructive: "App says destructive", none: "No hint from the app" };
+const HINT_LABEL: Record<McpToolView["hint"], string> = { read_only: "The app says this only reads", destructive: "The app says this can delete or overwrite", none: "The app gives no hint" };
+
+const POLICIES: Array<{ value: McpToolPolicy; label: string; help: string }> = [
+  { value: "auto", label: "Auto", help: "Checked per call: reads run, changes only when you asked" },
+  { value: "allow", label: "Always allow", help: "Runs without any check" },
+  { value: "ask", label: "Ask first", help: "Always waits for your OK" },
+  { value: "off", label: "Off", help: "Steward can't use it" },
+];
 
 function ToolTable({ c }: { c: McpConnectionView }) {
   const patch = usePatch(c.id);
-  const disabled = new Set(c.tools.filter((t) => !t.enabled).map((t) => t.name));
-  const markedRead = new Set(c.tools.filter((t) => t.markedRead).map((t) => t.name));
-  const toggle = (set: Set<string>, name: string, on: boolean) => {
-    const next = new Set(set);
-    if (on) next.add(name);
-    else next.delete(name);
-    return [...next];
-  };
 
   if (!c.tools.length) {
     return <p className="text-[13px] text-muted-foreground">{c.status === "ok" ? "This server offers no tools." : "No tools yet. Test the connection to list them."}</p>;
   }
   return (
     <div>
-      <p className="label mb-2">Tools</p>
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <p className="label">Tools</p>
+        <p className="text-xs text-muted-foreground">
+          {c.counts.direct} loaded in chat{c.counts.search > 0 && ` · ${c.counts.search} via search`}
+          {c.counts.off > 0 && ` · ${c.counts.off} off`}
+        </p>
+      </div>
       <div className="divide-y rounded-md border bg-card">
-        {c.tools.map((t) => {
-          const isWrite = t.access === "write";
-          const hidden = isWrite && !c.allowWrites;
-          return (
-            <div key={t.name} className={cn("flex items-start gap-3 px-3 py-2", (!t.enabled || hidden) && "opacity-60")}>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs text-foreground">{t.name}</span>
-                  {isWrite ? (
-                    <Badge tone={t.hint === "destructive" ? "bad" : "warn"} title={HINT_LABEL[t.hint]}>
-                      <Zap /> {t.hint === "destructive" ? "Destructive" : "Write"} · approval
-                    </Badge>
-                  ) : (
-                    <Badge tone="good" title={t.markedRead ? "You marked it read-only" : HINT_LABEL[t.hint]}>
-                      <ShieldCheck /> Read{t.markedRead && " (by you)"}
-                    </Badge>
-                  )}
-                  {hidden && t.enabled && <span className="text-xs text-muted-foreground">hidden while changes are off</span>}
-                </div>
-                {t.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{t.description}</p>}
-                {(isWrite || t.markedRead) && t.hint !== "destructive" && (
-                  <label className="mt-1.5 flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                    <Switch
-                      size="sm"
-                      checked={t.markedRead}
-                      onCheckedChange={(v) => patch.mutate({ readTools: toggle(markedRead, t.name, v) })}
-                      aria-label={`Treat ${t.name} as read-only`}
-                    />
-                    Only reads: run without asking
-                  </label>
+        {c.tools.map((t) => (
+          <div key={t.name} className={cn("flex items-start gap-3 px-3 py-2", t.policy === "off" && "opacity-60")}>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs text-foreground">{t.name}</span>
+                {t.hint === "read_only" ? (
+                  <Badge tone="good" title={HINT_LABEL[t.hint]}>
+                    <ShieldCheck /> Read-only
+                  </Badge>
+                ) : t.hint === "destructive" ? (
+                  <Badge tone="bad" title={HINT_LABEL[t.hint]}>
+                    <Zap /> Destructive
+                  </Badge>
+                ) : null}
+                {t.reach === "search" && (
+                  <Badge title="Its inputs are too large to load in every chat, or it's past the chat's limit: Steward finds it with app tool search">
+                    <Search /> Via search
+                  </Badge>
                 )}
               </div>
-              <Switch
-                size="sm"
-                checked={t.enabled}
-                onCheckedChange={(v) => patch.mutate({ disabledTools: toggle(disabled, t.name, !v) })}
-                aria-label={`Let the chat use ${t.name}`}
-              />
+              {t.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{t.description}</p>}
             </div>
-          );
-        })}
+            <UISelect value={t.policy} onValueChange={(v) => patch.mutate({ toolPolicies: { [t.name]: v as McpToolPolicy } })}>
+              <SelectTrigger size="sm" className="w-36 shrink-0 text-xs" aria-label={`Policy for ${t.name}`}>
+                <SelectValue>{POLICIES.find((p) => p.value === t.policy)?.label}</SelectValue>
+              </SelectTrigger>
+              <SelectContent align="end">
+                {POLICIES.map((p) => (
+                  <SelectItem key={p.value} value={p.value} className="text-xs">
+                    <span className="flex flex-col">
+                      <span>{p.label}</span>
+                      <span className="text-[11px] text-muted-foreground">{p.help}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </UISelect>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -531,7 +539,7 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{existing ? `Edit ${existing.name}` : "Add a connected app"}</DialogTitle>
-          <DialogDescription>Any app with a remote MCP server (Streamable HTTP). Use OAuth for apps you sign in to (Notion, Linear…), or a token if the app gives you one.</DialogDescription>
+          <DialogDescription>Any app with a remote MCP server (Streamable HTTP, or the older HTTP+SSE). Use OAuth for apps you sign in to (Notion, Linear…), or a token if the app gives you one.</DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -587,7 +595,13 @@ function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onO
             </Field>
           )}
           {!existing && (
-            <CheckRow id="mcp-writes" checked={f.allowWrites} onChange={(v) => set("allowWrites", v)} title="Allow changes" description="Write tools are offered to the chat; each one still needs your approval." />
+            <CheckRow
+              id="mcp-writes"
+              checked={f.allowWrites}
+              onChange={(v) => set("allowWrites", v)}
+              title="Run changes I ask for without asking"
+              description="Each call is checked against your own words. With this on, a change you clearly asked for runs straight away; anything else still waits for your OK."
+            />
           )}
           <CheckRow
             id="mcp-local"

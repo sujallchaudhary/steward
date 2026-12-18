@@ -23,6 +23,11 @@ export const ROUTES = {
   classify: { model: env("STEWARD_CLASSIFY_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 4_000, tier: "fast" },
   /** Reflective heartbeat (heartbeat.ts): one short structured verdict on a compact diff digest, usually "silent". */
   heartbeat: { model: env("STEWARD_HEARTBEAT_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 2_000, tier: "fast" },
+  /**
+   * Connected apps' trust check (app-trust.ts): one short structured verdict per app call the agent
+   * makes, inside the chat turn (not a proactive route). Fast tier: it must not slow the reply down.
+   */
+  app_trust: { model: env("STEWARD_APP_TRUST_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 1_000, tier: "fast" },
 } satisfies Record<string, Route>;
 
 // ---- Chat model tiers (dashboard: Connectors → Claude → Chat model; config section `chat`) ----

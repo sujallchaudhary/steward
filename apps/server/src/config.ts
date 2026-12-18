@@ -408,7 +408,7 @@ export const SECTIONS = {
       type: "number",
       env: "STEWARD_MCP_MAX_TOOLS",
       default: 30,
-      help: "With deferred tools off, only this many connected-app tools are sent to the model (in a fixed order); the rest are left out. With deferred tools on, they're all searchable.",
+      help: "With deferred tools off, this many connected-app tools are sent to the model as their own tools (in a fixed order); the rest stay reachable through app_tools_search and app_call. With deferred tools on, they're all loaded on demand.",
       schema: z.number().int().min(0).max(100),
     },
     {

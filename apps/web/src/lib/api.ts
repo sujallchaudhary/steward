@@ -865,21 +865,22 @@ export interface PictureResponse {
 }
 // ---------- Connected apps (Steward as an MCP client; server: apps-http.ts / mcp-client.ts) ----------
 export type McpAuthKind = "none" | "bearer" | "header" | "oauth";
+/**
+ * auto = the trust check decides per call (reads run; changes run only when you asked and
+ * "Run changes I ask for without asking" is on); allow = always runs; ask = always asks you; off = hidden.
+ */
+export type McpToolPolicy = "auto" | "allow" | "ask" | "off";
 export interface McpToolView {
   name: string;
   /** What the chat agent calls it: mcp__<app>__<tool>. */
   agentName: string;
   title: string | null;
   description: string;
-  /** read = runs directly; write = needs approval (and allow writes). */
-  access: "read" | "write";
+  policy: McpToolPolicy;
   /** The server's own annotation. */
   hint: "read_only" | "destructive" | "none";
-  /** The user marked it read-only. */
-  markedRead: boolean;
-  enabled: boolean;
-  /** Offered to the agent right now (before the chat's tool cap). */
-  exposed: boolean;
+  /** direct = loaded as its own tool in chat; search = reachable via app_tools_search/app_call; off = not reachable. */
+  reach: "direct" | "search" | "off";
 }
 export interface McpConnectionView {
   id: string;
@@ -900,6 +901,7 @@ export interface McpConnectionView {
   toolsRefreshedAt: string | null;
   server: { name: string | null; version: string | null } | null;
   tools: McpToolView[];
+  counts: { total: number; direct: number; search: number; off: number };
   events: { supported: boolean; reason: string; subscriptions: string[]; webhookUrl: string | null };
   createdAt: string;
   updatedAt: string;
@@ -907,8 +909,10 @@ export interface McpConnectionView {
 export interface McpConnectionsResponse {
   connections: McpConnectionView[];
   settings: { maxTools: number; maxToolsLocked: boolean; deferredTools: boolean; eventsReceiver: boolean; events: { subscribe: boolean; reason: string } };
-  /** App tools offered to the agent across all connections (before the cap). */
+  /** App tools the agent can reach across all connections (policy not off). */
   exposedTools: number;
+  /** Reachable tools: loaded directly in chat vs only through app_tools_search/app_call. */
+  reach: { reachable: number; direct: number; viaSearch: number };
 }
 export interface McpConnectionInput {
   name: string;
@@ -923,7 +927,7 @@ export interface McpConnectionInput {
   oauthClientSecret?: string | null;
   oauthScope?: string | null;
 }
-export type McpConnectionPatch = Partial<McpConnectionInput> & { enabled?: boolean; disabledTools?: string[]; readTools?: string[] };
+export type McpConnectionPatch = Partial<McpConnectionInput> & { enabled?: boolean; toolPolicies?: Record<string, McpToolPolicy> };
 
 // ---------- People (light CRM) and meeting prep: /api/people, /api/meetings ----------
 /** Meeting prep settings (merged into Settings): minutes before (0 = off, absent = 30) and the company web lookup (absent = on). */

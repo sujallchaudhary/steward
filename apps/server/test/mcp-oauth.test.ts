@@ -181,9 +181,9 @@ describe("connected apps: OAuth sign-in", () => {
   });
 
   it("reads through the app with the token, and refreshes it when the app rejects the old one", async () => {
-    expect(await apps.callRead(id, "search_notes", { q: "roadmap" })).toContain("found roadmap");
+    expect(await apps.callTool(id, "search_notes", { q: "roadmap" }, { via: "hint" })).toContain("found roadmap");
     oauth.validTokens.delete("at-1"); // expired / revoked at the app
-    expect(await apps.callRead(id, "search_notes", { q: "again" })).toContain("found again");
+    expect(await apps.callTool(id, "search_notes", { q: "again" }, { via: "hint" })).toContain("found again");
     expect(oauth.lastTokenRequest?.get("grant_type")).toBe("refresh_token");
     expect(readOAuthState(SECRET, await getAppConnection(db, id)).tokens?.access_token).toBe("at-2");
   });
@@ -191,7 +191,7 @@ describe("connected apps: OAuth sign-in", () => {
   it("asks to sign in again when the refresh is refused", async () => {
     oauth.validTokens.clear();
     oauth.refreshFails = true;
-    await expect(apps.callRead(id, "search_notes", { q: "x" })).rejects.toThrow(/Sign in to Notes again/);
+    await expect(apps.callTool(id, "search_notes", { q: "x" }, { via: "hint" })).rejects.toThrow(/Sign in to Notes again/);
     const r = (await (await call("POST", `/${id}/test`)).json()) as View;
     expect(r.status).toBe("error");
     expect(r.lastError).toMatch(/Sign in to Notes again/);
@@ -222,7 +222,7 @@ describe("connected apps: OAuth sign-in", () => {
   it("signs out (tokens forgotten, registration kept) and signs back in without registering again", async () => {
     const out = (await (await call("POST", `/${id}/oauth/sign-out`)).json()) as View;
     expect(out.oauth).toMatchObject({ signedIn: false, clientId: "dyn-1" });
-    await expect(apps.callRead(id, "search_notes", { q: "x" })).rejects.toThrow(/Sign in to Notes again/);
+    await expect(apps.callTool(id, "search_notes", { q: "x" }, { via: "hint" })).rejects.toThrow(/Sign in to Notes again/);
     const { final } = await signIn(id);
     expect(final).toMatchObject({ status: "ok", oauth: { signedIn: true } });
     expect(oauth.registrations).toBe(1);

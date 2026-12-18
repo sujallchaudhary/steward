@@ -1192,6 +1192,11 @@ export const mcpConnections = pgTable(
     disabledTools: jsonb("disabled_tools").$type<string[]>().notNull().default([]),
     /** Allowlist: tools the user marked as read-only (run without approval even without the hint). */
     readTools: jsonb("read_tools").$type<string[]>().notNull().default([]),
+    /**
+     * Tool policies (core/services/apps.ts `toolPolicy`): `disabled_tools` = off, `read_tools` = always
+     * allow, `ask_tools` = ask first; any other tool is "auto" (the trust check decides per call).
+     */
+    askTools: jsonb("ask_tools").$type<string[]>().notNull().default([]),
     toolsCache: jsonb("tools_cache").$type<McpToolInfo[]>().notNull().default([]),
     toolsRefreshedAt: ts("tools_refreshed_at"),
     serverInfo: jsonb("server_info").$type<{ name?: string; version?: string; instructions?: string } | null>(),
