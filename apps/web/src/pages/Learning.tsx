@@ -1,13 +1,53 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Check, Circle, ExternalLink, GraduationCap, Inbox, Lightbulb, Link2, Pause, Play, Plus, Sparkles, Target, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bookmark,
+  BookOpen,
+  Check,
+  CircleCheck,
+  CircleDot,
+  Circle,
+  FileText,
+  GraduationCap,
+  Hammer,
+  Headphones,
+  Inbox,
+  Lightbulb,
+  Link2,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Plus,
+  ScrollText,
+  Sparkles,
+  Target,
+  Video,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useState } from "react";
+import { Button as UIButton } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, Textarea, cn } from "../components/ui.tsx";
 import { type LearningItem, type LearningResponse, type Track, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { Sources } from "../components/Sources.tsx";
-import { ReviewDeck, TrackRetention } from "../components/ReviewDeck.tsx";
+import { ReviewDeck, TrackRetention, useRecall } from "../components/ReviewDeck.tsx";
 
-const TYPE_ICON: Record<LearningItem["type"], string> = { video: "🎬", article: "📄", course: "🎓", book: "📘", paper: "📑", project: "🛠", podcast: "🎧", other: "📌" };
+const TYPE_ICON: Record<LearningItem["type"], LucideIcon> = {
+  video: Video,
+  article: FileText,
+  course: GraduationCap,
+  book: BookOpen,
+  paper: ScrollText,
+  project: Hammer,
+  podcast: Headphones,
+  other: Bookmark,
+};
 
 function useLearning() {
   return useQuery({ queryKey: ["learning"], queryFn: () => api.get<LearningResponse>("/api/learning") });
@@ -20,93 +60,141 @@ function useItemUpdate() {
   });
 }
 
+/** A small ghost icon button with a tooltip (row actions). */
+function IconAction({ label, onClick, children, className }: { label: string; onClick: () => void; children: React.ReactNode; className?: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <UIButton variant="ghost" size="icon-xs" onClick={onClick} aria-label={label} className={cn("size-7 text-muted-foreground hover:text-foreground", className)}>
+          {children}
+        </UIButton>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function ItemRow({ item, showTrack, tracks }: { item: LearningItem; showTrack?: boolean; tracks?: Track[] }) {
   const update = useItemUpdate();
   const [finishing, setFinishing] = useState(false);
   const [takeaway, setTakeaway] = useState("");
+  const Icon = TYPE_ICON[item.type];
+  const meta = [item.siteName, item.estMin && `${item.estMin} min`].filter(Boolean).join(" · ");
   return (
-    <li className="py-2">
-      <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 text-base leading-none" aria-hidden>{TYPE_ICON[item.type]}</span>
+    <li className="group -mx-2 rounded-md px-2 py-2.5 transition-colors hover:bg-muted/50">
+      <div className="flex items-start gap-3">
+        <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-label={item.type} />
         <div className="min-w-0 flex-1">
-          <p className="text-sm">
+          <p className="flex min-w-0 items-center gap-2 text-sm font-medium">
             {item.url ? (
-              <a href={item.url} target="_blank" rel="noreferrer noopener" className="hover:underline">
-                {item.title} <ExternalLink className="inline size-3 text-stone-400" />
+              <a href={item.url} target="_blank" rel="noreferrer noopener" className="inline-flex min-w-0 items-center gap-1 underline-offset-2 hover:underline">
+                <span className="truncate">{item.title}</span>
+                <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
               </a>
             ) : (
-              item.title
+              <span className="truncate">{item.title}</span>
             )}
+            {item.status === "in_progress" && <Badge tone="accent">In progress</Badge>}
           </p>
-          <p className="text-xs text-stone-500 dark:text-stone-400">
-            {[item.siteName, item.estMin && `${item.estMin} min`, item.status === "in_progress" && "in progress", item.note && `“${item.note}”`].filter(Boolean).join(" · ")}
-          </p>
-          {item.reason && <p className="mt-0.5 text-xs text-violet-700 dark:text-violet-300">Why: {item.reason}</p>}
+          {(meta || item.note) && (
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {meta}
+              {meta && item.note && " · "}
+              {item.note && <span className="italic">“{item.note}”</span>}
+            </p>
+          )}
+          {item.reason && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">Why: </span>
+              {item.reason}
+            </p>
+          )}
         </div>
         {showTrack && tracks && (
-          <Select className="h-8 w-36 text-xs" value={item.trackId ?? ""} onChange={(e) => update.mutate({ id: item.id, trackId: e.target.value || null })} aria-label="Track">
+          <Select className="h-7 w-36 shrink-0 text-xs" value={item.trackId ?? ""} onChange={(e) => update.mutate({ id: item.id, trackId: e.target.value || null })} aria-label="Track">
             <option value="">No track</option>
-            {tracks.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+            {tracks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title}
+              </option>
+            ))}
           </Select>
         )}
-        <div className="flex shrink-0 gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {item.status === "suggested" ? (
             <>
-              <Button size="sm" variant="primary" onClick={() => update.mutate({ id: item.id, status: "queued" })}>Accept</Button>
-              <Button size="sm" variant="ghost" onClick={() => update.mutate({ id: item.id, status: "rejected" })}>No</Button>
+              <Button size="sm" variant="ghost" onClick={() => update.mutate({ id: item.id, status: "rejected" })}>
+                Dismiss
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => update.mutate({ id: item.id, status: "queued" })}>
+                Accept
+              </Button>
             </>
           ) : item.status === "backlog" ? (
-            <Button size="sm" onClick={() => update.mutate({ id: item.id, status: "queued" })} disabled={!item.trackId} title={item.trackId ? "" : "Pick a track first"}>Queue</Button>
+            <Button size="sm" className="h-7" onClick={() => update.mutate({ id: item.id, status: "queued" })} disabled={!item.trackId} title={item.trackId ? "" : "Pick a track first"}>
+              Queue
+            </Button>
           ) : (
             <>
               {item.status === "queued" && (
-                <button className="rounded p-1.5 text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800" onClick={() => update.mutate({ id: item.id, status: "in_progress" })} aria-label="Start">
-                  <Play className="size-3.5" />
-                </button>
+                <IconAction label="Start" onClick={() => update.mutate({ id: item.id, status: "in_progress" })}>
+                  <Play />
+                </IconAction>
               )}
               {item.status === "in_progress" && (
-                <button className="rounded p-1.5 text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800" onClick={() => update.mutate({ id: item.id, status: "queued" })} aria-label="Pause">
-                  <Pause className="size-3.5" />
-                </button>
+                <IconAction label="Pause" onClick={() => update.mutate({ id: item.id, status: "queued" })}>
+                  <Pause />
+                </IconAction>
               )}
-              <button className="rounded p-1.5 text-emerald-600 hover:bg-stone-100 dark:hover:bg-stone-800" onClick={() => setFinishing(!finishing)} aria-label="Finish">
-                <Check className="size-3.5" />
-              </button>
+              <IconAction label="Finish" onClick={() => setFinishing(!finishing)} className={cn(finishing && "bg-muted text-foreground")}>
+                <Check />
+              </IconAction>
             </>
           )}
           {item.status !== "suggested" && (
-            <button className="rounded p-1.5 text-stone-300 hover:text-red-500" onClick={() => update.mutate({ id: item.id, status: "dropped" })} aria-label="Drop">
-              <X className="size-3.5" />
-            </button>
+            <IconAction label="Drop" onClick={() => update.mutate({ id: item.id, status: "dropped" })} className="opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100">
+              <X />
+            </IconAction>
           )}
         </div>
       </div>
       {finishing && (
         <form
-          className="mt-2 flex gap-2 pl-7"
+          className="mt-3 ml-7 rounded-md border bg-card p-3"
           onSubmit={(e) => {
             e.preventDefault();
             update.mutate({ id: item.id, status: "done", ...(takeaway.trim() && { takeaway: takeaway.trim() }) });
             setFinishing(false);
           }}
         >
-          <div className="min-w-0 flex-1">
-            {item.checkQuestions.length > 0 && (
-              <ol className="mb-1.5 list-decimal space-y-0.5 pl-4 text-xs text-stone-600 dark:text-stone-300">
-                {item.checkQuestions.map((q, i) => <li key={i}>{q}</li>)}
+          {item.checkQuestions.length > 0 && (
+            <>
+              <p className="mb-1.5 text-xs font-medium text-muted-foreground">Check yourself</p>
+              <ol className="mb-3 list-decimal space-y-1 pl-4 text-[13px] text-foreground marker:text-muted-foreground">
+                {item.checkQuestions.map((q, i) => (
+                  <li key={i}>{q}</li>
+                ))}
               </ol>
-            )}
+            </>
+          )}
+          <div className="flex gap-2">
             <Input
               autoFocus
               placeholder={item.checkQuestions.length ? "Answer in your own words (optional)" : "One thing you'll remember (optional)"}
               value={takeaway}
               onChange={(e) => setTakeaway(e.target.value)}
             />
+            <Button type="submit" variant="primary">
+              Mark done
+            </Button>
           </div>
-          <Button type="submit" variant="primary" className="self-end">Done</Button>
         </form>
       )}
-      <ErrorNote error={update.error} />
+      {update.error && (
+        <div className="mt-2 ml-7">
+          <ErrorNote error={update.error} />
+        </div>
+      )}
     </li>
   );
 }
@@ -123,93 +211,154 @@ function TrackCard({ t, items }: { t: LearningResponse["overview"]["tracks"][num
   const session = queue.find((i) => i.status === "in_progress" && i.sessionGoal);
   const unlinked = queue.filter((i) => i.milestoneIndex === null || !t.roadmap[i.milestoneIndex]);
   const done = t.roadmap.filter((m) => m.done).length;
+  const full = queue.length >= 5;
   return (
-    <Card className="flex flex-col">
-      <div className="mb-1 flex items-start justify-between gap-2">
-        <h3 className="flex items-center gap-2 font-medium">
-          <GraduationCap className="size-4 text-violet-500" />
-          {t.title}
-        </h3>
-        <Badge tone={queue.length >= 5 ? "warn" : "neutral"}>{queue.length}/5 queued</Badge>
-      </div>
-      {t.why && <p className="mb-3 text-sm text-stone-600 dark:text-stone-400">{t.why}</p>}
-      {session && (
-        <div className="mb-3 rounded-[14px] bg-accent-soft px-3 py-2 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-950/40 dark:ring-amber-900">
-          <p className="mb-0.5 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.06em] text-amber-800 dark:text-amber-200">
-            <Target className="size-3" /> Session goal
-          </p>
-          <p className="text-sm text-stone-800 dark:text-stone-100">{session.sessionGoal}</p>
-          <p className="mt-0.5 truncate text-xs text-stone-500 dark:text-stone-400">{session.title}</p>
+    <section className="flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs">
+      <header className="flex items-start gap-3 px-5 pt-4 pb-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-sm font-semibold tracking-tight">{t.title}</h3>
+          {t.why && <p className="mt-0.5 text-[13px] text-muted-foreground">{t.why}</p>}
         </div>
-      )}
-      {t.roadmap.length > 0 && (
-        <div className="mb-3">
-          <div className="mb-1.5 flex items-center gap-2 text-xs text-stone-500">
-            <span className="tabular-nums">Roadmap {done}/{t.roadmap.length}</span>
-            <div className="h-1.5 flex-1 rounded-full bg-stone-100 dark:bg-stone-800">
-              <div className="h-1.5 rounded-full bg-violet-500" style={{ width: `${(done / t.roadmap.length) * 100}%` }} />
-            </div>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span>
+              <Badge tone={full ? "warn" : "neutral"} className="tabular">
+                {queue.length}/5 queued
+              </Badge>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{full ? "Queue is full: finish or drop something first" : "Up to 5 items queued per track"}</TooltipContent>
+        </Tooltip>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <UIButton variant="ghost" size="icon-xs" className="-mr-1 size-7 text-muted-foreground" aria-label={`${t.title} actions`}>
+              <MoreHorizontal />
+            </UIButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuItem onSelect={() => suggest.mutate()} disabled={suggest.isPending}>
+              <Sparkles /> Suggest next
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => pause.mutate()} disabled={pause.isPending}>
+              <Pause /> Pause track
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </header>
+
+      <div className="flex-1 space-y-4 px-5 pb-4">
+        {session && (
+          <div className="rounded-md border border-l-2 border-l-brand bg-muted/40 px-3 py-2.5">
+            <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Target className="size-3.5" /> Session goal
+            </p>
+            <p className="text-[13px] leading-relaxed text-foreground">{session.sessionGoal}</p>
+            <p className="mt-1 truncate text-xs text-muted-foreground">{session.title}</p>
           </div>
-          <ol className="space-y-1">
-            {t.roadmap.map((m, i) => {
-              const current = i === t.currentMilestone;
-              const mine = queue.filter((q) => q.milestoneIndex === i);
-              const counts = t.milestoneItems[i] ?? { open: 0, done: 0 };
-              const ready = current && counts.open === 0 && counts.done > 0;
-              return (
-                <li key={i} className={cn("rounded-[10px]", current && "bg-accent-soft/60 px-2 py-1.5 ring-1 ring-inset ring-amber-200/80 dark:bg-amber-950/30 dark:ring-amber-900")}>
-                  <div className="flex items-center gap-2">
-                    <button className="flex min-w-0 items-center gap-2 text-left text-sm" onClick={() => toggle.mutate({ i, done: m.done })} title={m.done ? "Reopen" : "Mark done"}>
-                      {m.done ? <Check className="size-3.5 shrink-0 text-emerald-600" /> : <Circle className={cn("size-3.5 shrink-0", current ? "text-accent" : "text-stone-300")} />}
-                      <span className={cn(m.done && "text-stone-400 line-through", current && "font-medium")}>{m.title}</span>
-                    </button>
-                    {current && <Badge tone="accent">Now</Badge>}
-                    {(counts.open > 0 || counts.done > 0) && (
-                      <span className="ml-auto shrink-0 text-xs tabular-nums text-stone-500">
-                        {counts.done} done{counts.open ? ` · ${counts.open} open` : ""}
-                      </span>
-                    )}
-                  </div>
-                  {ready && (
-                    <p className="mt-1 flex flex-wrap items-center gap-2 pl-5 text-xs text-stone-600 dark:text-stone-300">
-                      Everything for this milestone is finished.
-                      <Button size="sm" onClick={() => toggle.mutate({ i, done: false })}>Mark done</Button>
-                    </p>
-                  )}
-                  {current && !ready && mine.length === 0 && <p className="mt-0.5 pl-5 text-xs text-stone-500">Nothing queued for this milestone yet. Try Suggest next.</p>}
-                  {mine.length > 0 && <ul className="divide-y divide-stone-100 pl-5 dark:divide-stone-800">{mine.map((it) => <ItemRow key={it.id} item={it} />)}</ul>}
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      )}
-      <div className="border-t border-stone-100 pt-2 dark:border-stone-800">
-        {t.roadmap.length === 0 ? (
-          queue.length ? <ul className="divide-y divide-stone-100 dark:divide-stone-800">{queue.map((i) => <ItemRow key={i.id} item={i} />)}</ul> : <Empty>Queue empty.</Empty>
-        ) : unlinked.length ? (
-          <>
-            <p className="pt-1 text-[11px] font-medium uppercase tracking-[0.06em] text-stone-500">Not tied to a milestone</p>
-            <ul className="divide-y divide-stone-100 dark:divide-stone-800">{unlinked.map((i) => <ItemRow key={i.id} item={i} />)}</ul>
-          </>
-        ) : (
-          !queue.length && <Empty>Queue empty.</Empty>
         )}
+
+        {t.roadmap.length > 0 && (
+          <div>
+            <div className="mb-2 flex items-center gap-3">
+              <p className="text-xs font-medium text-muted-foreground">Roadmap</p>
+              <Progress value={(done / t.roadmap.length) * 100} className="h-1 flex-1 bg-muted [&>*]:bg-brand" aria-label="Milestones done" />
+              <span className="tabular font-mono text-xs text-muted-foreground">
+                {done}/{t.roadmap.length}
+              </span>
+            </div>
+            <ol className="space-y-0.5">
+              {t.roadmap.map((m, i) => {
+                const current = i === t.currentMilestone;
+                const mine = queue.filter((q) => q.milestoneIndex === i);
+                const counts = t.milestoneItems[i] ?? { open: 0, done: 0 };
+                const ready = current && counts.open === 0 && counts.done > 0;
+                return (
+                  <li key={i} className={cn("rounded-md px-2 py-1.5", current && "bg-muted/60")}>
+                    <div className="flex items-center gap-2">
+                      <button
+                        className="group/ms flex min-w-0 items-center gap-2.5 text-left text-sm"
+                        onClick={() => toggle.mutate({ i, done: m.done })}
+                        title={m.done ? "Reopen" : "Mark done"}
+                      >
+                        {m.done ? (
+                          <CircleCheck className="size-4 shrink-0 text-muted-foreground" />
+                        ) : current ? (
+                          <CircleDot className="size-4 shrink-0 text-brand" />
+                        ) : (
+                          <Circle className="size-4 shrink-0 text-muted-foreground/50 group-hover/ms:text-muted-foreground" />
+                        )}
+                        <span className={cn("truncate", m.done && "text-muted-foreground line-through decoration-muted-foreground/40", current && "font-medium")}>{m.title}</span>
+                      </button>
+                      {current && <Badge tone="accent">Now</Badge>}
+                      {(counts.open > 0 || counts.done > 0) && (
+                        <span className="tabular ml-auto shrink-0 text-xs text-muted-foreground">
+                          {counts.done} done{counts.open ? ` · ${counts.open} open` : ""}
+                        </span>
+                      )}
+                    </div>
+                    {ready && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-[26px] text-xs text-muted-foreground">
+                        Everything for this milestone is finished.
+                        <Button size="sm" className="h-7" onClick={() => toggle.mutate({ i, done: false })}>
+                          <Check /> Mark done
+                        </Button>
+                      </div>
+                    )}
+                    {current && !ready && mine.length === 0 && <p className="mt-0.5 pl-[26px] text-xs text-muted-foreground">Nothing queued for this milestone yet. Try Suggest next.</p>}
+                    {mine.length > 0 && (
+                      <ul className="mt-1 ml-[18px] divide-y divide-border/60">
+                        {mine.map((it) => (
+                          <ItemRow key={it.id} item={it} />
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
+
+        {t.roadmap.length === 0 ? (
+          queue.length ? (
+            <ul className="divide-y divide-border/60">
+              {queue.map((i) => (
+                <ItemRow key={i.id} item={i} />
+              ))}
+            </ul>
+          ) : (
+            <Empty icon={<Inbox />}>Queue empty.</Empty>
+          )
+        ) : unlinked.length ? (
+          <div>
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Not tied to a milestone</p>
+            <ul className="divide-y divide-border/60">
+              {unlinked.map((i) => (
+                <ItemRow key={i.id} item={i} />
+              ))}
+            </ul>
+          </div>
+        ) : (
+          !queue.length && <Empty icon={<Inbox />}>Queue empty.</Empty>
+        )}
+
+        {suggest.data && (
+          <p className="text-xs text-muted-foreground">{suggest.data.length ? `${suggest.data.length} new suggestions are waiting for your OK.` : "Nothing new worth adding right now."}</p>
+        )}
+        {(suggest.error || toggle.error || pause.error) && <ErrorNote error={suggest.error ?? toggle.error ?? pause.error} />}
       </div>
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-3 text-xs text-stone-500">
-        <Button size="sm" onClick={() => suggest.mutate()} loading={suggest.isPending} title="Searches the web for the next milestone; suggestions wait for your OK">
-          <Sparkles className="size-3.5" /> Suggest next
+
+      <footer className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-muted/30 px-5 py-2.5">
+        <Button size="sm" className="h-7 bg-card" onClick={() => suggest.mutate()} loading={suggest.isPending} title="Searches the web for the next milestone; suggestions wait for your OK">
+          {!suggest.isPending && <Sparkles />} Suggest next
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => pause.mutate()}>Pause track</Button>
-        <span className="ml-auto">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 text-xs text-muted-foreground [&>*+*]:before:mr-1.5 [&>*+*]:before:text-muted-foreground/50 [&>*+*]:before:content-['·']">
           <TrackRetention trackId={t.id} />
-          {t.backlog ? `${t.backlog} in backlog · ` : ""}
-          {t.lastProgressAt ? `progress ${relative(t.lastProgressAt)}` : "not started"}
-        </span>
-      </div>
-      {suggest.data && <p className="mt-2 text-xs text-stone-500">{suggest.data.length ? `${suggest.data.length} new suggestions above.` : "Nothing new worth adding right now."}</p>}
-      <ErrorNote error={suggest.error ?? toggle.error} />
-    </Card>
+          {t.backlog > 0 && <span>{t.backlog} in backlog</span>}
+          <span>{t.lastProgressAt ? `Progress ${relative(t.lastProgressAt)}` : "Not started"}</span>
+        </div>
+      </footer>
+    </section>
   );
 }
 
@@ -229,22 +378,101 @@ function NewTrack() {
       void qc.invalidateQueries();
     },
   });
-  if (!open) return <Button onClick={() => setOpen(true)}><Plus className="size-4" /> New track</Button>;
   return (
-    <Card className="mb-5">
-      <CardTitle>New learning track</CardTitle>
-      <p className="-mt-2 mb-3 text-xs text-stone-500">Tip: ask Steward in chat to draft a roadmap for you.</p>
-      <div className="grid gap-2 md:grid-cols-2">
-        <Input placeholder="What do you want to learn?" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <Input placeholder="Why does it matter?" value={why} onChange={(e) => setWhy(e.target.value)} />
-        <Textarea rows={4} className="md:col-span-2" placeholder={"Milestones, one per line\ne.g. Ownership & borrowing\nTraits & generics\nBuild a CLI"} value={milestones} onChange={(e) => setMilestones(e.target.value)} />
+    <>
+      <Button size="sm" variant="primary" onClick={() => setOpen(true)}>
+        <Plus /> New track
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>New learning track</DialogTitle>
+            <DialogDescription>Tip: ask Steward in chat to draft a roadmap for you.</DialogDescription>
+          </DialogHeader>
+          <form
+            id="new-track"
+            className="grid gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (title.trim()) create.mutate();
+            }}
+          >
+            <div className="grid gap-1.5">
+              <Label htmlFor="track-title">Topic</Label>
+              <Input id="track-title" placeholder="What do you want to learn?" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="track-why">Why it matters</Label>
+              <Input id="track-why" placeholder="Optional" value={why} onChange={(e) => setWhy(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="track-milestones">Milestones</Label>
+              <Textarea
+                id="track-milestones"
+                rows={5}
+                placeholder={"One per line, e.g.\nOwnership & borrowing\nTraits & generics\nBuild a CLI"}
+                value={milestones}
+                onChange={(e) => setMilestones(e.target.value)}
+              />
+            </div>
+            <ErrorNote error={create.error} />
+          </form>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" form="new-track" disabled={!title.trim()} loading={create.isPending}>
+              Create track
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Where learning stands: four figures in one bordered strip. */
+function Figures({ data }: { data: LearningResponse }) {
+  const { data: recall } = useRecall();
+  const tracks = data.overview.tracks;
+  const queued = tracks.reduce((n, t) => n + t.queued, 0);
+  const backlog = data.items.filter((i) => i.status === "backlog").length;
+  const milestones = tracks.reduce((n, t) => n + t.roadmap.length, 0);
+  const milestonesDone = tracks.reduce((n, t) => n + t.roadmap.filter((m) => m.done).length, 0);
+  const cell = "min-w-0 px-5 py-4";
+  const value = "tabular mt-1 text-2xl font-semibold tracking-tight";
+  const sub = "text-base font-normal text-muted-foreground";
+  const hint = "mt-0.5 truncate text-xs text-muted-foreground";
+  return (
+    <div className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border shadow-xs lg:grid-cols-4 [&>*]:bg-card">
+      <div className={cell}>
+        <p className="text-xs font-medium text-muted-foreground">Active tracks</p>
+        <p className={value}>
+          {tracks.length}
+          <span className={sub}> / 3</span>
+        </p>
+        <p className={hint}>{milestones ? `${milestonesDone} of ${milestones} milestones done` : "no roadmaps yet"}</p>
       </div>
-      <div className="mt-3 flex gap-2">
-        <Button variant="primary" onClick={() => create.mutate()} disabled={!title.trim()} loading={create.isPending}>Create</Button>
-        <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+      <div className={cell}>
+        <p className="text-xs font-medium text-muted-foreground">In queue</p>
+        <p className={value}>{queued}</p>
+        <p className={hint}>{backlog ? `${backlog} waiting in the backlog` : "backlog is clear"}</p>
       </div>
-      <ErrorNote error={create.error} />
-    </Card>
+      <div className={cell}>
+        <p className="text-xs font-medium text-muted-foreground">Finished this week</p>
+        <p className={value}>{data.overview.finishedThisWeek}</p>
+        <p className={hint}>{data.takeaways.length ? `${plural(data.takeaways.length, "takeaway")} saved` : "note a takeaway when you finish"}</p>
+      </div>
+      <div className={cell}>
+        <p className="text-xs font-medium text-muted-foreground">To review today</p>
+        <p className={value}>{recall ? recall.due.length : "—"}</p>
+        <p className={hint}>
+          {recall?.status.retention != null ? `${Math.round(recall.status.retention * 100)}% average recall` : recall?.status.total ? `${plural(recall.status.total, "card")}, none reviewed yet` : "no recall cards yet"}
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -272,80 +500,112 @@ export function Learning() {
     <>
       <PageHeader
         title="Learning"
-        subtitle="Up to 3 tracks, 5 items queued per track. Everything else waits in the backlog. Share any link to your Steward bot to save it."
+        subtitle="Up to 3 tracks and 5 queued items per track; everything else waits in the backlog. Share any link with Steward to save it."
         actions={<NewTrack />}
       />
 
-      <Card className="mb-5">
-        <form
-          className="flex flex-wrap gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (url.trim()) save.mutate();
-          }}
-        >
-          <div className="relative min-w-64 flex-[2]">
-            <Link2 className="absolute left-3 top-2.5 size-4 text-stone-400" />
-            <Input className="pl-9" placeholder="Paste a link (article, video, course, repo…)" value={url} onChange={(e) => setUrl(e.target.value)} />
-          </div>
-          <Input className="min-w-40 flex-1" placeholder="Why save it? (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
-          <Button variant="primary" type="submit" loading={save.isPending} disabled={!url.trim()}>Save</Button>
-        </form>
-        {save.data?.duplicate && <p className="mt-2 text-xs text-stone-500">Already saved.</p>}
-        <ErrorNote error={save.error} />
-      </Card>
+      <Figures data={data} />
+
+      <form
+        className="mb-6 flex flex-wrap items-center gap-2 rounded-lg border bg-card p-2 shadow-xs"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (url.trim()) save.mutate();
+        }}
+      >
+        <div className="relative min-w-64 flex-[2]">
+          <Link2 className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input className="border-transparent pl-9 shadow-none dark:bg-transparent" placeholder="Paste a link: article, video, course, repo…" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="Link" />
+        </div>
+        <div className="hidden h-5 w-px bg-border sm:block" aria-hidden />
+        <Input className="min-w-40 flex-1 border-transparent shadow-none dark:bg-transparent" placeholder="Why save it? (optional)" value={note} onChange={(e) => setNote(e.target.value)} aria-label="Note" />
+        <Button variant="primary" type="submit" loading={save.isPending} disabled={!url.trim()}>
+          Save link
+        </Button>
+      </form>
+      {(save.data?.duplicate || save.error) && (
+        <div className="-mt-4 mb-6">
+          {save.data?.duplicate && <p className="text-xs text-muted-foreground">Already saved.</p>}
+          <ErrorNote error={save.error} />
+        </div>
+      )}
 
       {suggested.length > 0 && (
-        <Card className="mb-5 ring-violet-200 dark:ring-violet-900">
-          <CardTitle icon={<Lightbulb className="size-4 text-violet-500" />}>Suggestions waiting for your OK</CardTitle>
-          <ul className="divide-y divide-stone-100 dark:divide-stone-800">{suggested.map((i) => <ItemRow key={i.id} item={i} />)}</ul>
+        <Card className="mb-6">
+          <CardTitle icon={<Lightbulb />} description="Found for your tracks. Nothing is queued until you accept it." action={<Badge tone="accent">{suggested.length}</Badge>}>
+            Suggestions waiting for your OK
+          </CardTitle>
+          <ul className="divide-y divide-border/60">
+            {suggested.map((i) => (
+              <ItemRow key={i.id} item={i} />
+            ))}
+          </ul>
         </Card>
       )}
 
       {active.length === 0 ? (
-        <Card className="mb-5">
-          <Empty>No learning tracks yet. Create one, or tell Steward “I want to learn Rust” and it will propose a roadmap.</Empty>
+        <Card className="mb-6">
+          <Empty icon={<GraduationCap />}>No learning tracks yet. Create one, or tell Steward “I want to learn Rust” and it will propose a roadmap.</Empty>
         </Card>
       ) : (
-        <div className="mb-5 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-          {active.map((t) => <TrackCard key={t.id} t={t} items={data.items} />)}
+        <div className="mb-6 grid items-start gap-6 lg:grid-cols-2">
+          {active.map((t) => (
+            <TrackCard key={t.id} t={t} items={data.items} />
+          ))}
         </div>
       )}
 
-      <div className="mb-5"><ReviewDeck /></div>
+      <div className="mb-6">
+        <ReviewDeck />
+      </div>
 
-      <div className="mb-5"><Sources tracks={data.tracks} /></div>
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Card>
-          <CardTitle icon={<Inbox className="size-4 text-stone-500" />} action={data.overview.staleBacklog ? <Badge tone="warn">{data.overview.staleBacklog} older than 30 days</Badge> : undefined}>
-            Backlog · {backlog.length}
+      <div className="mb-6 grid items-start gap-6 lg:grid-cols-3">
+        <Card className="min-w-0 lg:col-span-2">
+          <CardTitle
+            icon={<Inbox />}
+            description="Saved for later. Pick a track to queue an item."
+            action={
+              <>
+                {data.overview.staleBacklog > 0 && <Badge tone="warn">{data.overview.staleBacklog} older than 30 days</Badge>}
+                <Badge className="tabular">{backlog.length}</Badge>
+              </>
+            }
+          >
+            Backlog
           </CardTitle>
           {backlog.length ? (
-            <ul className="max-h-[28rem] divide-y divide-stone-100 overflow-y-auto dark:divide-stone-800">
-              {backlog.map((i) => <ItemRow key={i.id} item={i} showTrack tracks={data.tracks.filter((t) => t.status === "active")} />)}
+            <ul className="-mr-2 max-h-[28rem] divide-y divide-border/60 overflow-y-auto pr-2">
+              {backlog.map((i) => (
+                <ItemRow key={i.id} item={i} showTrack tracks={data.tracks.filter((t) => t.status === "active")} />
+              ))}
             </ul>
           ) : (
-            <Empty>Backlog is clear.</Empty>
+            <Empty icon={<Inbox />}>Backlog is clear.</Empty>
           )}
         </Card>
-        <Card>
-          <CardTitle icon={<BookOpen className="size-4 text-emerald-600" />}>Takeaways · {data.overview.finishedThisWeek} finished this week</CardTitle>
+        <Card className="min-w-0">
+          <CardTitle icon={<BookOpen />} action={<span className="tabular text-xs text-muted-foreground">{data.overview.finishedThisWeek} this week</span>}>
+            Takeaways
+          </CardTitle>
           {data.takeaways.length ? (
-            <ul className="space-y-3">
+            <ul className="divide-y divide-border/60">
               {data.takeaways.map((i) => (
-                <li key={i.id} className="text-sm">
-                  <p className="font-medium">{i.title}</p>
-                  <p className="text-stone-600 dark:text-stone-300">“{i.takeaway}”</p>
-                  {i.finishedAt && <p className="text-xs text-stone-400">{relative(i.finishedAt)}</p>}
+                <li key={i.id} className="py-3 first:pt-0 last:pb-0">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="min-w-0 truncate text-sm font-medium">{i.title}</p>
+                    {i.finishedAt && <span className="shrink-0 text-xs text-muted-foreground">{relative(i.finishedAt)}</span>}
+                  </div>
+                  <p className="mt-1.5 border-l-2 pl-3 text-[13px] leading-relaxed text-muted-foreground">{i.takeaway}</p>
                 </li>
               ))}
             </ul>
           ) : (
-            <Empty>Finish something and note one takeaway: it's how learning sticks.</Empty>
+            <Empty icon={<BookOpen />}>Finish something and note one takeaway: it's how learning sticks.</Empty>
           )}
         </Card>
       </div>
+
+      <Sources tracks={data.tracks} />
     </>
   );
 }
