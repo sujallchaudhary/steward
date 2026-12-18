@@ -64,6 +64,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## nod (WhatsApp pattern, no code)
 - The linked-device design (encrypted session in Postgres, single allowed number with LID resolution, dropping groups/status, backoff reconnects, time-boxed linking) follows nod's WhatsApp "linked" mode. Written independently.
 
-## Fraunces and Inter (fonts, used as-is)
-- Sources: https://github.com/undercasetype/Fraunces and https://github.com/rsms/inter, installed via Fontsource packages.
+## Inter and Geist Mono (fonts, used as-is)
+- Sources: https://github.com/rsms/inter and https://github.com/vercel/geist-font, installed via Fontsource packages.
 - License: SIL Open Font License 1.1. The fonts are bundled unmodified into the dashboard build.
+
+## shadcn/ui (components, copied and adapted)
+- Source: https://github.com/shadcn-ui/ui (added with the `shadcn` CLI into `apps/web/src/components/ui/`, plus the `cn` helper package). License: MIT.
+- Built on Radix UI primitives (https://github.com/radix-ui/primitives, MIT), cmdk (MIT) and sonner (MIT), used as dependencies.

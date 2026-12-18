@@ -1,15 +1,17 @@
 # Steward: brand guidelines
 
 ## Idea
-**The quiet hand.** A good chief of staff is calm, competent, warm and discreet. They notice what matters, prepare it, and get out of the way. Steward should feel like that: unhurried, precise and on your side. It is never loud, never a dashboard full of alarms, and never a guilt machine.
+**The quiet hand.** A good chief of staff is calm, competent and discreet. They notice what matters, prepare it, and get out of the way. Steward should feel like that: precise, unhurried and on your side. It is never loud, never a dashboard full of alarms, and never a guilt machine.
+
+The interface should read as serious professional software (in the family of Linear, Vercel and Stripe): neutral surfaces, exact type, one accent, no decoration without purpose.
 
 ## Personality → design decisions
 | Trait | Means in the UI |
 |---|---|
-| Calm | Warm paper surfaces, generous space, one accent colour, subtle motion |
-| Competent | Exact numbers, tabular figures, clear hierarchy, no decoration without purpose |
-| Warm | A soft serif for titles and the daily briefing; human copy ("Good afternoon") |
-| Discreet | Brass appears only for *now*, focus and things that need you; private data stays muted |
+| Calm | Neutral zinc surfaces, hairline borders, generous but dense-enough spacing, almost no motion |
+| Competent | Exact numbers in tabular figures, times in mono, clear hierarchy, tables where data is tabular |
+| Warm | Human copy ("Good afternoon", "Nothing needs you right now"), never cute visuals |
+| Discreet | Indigo appears only for *now*, active state, focus and primary data; private data stays muted |
 
 ## Voice
 - Short, direct, kind. "Nothing needs you right now." beats "No items found."
@@ -17,37 +19,29 @@
 - Never moralise about rest or leisure.
 
 ## Logo
-A monogram: a brass **S** traced as a ribbon with a key bow (the steward's key), on a deep ink tile. It's used at 28px in the app and as the favicon. The wordmark is "Steward" in Fraunces 600. Keep clear space equal to the bow's diameter.
+A solid tile (foreground colour) with three agenda bars: the day, in order; the shortest bar is indigo. Used at 28–32px in the sidebar and sign-in; the wordmark is "Steward" in Inter 600. Component: `Monogram` in `apps/web/src/components/ui.tsx`.
 
 ## Colour
-| Role | Light | Dark | Use |
-|---|---|---|---|
-| Paper (page) | `#FAF8F4` | `#101216` | App background |
-| Surface (card) | `#FFFFFF` | `#171A20` | Cards, panels |
-| Hairline | `#E6E1D7` | `rgba(255,255,255,.07)` | Borders, dividers |
-| Ink (text) | `#1E2129` | `#ECEAE4` | Primary text |
-| Muted text | `#5C5B58` | `#A7A399` | Secondary text |
-| **Ink navy** | `#1E2A44` | `#ECEAE4` (inverted) | Primary buttons, active states |
-| **Brass** | `#C08A2B` | `#D09E45` | *Now*, focus, attention, the logo |
-| Sage | `#3F7559` | `#6FA88A` | Done, healthy, good |
-| Amber/brass soft | `#F5EAD3` | `#45311A` | Highlights, "needs your OK" |
-| Clay | `#9C4336` | `#D06F5C` | Errors, overdue, failed |
-| Slate blue | `#3B5D86` | `#6690BD` | Info, calendar |
+Built on shadcn/ui CSS variables (`apps/web/src/index.css`), light and dark selected separately:
+- **Neutrals (zinc):** `background`, `card`, `muted`, `border`, `foreground`, `muted-foreground`. Panels are white (light) or near-black (dark) on the same background, separated by 1px borders, not shadows.
+- **Primary:** near-black in light, near-white in dark (buttons, user messages).
+- **Brand accent (indigo):** `brand`, `brand-soft`. Use sparingly: active nav, the "now" line, focus rings, links, the first chart series.
+- **Status:** `success`, `warning`, `danger`, `info`, always with a label or icon, as text on a `/10` tint (Badge) or a small dot (StatusDot). Never as big coloured cards.
+- **Charts:** the validated dataviz palette (`--series-1…5`, `--series-other` inside `.viz-root`), fixed slot order, never cycled.
 
-Neutrals are a warm-to-ink ramp (`stone-*` in Tailwind is redefined to it). Status colours always come with an icon or label, never colour alone.
-
-**Data visualisation** keeps the validated categorical slots from the dataviz system (`--series-1…5`): productive = slot 1, leisure = slot 2, neutral = slot 3. Text never takes a series colour.
+Don't use raw Tailwind palette steps or hex values in components; use the semantic classes.
 
 ## Typography
-- **Fraunces Variable** (display): page titles, the daily greeting, hero numbers. Weight 500–600, optical size auto, tracking -0.01em.
-- **Inter Variable** (UI): everything else. 14px base, 13px secondary, 11px labels (uppercase, +0.06em tracking).
-- Numbers: `tabular-nums` wherever values line up.
-- Both fonts are self-hosted (@fontsource), so the dashboard makes no third-party font requests.
+- **Inter Variable** for everything (no serif). 14px base; `text-sm` body, `text-xs text-muted-foreground` for meta, `text-xl font-semibold tracking-tight` page titles, `text-sm font-semibold` section titles.
+- **Geist Mono** for times, ids, commands and code. Numbers that line up use `.tabular`.
 
 ## Shape, depth, motion
-- Radius: 10px controls, 14px inner panels, 18px cards, full for badges and pills.
-- Depth: hairline borders plus one very soft shadow in light mode; borders only in dark mode.
-- Motion: 160–220ms, ease-out. Pages fade up 4px on enter. Nothing loops except the live indicator. Everything respects `prefers-reduced-motion`.
+- Radius 8px (`rounded-lg`) for panels, 6px (`rounded-md`) for controls and badges. No pills except dots.
+- Depth: 1px borders plus at most `shadow-xs`. No gradients, glows or blur except the sticky header.
+- Motion: 160ms fade-in on page change; hover states only. Respect reduced motion.
+
+## Components
+shadcn/ui primitives live in `apps/web/src/components/ui/` (Radix + Tailwind, added with `npx shadcn@latest add <name>`). App patterns (`PageHeader`, `Card` + `CardTitle`, `Badge`, `StatusDot`, `Stat`, `Empty`, `ErrorNote`) are in `apps/web/src/components/ui.tsx`. The app shell (sidebar, breadcrumbs, ⌘K command menu) is `Layout.tsx`. `Today.tsx` is the reference page.
 
 ## Tokens
-The machine-readable source is `apps/web/design-tokens.json`, implemented as CSS variables and Tailwind theme values in `apps/web/src/index.css`.
+`apps/web/design-tokens.json` mirrors the CSS variables for tools outside the app.
