@@ -24,6 +24,7 @@ import {
   completeMilestone,
   completeTask,
   answerMatter,
+  answerKeepInTouch,
   buildDayContext,
   createTask,
   formatLocalShort,
@@ -277,6 +278,9 @@ export async function handleButton(deps: ButtonDeps, data: string, at: Date): Pr
   } else if (kind === "dl" && ref && action) {
     // Deadline risk: dl:<task>:plan|move|drop
     toast = await deadlineButton(deps, ref, action, at);
+  } else if (kind === "pp" && ref && action) {
+    // Keep in touch: pp:<matter>:done|snooze|no (done logs contact with the person now).
+    toast = await answerKeepInTouch(deps.db, ref, action, at);
   } else if (kind === "f" && ref && action) {
     const minutes = Number(arg) || 30;
     const until = addMinutesTo(at, minutes);

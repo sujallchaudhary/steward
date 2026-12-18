@@ -51,3 +51,4 @@ export * from "./services/habits.ts";
 export * from "./services/routines.ts";
 export * from "./services/user-model.ts";
 export * from "./services/apps.ts";
+export * from "./services/people.ts";

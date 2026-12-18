@@ -3,7 +3,7 @@
  * Token refresh / invalid_grant handling follows nspady/google-calendar-mcp (MIT).
  */
 import { calendar_v3, calendar as googleCalendar } from "@googleapis/calendar";
-import { type DB, type CalendarEventInput, replaceCalendarWindow } from "@steward/core";
+import { type DB, type CalendarAttendee, type CalendarEventInput, replaceCalendarWindow } from "@steward/core";
 import { OAuth2Client } from "google-auth-library";
 import { youtube as googleYoutube, type youtube_v3 } from "@googleapis/youtube";
 import { isoDurationMinutes } from "./web.ts";
@@ -74,7 +74,31 @@ export async function listGoogleCalendars(c: GoogleConfig, store: IntegrationSto
   return (res.data.items ?? []).map((i) => ({ id: i.id!, summary: i.summaryOverride ?? i.summary ?? i.id!, primary: Boolean(i.primary) }));
 }
 
-function toEvent(calendarId: string, e: calendar_v3.Schema$Event): CalendarEventInput | null {
+/**
+ * Invitees for meeting prep and "last contact". The user's own entry keeps only self + their response
+ * (never their address); others get `internal` when they share the user's email domain. Rooms and
+ * other resources are left out. null = the event has no invitee list (a solo event).
+ */
+export function toAttendees(list: calendar_v3.Schema$EventAttendee[] | undefined): CalendarAttendee[] | null {
+  if (!list?.length) return null;
+  const selfDomain = list.find((a) => a.self)?.email?.split("@").pop()?.toLowerCase();
+  return list
+    .filter((a) => !a.resource)
+    .slice(0, 50)
+    .map((a): CalendarAttendee => {
+      if (a.self) return { self: true, ...(a.responseStatus && { responseStatus: a.responseStatus }) };
+      const email = a.email?.toLowerCase();
+      return {
+        ...(email && { email }),
+        ...(a.displayName && { name: a.displayName.slice(0, 120) }),
+        ...(a.organizer && { organizer: true }),
+        ...(selfDomain && email?.endsWith(`@${selfDomain}`) && { internal: true }),
+        ...(a.responseStatus && { responseStatus: a.responseStatus }),
+      };
+    });
+}
+
+export function toEvent(calendarId: string, e: calendar_v3.Schema$Event): CalendarEventInput | null {
   const allDay = Boolean(e.start?.date && !e.start?.dateTime);
   const start = e.start?.dateTime ?? (e.start?.date ? `${e.start.date}T00:00:00Z` : null);
   const end = e.end?.dateTime ?? (e.end?.date ? `${e.end.date}T00:00:00Z` : null);
@@ -89,6 +113,7 @@ function toEvent(calendarId: string, e: calendar_v3.Schema$Event): CalendarEvent
     allDay,
     busy: e.transparency !== "transparent",
     status: e.status ?? "confirmed",
+    attendees: toAttendees(e.attendees),
   };
 }
 

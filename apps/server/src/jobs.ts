@@ -24,8 +24,9 @@ import {
   morningBrief,
   observerTick,
   heartbeatTick,
+  type WebAccess,
 } from "@steward/brain";
-import { type DB, type Embedder, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
+import { type DB, type Embedder, backfillPeopleFromTasks, currentMode, getProfile, indexMemory, localDate, logNudge, maintainMemory, nudgeSent, pendingMemories, pruneActivity, shortId, storeDayReview } from "@steward/core";
 import { dueRecallCards, recallOffersOn, syncRecallCards } from "@steward/core";
 import { recallQuestion } from "./buttons.ts";
 import { runReminders } from "./reminders.ts";
@@ -95,6 +96,8 @@ export interface JobDeps {
   alerts?: Pick<Alerts, "raise" | "resolve">;
   /** Connected apps (mcp-client.ts): daily tool-list refresh. */
   apps?: { refreshAll(): Promise<{ ok: number; failed: number }> };
+  /** Exa search for meeting briefs (observer, people feature), when connected. */
+  web?: WebAccess;
 }
 
 /**
@@ -217,6 +220,8 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     await boss.schedule(QUEUES.userModel, `15 4 * * ${p.settings.weeklyReviewDay}`, null, { tz: p.timezone });
   };
   await applyRitualSchedules();
+  // People: a one-off list from names on promises and follow-ups, only while the list is empty.
+  await backfillPeopleFromTasks(deps.db, new Date(), { onlyIfEmpty: true }).catch((err) => log.warn({ err: String(err) }, "people backfill failed"));
   const work = (name: string, handler: () => Promise<unknown>) => boss.work(name, guardedJob(deps, name, handler));
   await boss.schedule(QUEUES.tick, "*/5 * * * *");
   await boss.schedule(QUEUES.schedules, "*/15 * * * *");
@@ -249,6 +254,7 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
       decider,
       notify: deps.notifier,
       log: (msg, data) => log.warn(data, msg),
+      web: deps.web,
     });
     if (report.due || report.sent.length) log.info(report, "observer tick");
     if (report.due) deps.onChange?.();

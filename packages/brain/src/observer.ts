@@ -38,6 +38,8 @@ import { memoryBlock } from "./context.ts";
 import type { Decider } from "./decider.ts";
 import { type LlmDeps, structured } from "./llm.ts";
 import { ROUTES, worstCaseUsd } from "./models.ts";
+import { BACKGROUND_WEB_ROUTE, PEOPLE_MATTER_TYPES, preparePeopleMatter } from "./people.ts";
+import type { WebAccess } from "./tools-web.ts";
 
 export interface Button {
   text: string;
@@ -54,10 +56,12 @@ export interface ObserverDeps extends LlmDeps {
   /** Separate allowance for background work, inside the overall daily cap. */
   proactiveBudgetUsd?: number;
   log?: (msg: string, data?: Record<string, unknown>) => void;
+  /** Exa search for meeting briefs (people.ts), when connected. */
+  web?: WebAccess;
 }
 
 /** Spend that counts against the proactive allowance. */
-export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect", "conversation_checkpoint", "day_summary", "reminder_prompt", "heartbeat", "routine_propose", "user_model"];
+export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect", "conversation_checkpoint", "day_summary", "reminder_prompt", "heartbeat", "routine_propose", "user_model", BACKGROUND_WEB_ROUTE];
 const SCREEN_THRESHOLD = 0.35;
 
 export interface TickReport {
@@ -80,6 +84,10 @@ export function buttonsFor(m: Pick<Matter, "id" | "type" | "taskId">): Button[][
   // Deadline risk acts on the task (buttons.ts `dl:`): plan it, move the deadline, or drop it.
   const dl = (text: string, action: string): Button => ({ text, data: `dl:${m.taskId!.slice(0, 8)}:${action}` });
   if (m.type === "deadline_risk" && m.taskId) return [[dl("📅 Plan it", "plan"), dl("➡ Deadline +1 day", "move"), dl("🗑 Drop", "drop")]];
+  // Keep in touch acts on the person (buttons.ts `pp:`): Done logs contact now.
+  const pp = (text: string, action: string): Button => ({ text, data: `pp:${id}:${action}` });
+  if (m.type === "keep_in_touch") return [[pp("✅ Done", "done"), pp("⏰ In a week", "snooze"), pp("🙅 Not useful", "no")]];
+  if (m.type === "meeting_prep") return [[b("👍 Thanks", "ok"), b("🙅 Not useful", "no")]];
   switch (m.type) {
     case "free_gap":
       return [[b("▶ Start focus", "focus"), b("☕ Break", "break"), b("🙅 Not now", "no")]];
@@ -217,7 +225,9 @@ export async function observerTick(deps: ObserverDeps, now = (deps.now ?? (() =>
       }
 
       // 6. Prepare the actual work, and let the model veto routine interruptions.
-      const out = await prepare(deps, ctx, m);
+      const out = PEOPLE_MATTER_TYPES.has(m.type)
+        ? await preparePeopleMatter({ ...deps, proactiveRoutes: PROACTIVE_ROUTES }, ctx, m)
+        : await prepare(deps, ctx, m);
       await setPrepared(db, m.id, out.prepared);
       if (!out.interrupt) {
         await holdMatter(db, m.id, new Date(now.getTime() + 86_400_000));

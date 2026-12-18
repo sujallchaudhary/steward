@@ -72,8 +72,8 @@ async function checkBudget(deps: WebDataDeps, now: Date) {
   }
 }
 
-const record = (db: DB, model: string, costUsd: number) =>
-  recordUsage(db, { route: "web", model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd });
+const record = (db: DB, model: string, costUsd: number, route = "web") =>
+  recordUsage(db, { route, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd });
 
 /** A readable error for the user from a vendor's HTTP status. */
 function vendorError(vendor: string, status: number, body: string): WebDataError {
@@ -95,7 +95,7 @@ export function createWebData(deps: WebDataDeps) {
     available: () => ({ search: Boolean(deps.exa().apiKey), read: Boolean(deps.firecrawl().apiKey) || !isFirecrawlCloud(deps.firecrawl().baseUrl) }),
 
     /** Exa search: up to `numResults` pages with short highlights (no full text, to keep tokens low). */
-    async search(query: string, opts: { numResults?: number; includeDomains?: string[]; recentDays?: number } = {}): Promise<WebSearchResult[]> {
+    async search(query: string, opts: { numResults?: number; includeDomains?: string[]; recentDays?: number; route?: string } = {}): Promise<WebSearchResult[]> {
       const key = deps.exa().apiKey;
       if (!key) throw new WebDataError("Web search isn't connected. Add an Exa API key in the dashboard: Connectors → Exa.");
       const at = now();
@@ -126,7 +126,8 @@ export function createWebData(deps: WebDataDeps) {
         costDollars?: { total?: number };
       };
       // Exa reports an estimated cost per request; fall back to its list price (auto search + highlights).
-      await record(deps.db, "exa", json.costDollars?.total ?? 0.007 + 0.001 * (json.results?.length ?? 0));
+      // Background lookups (meeting prep) pass their own route so they count against the background allowance.
+      await record(deps.db, "exa", json.costDollars?.total ?? 0.007 + 0.001 * (json.results?.length ?? 0), opts.route);
       return (json.results ?? []).map((r) => ({
         title: r.title?.trim() || r.url,
         url: r.url,

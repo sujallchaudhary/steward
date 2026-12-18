@@ -18,6 +18,8 @@ import {
   createGoal,
   createNote,
   createTask,
+  createPerson,
+  touchPerson,
   createTrack,
   ingestBlocks,
   localDate,
@@ -126,10 +128,18 @@ await savePlan(db, DAY, {
 });
 await upsertCalendarEvents(db, [
   { id: "p:standup", calendarId: "primary", summary: "Team standup", start: at("10:00"), end: at("10:30") },
-  { id: "p:lunch", calendarId: "primary", summary: "Lunch with Arjun", start: at("13:00"), end: at("14:00") },
-  { id: "p:review", calendarId: "primary", summary: "Design review", start: at("16:00"), end: at("17:00") },
-  { id: "p:1on1", calendarId: "primary", summary: "1:1 with Maya", start: at("11:00", 1), end: at("11:30", 1) },
+  { id: "p:lunch", calendarId: "primary", summary: "Lunch with Arjun", start: at("13:00"), end: at("14:00"), attendees: [{ self: true }, { email: "arjun@gmail.com", name: "Arjun" }] },
+  { id: "p:review", calendarId: "primary", summary: "Design review", start: at("16:00"), end: at("17:00"), attendees: [{ self: true }, { email: "priya@acme.com", name: "Priya Sharma" }, { email: "dev@acme.com" }] },
+  { id: "p:1on1", calendarId: "primary", summary: "1:1 with Maya", start: at("11:00", 1), end: at("11:30", 1), attendees: [{ self: true }, { email: "maya@studio.io", name: "Maya", internal: true }] },
 ]);
+// People (light CRM): cadences, birthdays, last contact.
+await createPerson(db, { name: "Priya Sharma", aliases: ["Priya"], relationship: "client at Acme", emails: ["priya@acme.com"], cadence: "every 2 weeks" }, at("09:00", -40));
+await touchPerson(db, "Priya", at("15:00", -9), "calendar");
+await createPerson(db, { name: "Asha Rao", aliases: ["Mom"], relationship: "mother", cadence: "weekly", birthday: localDate(new Date(START.getTime() + 3 * 86_400_000), TZ).slice(5) }, at("09:00", -60));
+await touchPerson(db, "Mom", at("19:00", -10), "chat");
+await createPerson(db, { name: "Arjun", relationship: "college friend", cadence: "monthly", emails: ["arjun@gmail.com"] }, at("09:00", -50));
+await touchPerson(db, "Arjun", at("20:00", -12), "chat");
+await createPerson(db, { name: "Maya Chen", aliases: ["Maya"], relationship: "manager", emails: ["maya@studio.io"] }, at("09:00", -30));
 // Today's timetable, built the way the morning brief does (from 08:30, so the whole day shows).
 {
   const ctx = await buildDayContext(db, at("08:30"));

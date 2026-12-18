@@ -12,7 +12,7 @@ export interface WebAccess {
   available: () => { search: boolean; read: boolean };
   search: (
     query: string,
-    opts?: { numResults?: number; includeDomains?: string[]; recentDays?: number },
+    opts?: { numResults?: number; includeDomains?: string[]; recentDays?: number; /** Usage route for the cost (default "web"). */ route?: string },
   ) => Promise<Array<{ title: string; url: string; publishedDate?: string; highlights: string[] }>>;
   read: (url: string) => Promise<{ url: string; title?: string; markdown: string; truncated: boolean }>;
 }
