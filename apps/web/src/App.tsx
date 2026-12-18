@@ -19,10 +19,13 @@ import { Time } from "./pages/Time.tsx";
 import { Today } from "./pages/Today.tsx";
 // Recharts is heavy: load the Usage page on demand.
 const Usage = lazy(() => import("./pages/Usage.tsx").then((m) => ({ default: m.Usage })));
+// The full-page chat (AI Elements + markdown renderer) is also loaded on demand.
+const ChatPage = lazy(() => import("./pages/Chat.tsx").then((m) => ({ default: m.ChatPage })));
 const Review = lazy(() => import("./pages/Review.tsx").then((m) => ({ default: m.Review })));
 
 const PAGES: Record<string, React.ComponentType> = {
   "/": Today,
+  "/chat": ChatPage,
   "/tasks": Tasks,
   "/goals": Goals,
   "/people": People,

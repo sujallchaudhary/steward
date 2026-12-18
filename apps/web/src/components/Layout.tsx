@@ -12,6 +12,7 @@ import {
   Inbox,
   ListChecks,
   LogOut,
+  MessageSquare,
   Monitor,
   Moon,
   Plug,
@@ -62,6 +63,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     label: null,
     items: [
       { href: "/", label: "Today", icon: CalendarCheck },
+      { href: "/chat", label: "Chat", icon: MessageSquare },
       { href: "/inbox", label: "Inbox", icon: Inbox },
     ],
   },

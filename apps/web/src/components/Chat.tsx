@@ -26,7 +26,7 @@ function dayLabel(iso: string) {
 const SUGGESTIONS = ["I lost the morning, replan my day", "I'm free for 40 minutes, low energy", "What was that AI tutor idea?"];
 
 /** 👍/👎 on one of Steward's replies (stored on the turn's trace); 👎 asks for an optional note. */
-function FeedbackBar({ m }: { m: ChatMessage & { traceId: string } }) {
+export function FeedbackBar({ m }: { m: ChatMessage & { traceId: string } }) {
   const qc = useQueryClient();
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState(m.feedbackNote ?? "");

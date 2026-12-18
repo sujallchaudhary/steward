@@ -5,6 +5,9 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Streamdown (markdown in the chat) ships Tailwind classes: let Tailwind see them. */
+@source "../../../node_modules/streamdown/dist/*.js";
+
 /*
  * Steward design system (docs/brand-guidelines.md): shadcn/ui tokens on a neutral zinc base,
  * a near-black primary, and one indigo brand accent used sparingly (focus, active nav, "now",

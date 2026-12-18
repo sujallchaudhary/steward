@@ -68,6 +68,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - Sources: https://github.com/rsms/inter and https://github.com/vercel/geist-font, installed via Fontsource packages.
 - License: SIL Open Font License 1.1. The fonts are bundled unmodified into the dashboard build.
 
+## AI Elements (chat components, copied and adapted)
+- Source: https://github.com/vercel/ai-elements (added with the `ai-elements` / shadcn CLI into `apps/web/src/components/ai-elements/`). License: Apache-2.0, Copyright 2023 Vercel, Inc.
+- Used for the full-page chat (`apps/web/src/pages/Chat.tsx`). Adapted: `message.tsx` loads only the code-highlighting markdown plugin. Dependencies used as-is: streamdown and @streamdown/code (Apache-2.0, Vercel), use-stick-to-bottom (MIT), motion (MIT), nanoid (MIT).
+
 ## shadcn/ui (components, copied and adapted)
 - Source: https://github.com/shadcn-ui/ui (added with the `shadcn` CLI into `apps/web/src/components/ui/`, plus the `cn` helper package). License: MIT.
 - Built on Radix UI primitives (https://github.com/radix-ui/primitives, MIT), cmdk (MIT) and sonner (MIT), used as dependencies.

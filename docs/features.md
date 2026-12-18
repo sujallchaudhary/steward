@@ -161,7 +161,7 @@ Steward keeps a light list of the people in your life: how you know them, how of
 
 ### Connected apps
 
-Add an app's remote MCP server URL with a token or header under Connectors. Steward lists its tools and marks each as read or write; you can switch tools off or mark one as read-only. In chat, Steward reads directly (results treated as untrusted) and asks before any change: nothing changes until you approve the exact call. Writes are off per app until you allow them. With many tools only the first 30 load per chat message unless you raise the limit or turn on deferred tools. Servers that only support OAuth sign-in, and app events, aren't supported yet.
+Add an app's remote MCP server URL with a token or header under Connectors. Steward lists its tools and marks each as read or write; you can switch tools off or mark one as read-only. In chat, Steward reads directly (results treated as untrusted) and asks before any change: nothing changes until you approve the exact call. Writes are off per app until you allow them. With many tools only the first 30 load per chat message unless you raise the limit or turn on deferred tools. Apps you sign in to (Notion, Linear…) use **OAuth**: choose "OAuth sign-in", press Sign in, approve on the app's own page, and you're back on Connectors with its tools listed. Steward registers itself automatically where the app allows it; otherwise create an OAuth app in the app's developer settings with the return address `<PUBLIC_URL>/connectors/mcp/callback` and enter its client ID (and secret). Tokens are stored encrypted on your server and renewed automatically; if an app revokes access, the connection asks you to sign in again. App events aren't supported yet.
 
 ### Photos
 
@@ -194,5 +194,8 @@ Create the token under **Connectors → Claude Code & Claude Desktop (MCP)**. To
 - **Never exposed over MCP:** memory and Manual of Me edits, notes, profile updates, calendar proposals and focus blocks, approval decisions, spending limits, sign-in links, memory restore and rituals. These need grounding in your own words in your own conversation, and an MCP client (a coding agent reading repos and web pages) can't vouch for that.
 
 ## Dashboard
+
+The **Chat** page (`/chat`) is a full-screen version of the conversation (the same thread as Telegram and WhatsApp), built on Vercel's AI Elements: markdown replies, photos by attach, paste or drag and drop, copy and 👍/👎 on every reply.
+
 
 `apps/web` (Vite, React, Tailwind). Pages: **Today** (briefing, plan, timetable, actual-vs-plan, "got 30 minutes?", conversation), **Tasks**, **Goals**, **Weekly review**, **Learning**, **Second brain**, **Memory**, **Time**, **Proactive inbox**, **Usage & audit** (spend by job against the cap, cost per message, prompt-cache reads vs writes, 👍/👎 counts, every tool call), **Connectors** and **Settings**. It updates live over server-sent events, including messages Steward sends on its own. Every reply is traced (tools, tokens, cost, time); rate replies 👍/👎 in the dashboard conversation, and turn a bad one into an eval scenario with `npm run eval:from-trace -- <traceId>`. Connectors → Claude → **Chat model** picks Best (Opus 5.5), Balanced (Sonnet 5.5, about half the cost) or Economy (Haiku 5.5), with pass rates from your own `npm run eval` runs; the Usage page shows cost per message by model and this week against last. Light and dark themes; fonts are self-hosted, so the dashboard makes no third-party requests. Visual identity: [brand-guidelines.md](brand-guidelines.md).
