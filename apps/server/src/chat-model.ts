@@ -33,19 +33,24 @@ export function evalResults(file: URL | string = BASELINE): Record<string, EvalR
   }
 }
 
-export function chatModelView(config: RuntimeConfig, results: Record<string, EvalResult> = evalResults()) {
-  const provider = config.get("claude").provider;
-  const chat = config.get("chat");
+export function chatModelView(
+  config: RuntimeConfig,
+  results: Record<string, EvalResult> = evalResults(),
+  /** The active selection (model-connections.ts); absent = the legacy `claude` / `chat` settings. */
+  active?: { model: string; locked: boolean; applies: boolean; provider: string },
+) {
+  const provider = active?.provider ?? config.get("claude").provider;
+  const chat = { ...config.get("chat"), ...(active && { model: active.model }) };
   const field = config.view().chat;
   const src = (key: string) => field.find((f) => f.key === key);
   return {
     provider,
     /** The choice applies only on Claude providers; others use their main model. */
-    applies: provider === "anthropic" || provider === "bedrock",
+    applies: active?.applies ?? (provider === "anthropic" || provider === "bedrock"),
     /** Tool search runs only on the Claude API (see ProviderInfo.toolSearch). */
     deferAvailable: provider === "anthropic",
     model: chat.model,
-    modelLocked: src("model")?.source === "env",
+    modelLocked: active?.locked ?? src("model")?.source === "env",
     deferTools: chat.deferTools === "on",
     deferLocked: src("deferTools")?.source === "env",
     env: { model: "STEWARD_CHAT_MODEL", deferTools: "STEWARD_DEFER_TOOLS" },

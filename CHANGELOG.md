@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Semantic memory: choose any embedding model from a built-in catalog with prices (Voyage 4 / 3.5, OpenAI text-embedding-3, Gemini Embedding, Mistral Codestral Embed / Mistral Embed, Cohere Embed v4, Jina v3–v5, Amazon Titan v2 and Cohere on Bedrock, Fireworks, Ollama models such as nomic-embed-text, or your own OpenAI-compatible server). Fixed-size models (1024-dim and others) are supported alongside 512-dim ones. Switching model re-indexes in the background with progress on the card; embedding spend is recorded and counts toward the background allowance.
 - Voice notes: more transcription providers with catalog prices per minute: Deepgram Nova-3, ElevenLabs Scribe, Mistral Voxtral, Gemini and AssemblyAI, alongside OpenAI, Groq and your own server.
 - Embeddings and voice can reuse the API key of a model connection for the same provider; your own key still wins.
+- Connectors → Models (nod-style): 25 providers (Anthropic, OpenAI, Gemini, OpenRouter, Bedrock, Groq, DeepSeek, Mistral, xAI, Together, Fireworks, Cerebras, Moonshot, Z.AI, MiniMax, NVIDIA, Hugging Face, Vercel AI Gateway, Vertex AI, Azure OpenAI, Cloudflare Workers AI and AI Gateway, Baseten, Ollama, OpenAI-compatible) with every model and price pre-loaded; pick a provider, paste a key, choose a model. Several connections, one selection (main + fast model). Account model lists where the API offers one, key-format mismatch hints, a 20-second check on selection (and at startup) that shows the provider's own reason and offers the connection's smaller model when the chosen one fails; a 429 rate limit isn't a failure, a used-up quota is. API: `/api/models` (catalog, connections, reload, select, check, key-hint, decisions).
+- Decision model is now a choice: Nace Drex, or any fast model from any connection (Groq, Gemini Flash-Lite, GPT mini, Haiku, a local model). The no-free-text rule applies to every decider path.
 
 ### Changed
 - Google sign-in `state` is now random and single use (15 minutes) instead of a signed token, and a sign-in remembers which OAuth client made it: switching between the built-in and your own client asks you to sign in again instead of failing later.
@@ -22,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The installer pins the newest release (`STEWARD_VERSION=vX.Y.Z`) instead of `latest`, and re-running it or `steward update` with no version moves to the newest release (`steward update` now rolls back if the new version isn't healthy).
 - Release images know their version (`STEWARD_BUILD_VERSION`, from the tag).
 - Voice notes: OpenAI's default transcription model is now `gpt-transcribe` (OpenAI retires `whisper-1` and `gpt-4o-*-transcribe` on 2027-02-26). A saved model keeps working. The price per minute now defaults to the catalog price (a price you saved still applies).
+- Spend estimates price every call from the bundled catalog (or the account list, e.g. OpenRouter), for any provider; the manual input/output price fields are gone (custom prices remain for Ollama / OpenAI-compatible models the catalog doesn't know).
+- Existing AI settings (the `claude` section and the chat model) migrate on first start into a connection plus the same selection; nothing changes for current users. Env vars still work and show as read-only connections; `STEWARD_PROVIDER` accepts any catalog provider id. `PUT /api/config/claude` now answers 410 (moved to `/api/models`).
 
 ## [0.2.0] - 2026-12-19
 

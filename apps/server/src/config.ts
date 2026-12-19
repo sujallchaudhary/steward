@@ -130,6 +130,9 @@ export const SECTIONS = {
     },
     { key: "chatId", label: "Linked chat", type: "number", env: "TELEGRAM_ALLOWED_CHAT_ID", internal: true, schema: z.number().int() },
   ],
+  // ---- Legacy AI provider settings. Since Connectors → Models (model-connections.ts) these are read
+  // once at boot and migrated into a model connection + selection; env vars here still define the
+  // server-managed ("lockedByEnv") connection. PUT /api/config/claude is refused (410).
   claude: [
     {
       key: "provider",
@@ -187,25 +190,6 @@ export const SECTIONS = {
       help: "Ollama: http://localhost:11434/v1 (from Docker: http://host.docker.internal:11434/v1). Other APIs: their OpenAI-compatible endpoint.",
       showIf: { key: "provider", in: ["ollama", "openai-compatible"] },
       schema: z.string().trim().url("enter a full URL like http://localhost:11434/v1"),
-    },
-    {
-      key: "inputPricePerM",
-      label: "Input price (USD per million tokens)",
-      type: "number",
-      env: "STEWARD_INPUT_PRICE_PER_M",
-      default: 0,
-      help: "From your provider's pricing page, so the daily spending cap works. Leave 0 for local models.",
-      showIf: OTHER_IF,
-      schema: z.number().min(0).max(1000),
-    },
-    {
-      key: "outputPricePerM",
-      label: "Output price (USD per million tokens)",
-      type: "number",
-      env: "STEWARD_OUTPUT_PRICE_PER_M",
-      default: 0,
-      showIf: OTHER_IF,
-      schema: z.number().min(0).max(1000),
     },
     {
       key: "images",
@@ -597,8 +581,6 @@ export interface SectionValues {
     fastModel?: string;
     providerApiKey?: string;
     baseUrl?: string;
-    inputPricePerM: number;
-    outputPricePerM: number;
     images: "on" | "off";
     anthropicApiKey?: string;
     awsRegion?: string;
@@ -753,6 +735,16 @@ export class RuntimeConfig {
         });
     }
     return out;
+  }
+
+  /** Values saved from the dashboard only (no env, no defaults), including keys no longer in SECTIONS. */
+  storedValues(section: Section): Record<string, FieldValue> {
+    return { ...(this.stored.get(section) ?? {}) };
+  }
+
+  /** The raw environment value of a field (its env var or aliases), if set. */
+  envValue(section: Section, key: string): FieldValue | undefined {
+    return this.fromEnv(this.def(section, key));
   }
 
   /**

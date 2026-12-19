@@ -1274,3 +1274,46 @@ export const people = pgTable(
   },
   (t) => [index("people_archived_idx").on(t.archivedAt)],
 );
+
+// ---------- Model connections (Connectors → Models; apps/server/src/model-connections.ts) ----------
+export const MODEL_CONNECTION_STATUSES = ["unchecked", "checking", "ok", "error", "needs_key"] as const;
+export type ModelConnectionStatus = (typeof MODEL_CONNECTION_STATUSES)[number];
+/** A model as listed for a connection (the account list merged with catalog prices, or the catalog). */
+export interface ModelCacheEntry {
+  id: string;
+  name: string;
+  input: Array<"text" | "image">;
+  reasoning: boolean;
+  contextWindow: number | null;
+  maxOutput: number | null;
+  price: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null;
+  free?: boolean;
+  recommended?: "main" | "fast";
+}
+
+/**
+ * One saved provider account (an API key, a server address…). Several may exist; the active
+ * selection (main + fast model, same connection) lives in the `models` integration row. Fields,
+ * secrets included, are encrypted with APP_SECRET by the server. Removal sets `removed_at`.
+ */
+export const modelConnections = pgTable(
+  "model_connections",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Catalog provider id (packages/brain/src/catalog/providers.ts). */
+    provider: text("provider").notNull(),
+    label: text("label").notNull(),
+    /** Encrypted JSON of every field value (apiKey, baseUrl, region…). Never returned by the API. */
+    fieldsEnc: text("fields_enc"),
+    status: text("status", { enum: MODEL_CONNECTION_STATUSES }).notNull().default("unchecked"),
+    /** The provider's own reason for the last failure, secrets redacted. */
+    error: text("error"),
+    checkedAt: ts("checked_at"),
+    modelsCache: jsonb("models_cache").$type<ModelCacheEntry[]>().notNull().default([]),
+    modelsSource: text("models_source", { enum: ["account", "catalog"] }).notNull().default("catalog"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    removedAt: ts("removed_at"),
+  },
+  (t) => [index("model_connections_removed_idx").on(t.removedAt)],
+);

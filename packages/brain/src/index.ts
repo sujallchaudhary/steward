@@ -12,6 +12,7 @@ export * from "./classify.ts";
 export * from "./learning.ts";
 export * from "./review.ts";
 export * from "./provider.ts";
+export * from "./catalog/providers.ts";
 export * from "./discovery.ts";
 export * from "./reflect.ts";
 export * from "./tools-ops.ts";

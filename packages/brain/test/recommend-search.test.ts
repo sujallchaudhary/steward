@@ -52,7 +52,7 @@ function aiClient(out: unknown = { candidates }) {
       },
     },
     provider: { kind: "openai", label: "OpenAI · m", webSearch: false, serverFallbacks: false },
-    ai: { model: (tier: "main" | "fast") => (tier === "fast" ? fast : main), modelIds: { main: "m", fast: "f" }, price: { inputPerM: 2, outputPerM: 8 } },
+    ai: { model: (tier: "main" | "fast") => (tier === "fast" ? fast : main), modelIds: { main: "m", fast: "f" }, prices: { main: { input: 2, output: 8 }, fast: { input: 2, output: 8 } } },
   } as unknown as ClaudeClient;
   return { client, main, fast };
 }

@@ -211,7 +211,7 @@ function aiClient(main: MockLanguageModelV4, fast: MockLanguageModelV4, vision?:
       },
     },
     provider: { kind: "ollama", label: "Ollama (local) · llama3.3", webSearch: false, serverFallbacks: false, ...(vision === false && { vision }) },
-    ai: { model: (tier) => (tier === "fast" ? fast : main), modelIds: { main: "main", fast: "fast" }, price: { inputPerM: 0, outputPerM: 0 } },
+    ai: { model: (tier) => (tier === "fast" ? fast : main), modelIds: { main: "main", fast: "fast" }, prices: { main: { input: 0, output: 0 }, fast: { input: 0, output: 0 } } },
   };
 }
 

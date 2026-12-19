@@ -31,7 +31,7 @@ function mockClient(main: MockLanguageModelV4, fast = main): ClaudeClient {
       },
     },
     provider: { kind: "openai", label: "OpenAI · test-model", webSearch: false, serverFallbacks: false },
-    ai: { model: (tier) => (tier === "fast" ? fast : main), modelIds: { main: "test-main", fast: "test-fast" }, price: { inputPerM: 2, outputPerM: 8 } },
+    ai: { model: (tier) => (tier === "fast" ? fast : main), modelIds: { main: "test-main", fast: "test-fast" }, prices: { main: { input: 2, output: 8 }, fast: { input: 2, output: 8 } } },
   };
 }
 

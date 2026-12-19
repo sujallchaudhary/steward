@@ -62,7 +62,7 @@ describe("runtime config", () => {
     await expect(cfg.update("claude", { provider: "openai" })).rejects.toThrow(/model id/);
     await expect(cfg.update("claude", { provider: "openai-compatible", model: "deepseek-chat" })).rejects.toThrow(/base URL/);
     await cfg.update("claude", { provider: "ollama", model: "llama3.3", baseUrl: "http://localhost:11434/v1" });
-    expect(cfg.get("claude")).toMatchObject({ provider: "ollama", model: "llama3.3", inputPricePerM: 0 });
+    expect(cfg.get("claude")).toMatchObject({ provider: "ollama", model: "llama3.3" });
     expect(cfg.view().claude.find((f) => f.key === "model")?.showIf?.in).toContain("ollama");
     await cfg.update("claude", { provider: "anthropic", model: null, baseUrl: null });
   });

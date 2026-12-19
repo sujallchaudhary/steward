@@ -182,10 +182,12 @@ import { mountSetupRoutes } from "./setup.ts";
 import { type UpdateChecker, mountUpdateRoutes } from "./updates.ts";
 import { type SemanticIndexer, describeVoice, mountAiModelRoutes } from "./ai-models.ts";
 import type { KeySource } from "./integrations/key-source.ts";
+import { ModelsError, type ModelsManager } from "./model-connections.ts";
+import { modelsApi } from "./models-http.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
-  claude: { label: string; ready: boolean; error?: string; research: boolean };
+  claude: { label: string; ready: boolean; error?: string; research: boolean; /** Provider id of the selection (catalog id). */ kind?: string };
   /** `label`: provider · model, e.g. "OpenAI · text-embedding-3-small". */
   embeddings: { model: string | null; label?: string; error?: string };
   telegram: TelegramStatus;
@@ -245,6 +247,8 @@ export interface HttpDeps {
   keySource?: KeySource;
   /** Semantic-memory indexing (progress and "re-index now" on the Connectors page). */
   semanticIndexer?: SemanticIndexer;
+  /** Model connections, selection and decision model (/api/models). */
+  models?: ModelsManager;
   now?: () => Date;
 }
 
@@ -311,10 +315,10 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       detail: !claude
         ? "Configured on the server"
         : !claude.ready
-          ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
-          : claude.label.startsWith("Amazon Bedrock")
+          ? (claude.error ?? "Connect an AI model under Models.")
+          : (claude.kind ?? (claude.label.startsWith("Amazon Bedrock") ? "bedrock" : claude.label.startsWith("Claude API") ? "anthropic" : "other")) === "bedrock"
             ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`
-            : claude.label.startsWith("Claude API")
+            : (claude.kind ?? (claude.label.startsWith("Claude API") ? "anthropic" : "other")) === "anthropic"
               ? "Ready."
               : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`,
     },
@@ -496,6 +500,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+    if (err instanceof ModelsError) return c.json({ error: err.message, ...err.extra }, err.status);
     if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof ImageError || err instanceof RoutineError || err instanceof PeopleError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     // Something the user can fix in Connectors (e.g. recommendations without a web search connected).
@@ -1247,8 +1252,12 @@ export function createHttpApp(deps: HttpDeps) {
 
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => c.json(await connectorList(deps, now())));
-  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()) });
+  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()), ...(deps.models && { aiReady: () => deps.models!.ready() }) });
   if (deps.updates) mountUpdateRoutes(api, { updates: deps.updates });
+  if (deps.models) {
+    const models = deps.models;
+    api.route("/models", modelsApi(() => models));
+  }
   api.delete("/connectors/:provider", async (c) => {
     const provider = c.req.param("provider");
     if (provider !== "google") throw new HttpError(400, "unknown connector");
@@ -1270,6 +1279,14 @@ export function createHttpApp(deps: HttpDeps) {
     const section = c.req.param("section") as Section;
     if (!SECTION_IDS.includes(section)) throw new HttpError(404, "unknown settings section");
     const { values } = await body(c, z.object({ values: z.record(z.string(), z.union([z.string().max(5000), z.number(), z.null()])) }));
+    if (deps.models && section === "claude") throw new HttpError(410, "AI models moved to Connectors → Models (/api/models).");
+    // The chat model is the selection's main model now (Claude connections).
+    if (deps.models && section === "chat" && "model" in values) {
+      const model = values.model;
+      delete values.model;
+      if (typeof model === "string" && model.trim()) await deps.models.setChatModel(model);
+      if (!Object.keys(values).length) return c.json({ ok: true, sections: cfg().view() });
+    }
     const token = values.botToken;
     if (section === "telegram" && typeof token === "string" && token.trim() && deps.system) {
       try {
@@ -1309,8 +1326,12 @@ export function createHttpApp(deps: HttpDeps) {
     await sys().unlinkWhatsApp?.();
     return c.json({ ok: true });
   });
-  api.get("/config/chat-model", (c) => c.json(chatModelView(cfg())));
+  api.get("/config/chat-model", (c) => c.json(chatModelView(cfg(), undefined, deps.models?.chatModelInfo())));
   api.post("/config/claude/test", async (c) => {
+    if (deps.models) {
+      const r = await deps.models.check().catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      return c.json({ ok: r.ok, detail: r.ok ? "The selected model answered." : (r.error ?? "The check failed.") });
+    }
     try {
       return c.json({ ok: true, detail: await sys().testClaude() });
     } catch (err) {

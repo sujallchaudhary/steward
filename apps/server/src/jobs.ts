@@ -21,6 +21,8 @@ import {
   type Notifier,
   type RitualResult,
   createDecider,
+  type Decider,
+  type LlmDeps,
   eveningCheckout,
   morningBrief,
   observerTick,
@@ -103,6 +105,8 @@ export interface JobDeps {
   web?: WebAccess;
   /** Update checks (updates.ts): GitHub's latest release, at most about once a day; never throws. */
   updates?: { maybeCheck(): Promise<unknown> };
+  /** The decision model chosen under Connectors → Models (model-connections.ts); absent = Nace → fast model. */
+  decider?: (llm: LlmDeps, onError: (decider: string, err: unknown) => void) => Decider;
 }
 
 /**
@@ -234,10 +238,9 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await boss.schedule(QUEUES.calendar, "*/10 * * * *");
 
   await work(QUEUES.tick, async () => {
-    const decider = createDecider(
-      { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
-      { naceApiKey: await naceKey(deps), onError: (d, err) => log.warn({ decider: d, err: String(err) }, "decider failed") },
-    );
+    const llm = { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd };
+    const onDeciderError = (d: string, err: unknown) => log.warn({ decider: d, err: String(err) }, "decider failed");
+    const decider = deps.decider ? deps.decider(llm, onDeciderError) : createDecider(llm, { naceApiKey: await naceKey(deps), onError: onDeciderError });
     // Reflective heartbeat: $0 gate in code, at most one fast-model call; runs first so a finding
     // goes through observerTick's delivery rules in this same tick. Never blocks the observer.
     const beat = await heartbeatTick({

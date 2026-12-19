@@ -44,24 +44,30 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 | Bot token | `TELEGRAM_BOT_TOKEN` | From @BotFather. Secret. |
 | Linked chat | `TELEGRAM_ALLOWED_CHAT_ID` | Not a form field: set by the **Link Telegram** flow (single-use code). Setting the variable locks the chat and hides "Unlink chat". |
 
-### AI model (Connectors → AI model)
+### AI models (Connectors → Models)
 
-| Field | Env override | Shown for | Notes |
-|---|---|---|---|
-| AI provider | `STEWARD_PROVIDER` | all | `anthropic` (default), `bedrock`, `openai`, `google`, `openrouter`, `ollama`, `openai-compatible`. |
-| Main model | `STEWARD_MODEL` | non-Claude | Used for chat, plans and reviews. Required for non-Claude providers. |
-| Fast model | `STEWARD_FAST_MODEL` | non-Claude | Optional; background work (activity classification, memory suggestions). Defaults to the main model. |
-| API key | `STEWARD_PROVIDER_API_KEY` | OpenAI, Gemini, OpenRouter, OpenAI-compatible | Secret. OpenAI and Gemini also read `OPENAI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` from the server environment. |
-| Base URL | `STEWARD_PROVIDER_BASE_URL` | Ollama, OpenAI-compatible | e.g. `http://localhost:11434/v1`; from Docker, `http://host.docker.internal:11434/v1`. Required for OpenAI-compatible. |
-| Input price (USD / million tokens) | `STEWARD_INPUT_PRICE_PER_M` | non-Claude | Default 0. Needed for the spending cap to mean anything. |
-| Output price (USD / million tokens) | `STEWARD_OUTPUT_PRICE_PER_M` | non-Claude | Default 0. |
-| Claude API key | `ANTHROPIC_API_KEY` | all | Secret, `sk-ant-…`. Needed for the Claude API provider (locally, `ant auth login` also works). With other providers leave it empty: learning recommendations search with Exa or Firecrawl, and use this key (Claude's web search) only when neither is connected. |
-| AWS region | `AWS_REGION` (or `AWS_DEFAULT_REGION`) | Bedrock | Required for Bedrock. |
-| Bedrock API key | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock | Secret. Or use an access key pair, or leave everything empty to use the server's AWS profile or instance role. |
-| AWS access key ID | `AWS_ACCESS_KEY_ID` | Bedrock | Must be set together with the secret. |
-| AWS secret access key | `AWS_SECRET_ACCESS_KEY` | Bedrock | Secret. |
-| AWS profile | `AWS_PROFILE` | Bedrock | Optional. |
+Models are set up as **connections**, not a form: pick a provider, paste its key (or a server address), and choose a model. Every provider's models and prices are bundled (`packages/brain/src/catalog/models.json`, generated from pi-ai's data by `node scripts/update-model-catalog.mjs`), so there are no price fields to fill in. Several connections can exist; one **selection** is active: a main model (chat, plans, reviews) and a fast model (classification, heartbeat, trust checks, decisions), both from the same connection.
 
+- **Providers**: Anthropic (Claude), OpenAI, Google Gemini, OpenRouter, Amazon Bedrock (Claude), Groq, DeepSeek, Mistral, xAI, Together AI, Fireworks AI, Cerebras, Moonshot AI, Z.AI, MiniMax, NVIDIA, Hugging Face, Vercel AI Gateway, Google Vertex AI, Azure OpenAI, Cloudflare Workers AI, Cloudflare AI Gateway, Baseten, Ollama and any OpenAI-compatible server. Claude (API and Bedrock) runs through the Claude SDK with prompt caching; the rest run through the Vercel AI SDK.
+- **Model lists**: when the provider's API lists models (Anthropic, OpenAI, Gemini, OpenRouter with its prices, Groq, DeepSeek, Mistral, xAI, Together, Fireworks, Cerebras, Moonshot, NVIDIA, Ollama, OpenAI-compatible), connecting loads your account's list and merges it with the bundled prices; **Reload models** refreshes it (a failed reload keeps the saved list). Other providers use the bundled catalog.
+- **Key hints**: a key that clearly belongs to another provider (`sk-ant-`, `sk-or-`, `gsk_`, `AIza`, `xai-`, `hf_`…) is refused with a hint before anything is sent.
+- **The check**: selecting a model sends it one tiny request (up to 20 s). The provider's own reason is shown on failure (secrets removed). If it fails, Steward tries the connection's smaller model and offers to switch to it. A 429 for a rate limit or capacity isn't a failure; a 429 for a used-up quota or billing limit is. A rejected key (401) shows "Reconnect". The selection is checked again at every start, without blocking it.
+- **Prices**: every call is priced from the account list or the catalog. Only Ollama and OpenAI-compatible connections take a custom price (for models no list knows); hosted models nobody prices are counted at Opus rates so the spending cap never under-counts.
+- **Decisions**: the yes/no checks before background work use Nace Drex when a Nace key is set (`auto`), or any model you choose from any connection (Groq, Gemini Flash-Lite, GPT mini, Haiku, a local model…). Only anonymous features are sent, whichever model decides.
+
+Environment variables still work and appear as connections marked "server settings" (read-only):
+
+| Variable | Notes |
+|---|---|
+| `STEWARD_PROVIDER` | Any provider id above (`anthropic`, `bedrock`, `openai`, `google`, `groq`, `ollama`, `openai-compatible`…). Defines the server-managed connection and fixes the selection to it. |
+| `STEWARD_PROVIDER_API_KEY` / `STEWARD_PROVIDER_BASE_URL` | Its key / server address (non-Claude providers). |
+| `STEWARD_MODEL` / `STEWARD_FAST_MODEL` | Main / fast model of that connection (non-Claude providers). |
+| `STEWARD_CHAT_MODEL` | Locks the chat (main) model on Claude connections. |
+| `STEWARD_INPUT_PRICE_PER_M` / `STEWARD_OUTPUT_PRICE_PER_M` | Custom price for an unknown model on an env-defined Ollama / OpenAI-compatible connection. |
+| `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `CEREBRAS_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `MINIMAX_API_KEY`, `NVIDIA_API_KEY`, `HF_TOKEN`, `AI_GATEWAY_API_KEY`, `GOOGLE_CLOUD_API_KEY`, `BASETEN_API_KEY` | Each adds a connection for that provider. |
+| `AWS_REGION` + `AWS_BEARER_TOKEN_BEDROCK` (or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE` with `STEWARD_PROVIDER=bedrock`) | Amazon Bedrock. |
+
+Upgrading: on first start the old **AI model** settings (provider, keys, model ids, images) and the chat model become one connection plus the same selection, so nothing changes for you. A Claude API key saved next to another provider becomes its own connection (used for web research when Exa and Firecrawl aren't connected). Manual prices are kept only for models the catalog doesn't know.
 
 ### Semantic memory (Connectors → Semantic memory)
 

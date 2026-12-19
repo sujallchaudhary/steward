@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, createClaudeClient, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -18,7 +18,7 @@ import { decide, sendApprovalRequest } from "./approvals.ts";
 import { type BuiltEmbedder, createEmbedder } from "./integrations/embeddings.ts";
 import { relatedToNote, semanticSearch } from "@steward/core";
 import { createSemanticIndexer, embedderConfigFrom, embeddingUsageRecorder, voiceConfigFrom } from "./ai-models.ts";
-import { type KeySource, noKeySource } from "./integrations/key-source.ts";
+import type { KeySource } from "./integrations/key-source.ts";
 import { RuntimeConfig } from "./config.ts";
 import { TelegramRuntime, validateBotToken } from "./telegram.ts";
 import { WhatsAppRuntime } from "./whatsapp.ts";
@@ -29,7 +29,7 @@ import { getProfile } from "@steward/core";
 import { recoverApprovals, syncRecallCards } from "@steward/core";
 import type { TraceChannel } from "@steward/core";
 import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
-import { chatModelView } from "./chat-model.ts";
+import { ModelsManager, connectionKeyFor } from "./model-connections.ts";
 import { createWebData } from "./integrations/webdata.ts";
 import { createAppsClient } from "./mcp-client.ts";
 import { readFileSync } from "node:fs";
@@ -63,55 +63,70 @@ const updates = new UpdateChecker({
 let claudeClient: ClaudeClient = unavailableClient("starting");
 let researchClient: ClaudeClient | undefined;
 let claudeError: string | undefined;
+let claudeLabel = "Not configured";
+// Connectors → Models: saved provider connections + the active selection (main + fast model) and the
+// decision model. The old `claude` / `chat.model` settings are migrated into it once, here.
+let models: ModelsManager | undefined;
 function buildClaude() {
-  const c = config.get("claude");
-  try {
-    claudeClient = createClaudeClient({
-      kind: c.provider,
-      awsRegion: c.awsRegion,
-      awsProfile: c.awsProfile,
-      anthropicApiKey: c.anthropicApiKey,
-      bedrockApiKey: c.bedrockApiKey,
-      awsAccessKeyId: c.awsAccessKeyId,
-      awsSecretAccessKey: c.awsSecretAccessKey,
-      model: c.model,
-      fastModel: c.fastModel,
-      apiKey: c.providerApiKey,
-      baseUrl: c.baseUrl,
-      inputPricePerM: c.inputPricePerM,
-      outputPricePerM: c.outputPricePerM,
-      vision: c.images !== "off",
-    });
-    claudeError =
-      c.provider === "anthropic" && !c.anthropicApiKey && !process.env.ANTHROPIC_AUTH_TOKEN
-        ? "Add a Claude API key (or sign in on this machine with `ant auth login`)."
-        : undefined;
-  } catch (err) {
-    claudeError = err instanceof Error ? err.message : String(err);
-    claudeClient = unavailableClient(claudeError);
-  }
-  // Learning recommendations search with Exa or Firecrawl when connected; otherwise they fall back to Claude's
-  // web_search, which Bedrock and other providers lack: a saved Claude API key is used for that one step.
-  researchClient = c.provider !== "anthropic" && c.anthropicApiKey ? createClaudeClient({ kind: "anthropic", anthropicApiKey: c.anthropicApiKey }) : undefined;
-  log.info({ provider: providerOf(claudeClient).label, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "claude provider");
+  if (!models) return;
+  const a = models.buildActive();
+  claudeClient = a.client;
+  claudeError = a.error;
+  claudeLabel = a.label;
+  // Learning recommendations may use the Claude API's web search when the selection isn't the Claude API.
+  researchClient = a.research;
+  const logged = JSON.stringify([claudeLabel, claudeError, Boolean(researchClient)]);
+  if (logged !== lastAiLog) log.info({ provider: claudeLabel, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "ai model");
+  lastAiLog = logged;
 }
+let lastAiLog = "";
+let embedderBooted = false;
+models = await ModelsManager.load({
+  db: database.db,
+  secret: env.APP_SECRET,
+  config,
+  store,
+  log,
+  dailyBudgetUsd: () => limits().dailyBudgetUsd,
+  onChange: () => {
+    buildClaude();
+    // Embeddings follow the Bedrock connection's AWS settings and reuse connection keys: rebuild (after boot).
+    if (embedderBooted) void buildEmbedder();
+    bus.emit("models");
+  },
+});
 buildClaude();
 /** Stable handle for everything that calls Claude; its target swaps when settings change. */
 const client = swappableClient(() => claudeClient);
 
 /**
  * Keys of model connections, reused by embeddings and voice notes when their own key field is empty
- * ("uses the key from your OpenAI connection"). Wiring point for the multi-provider model connections:
- * replace with `(p) => connectionKeyFor(db, p)`.
+ * ("uses the key from your OpenAI connection").
+ * Wired to the saved model connections (and provider env keys) via `connectionKeyFor`.
  */
-const keySource: KeySource = noKeySource;
+const keySource: KeySource = (provider) => connectionKeyFor(database.db, provider, env.APP_SECRET);
 
 let embedder: BuiltEmbedder | null = null;
 let embeddingsError: string | undefined;
 async function buildEmbedder() {
   const before = embedder?.model;
   try {
-    embedder = createEmbedder({ ...embedderConfigFrom(config), keySource, onUsage: embeddingUsageRecorder(db) });
+    const base = embedderConfigFrom(config);
+    // Titan embeddings reuse the Bedrock connection's AWS settings (the active one, else any), then the legacy section.
+    const b = models?.fieldsFor("bedrock") ?? {};
+    embedder = createEmbedder({
+      ...base,
+      claudeProvider: providerOf(claudeClient).kind === "bedrock" ? "bedrock" : "anthropic",
+      aws: {
+        region: base.aws?.region ?? (b.region || undefined),
+        profile: b.profile || base.aws?.profile,
+        apiKey: b.apiKey || base.aws?.apiKey,
+        accessKeyId: b.accessKeyId || base.aws?.accessKeyId,
+        secretAccessKey: b.secretAccessKey || base.aws?.secretAccessKey,
+      },
+      keySource,
+      onUsage: embeddingUsageRecorder(db),
+    });
     const p = embedder ? embeddingProvider(embedder.provider) : undefined;
     embeddingsError = embedder && p?.needsKey && !(await embedder.auth()).apiKey ? `Add a ${p.label} API key for embeddings, or connect ${p.label} as a model provider` : undefined;
   } catch (err) {
@@ -124,6 +139,7 @@ async function buildEmbedder() {
 }
 const semanticIndexer = createSemanticIndexer({ db, embedder: () => (embeddingsError ? null : embedder), limits, log, onProgress: () => bus.emit("all") });
 await buildEmbedder();
+embedderBooted = true;
 const semantic = () => {
   const e = embeddingsError ? null : embedder;
   return e
@@ -219,7 +235,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number; channel?: 
     {
       db,
       client,
-      chatModel: chatCfg.model,
+      chatModel: models?.chatModel(),
       deferTools: chatCfg.deferTools === "on",
       dailyBudgetUsd: limits().dailyBudgetUsd,
       capture: async (url, o) => {
@@ -377,13 +393,11 @@ jobDeps = {
   apps: appsClient,
   web: webData,
   updates,
+  // The decision model chosen under Models (Nace, any model, or the fast model).
+  decider: (base, onError) => models!.decider(base, onError),
 };
 
 config.onChange(async (section) => {
-  if (section === "claude") {
-    buildClaude();
-    await buildEmbedder();
-  }
   if (section === "embeddings") await buildEmbedder();
   if (section === "telegram") await telegram.apply();
   if (section === "whatsapp") await whatsapp.apply();
@@ -394,7 +408,7 @@ config.onChange(async (section) => {
 /** Controls behind the dashboard's settings forms. */
 const system: SystemControl = {
   status: () => ({
-    claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchSearch()) || Boolean(researchClient) || providerOf(claudeClient).webSearch },
+    claude: { label: claudeLabel, kind: providerOf(claudeClient).kind, ready: !claudeError, error: claudeError, research: Boolean(researchSearch()) || Boolean(researchClient) || providerOf(claudeClient).webSearch },
     embeddings: { model: embedder?.model ?? null, label: embedder?.label, error: embeddingsError },
     telegram: telegram.status(),
     whatsapp: whatsapp.status(),
@@ -405,7 +419,12 @@ const system: SystemControl = {
   unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
   validateTelegramToken: validateBotToken,
   // The smallest real request: proves the key/credentials, region or base URL, and model access.
-  testClaude: () => testConnection(client),
+  testClaude: async () => {
+    if (!models?.selection()) return testConnection(client);
+    const r = await models.check();
+    if (!r.ok) throw new Error(r.error ?? "The check failed.");
+    return `${claudeLabel} answered.`;
+  },
 };
 
 /** What the agent's ops tools may do on the server (tools-ops.ts): same paths as the dashboard and buttons. */
@@ -416,11 +435,8 @@ const ops: OpsContext = {
   setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
   connections: () => connectorList({ db, env, store, google, config, system, keySource }, new Date()),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
-  chatModel: () => {
-    const v = chatModelView(config);
-    return { model: v.model, locked: v.modelLocked, applies: v.applies, provider: String(v.provider) };
-  },
-  setChatModel: async (model) => (await config.update("chat", { model }), config.get("chat").model),
+  chatModel: () => models!.chatModelInfo(),
+  setChatModel: (model) => models!.setChatModel(model),
 };
 
 const app = createHttpApp({
@@ -447,12 +463,15 @@ const app = createHttpApp({
   updates,
   keySource,
   semanticIndexer,
+  models,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 
 const boss = await startJobs(jobDeps);
 await telegram.apply();
 await whatsapp.apply(); // reconnects a linked device on every start
+// The selected model gets one tiny check at startup (non-blocking; the result shows on Models).
+models.checkInBackground();
 // Status-based problems (bot stopped, WhatsApp logged out, Google revoked, spend cap): every minute.
 await checkProblems();
 const problemTimer = setInterval(() => void checkProblems(), 60_000);

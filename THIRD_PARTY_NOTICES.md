@@ -37,6 +37,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - Patterns only (no code): typed memories with validity, supersede-and-archive corrections, evidence counts, watermarked reflection and model-free memory upkeep → `packages/core/src/services/memory.ts`, `packages/brain/src/reflect.ts`
 - Full license text: https://www.apache.org/licenses/LICENSE-2.0
 
+## pi-ai (model catalog data)
+- Source: https://github.com/earendil-works/pi (`packages/ai`, npm `@earendil-works/pi-ai`). License: MIT. Copyright (c) Mario Zechner.
+- Used: the generated per-provider model data (`dist/providers/data/*.json`: ids, names, prices, context windows, input types) → trimmed into `packages/brain/src/catalog/models.json` by `scripts/update-model-catalog.mjs` (data only; the package's code is never installed or run). Provider list and onboarding flow follow nod's Models docs (see nod above).
+
 ## Dex (prompt ideas only, no code)
 - Source: https://github.com/davekilleen/Dex. License: MIT.
 - The date-accuracy rules, the "never invent results" rule, and confirm-before-creating for inferred commitments in `packages/brain/src/prompts.ts` are adapted from its CLAUDE.md and skills.

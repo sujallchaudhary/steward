@@ -10,8 +10,8 @@ import { APICallError, RetryError, UnsupportedFunctionalityError } from "ai";
 import { z } from "zod";
 import { BEDROCK_MAX_IMAGE_BASE64, type ChatImage, imageTokens } from "./images.ts";
 import { type LlmDeps, structured } from "./llm.ts";
-import { ROUTES, type Route, priceFor } from "./models.ts";
-import { type ClaudeClient, providerOf } from "./provider.ts";
+import { ROUTES, type Route, UNKNOWN_PRICE, modelPrice } from "./models.ts";
+import { type ClaudeClient, providerOf, routeModel } from "./provider.ts";
 
 const DESCRIBE_SYSTEM = `You write a one-line, neutral description of the attached image(s) for a chat log, at most 200 characters.
 Say what it shows concretely (for example "restaurant receipt from Cafe Rio, total 1,240 INR, 12 Dec" or "screenshot of a calendar invite: design review, Fri 3pm").
@@ -45,7 +45,7 @@ export function visionProblem(client: ClaudeClient, images: ChatImage[]): string
   if (!images.length) return null;
   const p = providerOf(client);
   if (p.vision === false) {
-    return `The current model (${p.label}) can't see images, so I only got your caption. Switch to a model that takes images under Connectors → Claude, or describe the photo in words.`;
+    return `The current model (${p.label}) can't see images, so I only got your caption. Switch to a model that takes images under Connectors → Models, or describe the photo in words.`;
   }
   if (p.kind === "bedrock" && images.some((i) => i.data.length > BEDROCK_MAX_IMAGE_BASE64)) {
     return "That image is too large for Claude on Amazon Bedrock (5 MB once encoded). Could you send a smaller or compressed one?";
@@ -65,7 +65,7 @@ export function isImageUnsupportedError(err: unknown): boolean {
 
 /** The reply when the model turned the images down mid-turn. */
 export const imagesRejectedText = (client: ClaudeClient) =>
-  `${providerOf(client).label} couldn't take that image, so I only got your caption. If this model can't see images, set "Images" to off under Connectors → Claude, or switch to a vision model.`;
+  `${providerOf(client).label} couldn't take that image, so I only got your caption. If this model can't see images, choose a model that can see images under Connectors → Models.`;
 
 /**
  * Worst-case cost of the images on a turn, for the budget check before calling: the chat model reads
@@ -73,8 +73,13 @@ export const imagesRejectedText = (client: ClaudeClient) =>
  */
 export function estimateImagesUsd(client: ClaudeClient, chat: Route, images: ChatImage[]): number {
   const tokens = images.reduce((n, i) => n + imageTokens(i), 0);
-  if (client.ai) return (3 * tokens * client.ai.price.inputPerM) / 1_000_000;
-  const main = priceFor(chat.model)?.input ?? 4;
-  const fast = priceFor(ROUTES.classify.model)?.input ?? main;
+  if (client.ai) {
+    const main = client.ai.prices.main?.input ?? UNKNOWN_PRICE.input;
+    const fast = client.ai.prices.fast?.input ?? main;
+    return (tokens * (2 * main + fast)) / 1_000_000;
+  }
+  const kind = providerOf(client).kind;
+  const main = modelPrice(chat.model, kind)?.input ?? 4;
+  const fast = modelPrice(routeModel(client, ROUTES.classify), kind)?.input ?? main;
   return (tokens * (2 * main + fast)) / 1_000_000;
 }

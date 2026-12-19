@@ -621,6 +621,106 @@ export interface ChatModelView {
   customEval: EvalResult | null;
 }
 
+// ---- Model connections (Connectors → Models; server: apps/server/src/model-connections.ts) ----
+export type Modality = "text" | "image";
+/** USD per 1M tokens. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+export interface CatalogModel {
+  /** Provider model id, e.g. "gemini-2.5-flash", "claude-opus-5-5", "openai/gpt-5". */
+  id: string;
+  name: string;
+  input: Modality[];
+  /** Supports thinking / effort. */
+  reasoning: boolean;
+  contextWindow: number | null;
+  maxOutput: number | null;
+  /** null = unknown (custom / local); 0s = free. */
+  price: ModelPrice | null;
+  free?: boolean;
+  recommended?: "main" | "fast";
+}
+export interface FieldSpec {
+  /** "apiKey" | "baseUrl" | "region" | "accountId" | "gatewayId" | "endpoint" | "deployment" | … */
+  key: string;
+  label: string;
+  type: "secret" | "text" | "url" | "select";
+  required: boolean;
+  placeholder?: string;
+  help?: string;
+  options?: { value: string; label: string }[];
+}
+export interface ProviderEntry {
+  id: string;
+  label: string;
+  group: "popular" | "more" | "local";
+  blurb: string;
+  keyUrl?: string;
+  /** Regex source for key format detection (mismatch hints). */
+  keyPattern?: string;
+  fields: FieldSpec[];
+  /** Models are listed from the account on connect / reload. */
+  accountModels: boolean;
+  recommended: { main: string; fast: string } | null;
+  models: CatalogModel[];
+  features: { caching: boolean; webSearch: boolean; vision: boolean };
+}
+export type ConnectionStatus = "unchecked" | "checking" | "ok" | "error" | "needs_key";
+export interface ModelConnection {
+  id: string;
+  provider: string;
+  label: string;
+  status: ConnectionStatus;
+  /** The provider's own reason ("Groq said: 401 Invalid API Key"). */
+  error?: string;
+  checkedAt?: string;
+  models: CatalogModel[];
+  modelsSource: "account" | "catalog";
+  /** Non-secret field values only; secrets are never returned. */
+  fields: Record<string, string>;
+  hasKey: boolean;
+  /** Configured via env vars (read-only in the UI). */
+  lockedByEnv: boolean;
+}
+export interface ModelSelection {
+  connectionId: string;
+  model: string;
+  fastModel: string;
+}
+export interface DecisionChoice {
+  source: "auto" | "nace" | "model";
+  connectionId?: string;
+  model?: string;
+  naceConfigured: boolean;
+  /** e.g. "Nace Drex" | "Groq · GPT OSS 20B" */
+  active: string;
+}
+/** GET /api/models */
+export interface ModelsView {
+  connections: ModelConnection[];
+  selection: ModelSelection | null;
+  decisions: DecisionChoice;
+}
+/** POST /api/models/check (and /select, plus `selection`). `fallback` = a smaller model that DID answer. */
+export interface CheckResult {
+  ok: boolean;
+  error?: string;
+  fallback?: { model: string; name: string };
+}
+/** GET /api/models/catalog */
+export interface ModelsCatalog {
+  providers: ProviderEntry[];
+}
+/** POST /api/models/key-hint */
+export interface KeyHint {
+  matches: boolean;
+  likelyProvider?: string;
+}
+
 /** An active failure alert (GET /api/alerts): shown as a dashboard banner until it clears or is dismissed. */
 export interface Problem {
   key: string;
