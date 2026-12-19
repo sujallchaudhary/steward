@@ -9,13 +9,15 @@ Steward has no telemetry and no "phone home". Your data lives in your own Postgr
 | Destination | What is sent | When |
 |---|---|---|
 | Your AI provider (Anthropic, Amazon Bedrock, OpenAI, Google, OpenRouter, an OpenAI-compatible API, or a local Ollama) | System prompt, your memories and Manual of Me, recent conversation (last 20 messages), a state snapshot (today's plan, open tasks, mode), tool results; for background work, the material needed (e.g. the task a draft is for) | Every chat turn, ritual, review and prepared nudge; within the spend caps |
-| Anthropic web search (Claude API only) | The track's title and why, its next milestone, finished items with their takeaways, and saved item titles | Only when you ask for recommendations |
+| Exa or Firecrawl search (learning recommendations) | Search queries built from the track's title and its next milestone | Only when you ask for recommendations |
+| Anthropic web search (Claude API only, when neither Exa nor Firecrawl is connected) | The track's title and why, its next milestone, finished items with their takeaways, and saved item titles | Only when you ask for recommendations |
 | Telegram | Messages between you and your bot | If Telegram is connected. Telegram chats with bots are **not end-to-end encrypted** |
 | WhatsApp | Messages between your number and the spare number | If WhatsApp is linked |
 | Voice transcription (OpenAI, Groq, or your own server) | The audio of each voice note | If voice notes are on. Use your own server to keep audio local |
 | Embeddings (Amazon Titan or Voyage AI) | Text of notes, takeaways and messages to index | If semantic memory is on |
 | Nace | Anonymous features only (types, counts, minutes, local hour), never text; enforced by `assertNoFreeText` | If a Nace key is set |
-| Google | OAuth tokens to read calendars and the "Learn Later" playlist; event details only for changes you approve | If Google is connected |
+| Google | OAuth tokens to read calendars and the "Learn Later" playlist; event details only for changes you approve. The built-in sign-in client belongs to the Steward project, but tokens and data go only to your server | If Google is connected |
+| YouTube (no sign-in) | A request for the public RSS feed of the playlist you pasted (`youtube.com/feeds/videos.xml`) | Every 30 minutes, if you pasted a playlist link |
 | Websites you link, feeds you add | Plain HTTP(S) requests to fetch title, length and feed items | When you save a link or a feed is fetched |
 
 The dashboard's fonts are self-hosted, so viewing it makes no third-party requests.
@@ -26,7 +28,7 @@ The dashboard's fonts are self-hosted, so viewing it makes no third-party reques
 
 **Access**
 - **Single owner per channel.** Telegram answers only the linked chat (messages and button presses). A chat is linked only with a single-use code from the signed-in dashboard. WhatsApp answers only the configured owner number (WhatsApp's private LIDs are resolved back to the number); groups, status updates and channels are dropped before they reach Steward.
-- **Dashboard sign-in** uses one-time links (10 minutes from chat; 1 hour from the CLI or first run), stored hashed, then an HttpOnly signed session cookie (Secure over HTTPS). The Google OAuth `state` parameter is signed.
+- **Dashboard sign-in** uses one-time links (10 minutes from chat; 1 hour from the CLI or first run), stored hashed, then an HttpOnly signed session cookie (Secure over HTTPS). Google sign-in uses a random single-use `state` (15 minutes) and, with the built-in client, PKCE; a pasted return address must be the 127.0.0.1/localhost callback with a matching state.
 - **Devices and MCP clients** use separate, revocable, hashed, rate-limited tokens (ingest: 60 requests per minute per device; MCP: 120).
 - **Network exposure.** Locally, the dashboard binds to `127.0.0.1` and Postgres to localhost only. In cloud mode, Caddy (HTTPS) is the only public entry point. No inbound ports are needed for Telegram or WhatsApp.
 
@@ -66,7 +68,7 @@ Steward is designed for **one trusted owner** running it on **a machine they con
 Prompt injection can't be fully prevented in an LLM system, so Steward limits what injected text can achieve:
 
 1. **Untrusted wrapping.** Outside content (page text, feed items, calendar titles, research text, transcripts, audit entries) is wrapped with `untrusted()` and the system prompt tells the model to treat it as data, never instructions.
-2. **Isolated web research.** The research step for recommendations has only the web search tool, no access to your data or any write tool. A separate extraction step treats its output as untrusted, code keeps only URLs that the search actually returned, and results become *suggestions* that need your approval.
+2. **Isolated web research.** The research step for recommendations has no access to your data or any write tool: with Exa or Firecrawl, code runs the searches and one model call (no tools) picks from the results, wrapped as untrusted; otherwise Claude gets only its web search tool and a separate extraction step treats its output as untrusted. Either way code keeps only URLs that the search actually returned, and results become *suggestions* that need your approval.
 3. **Grounded memory writes.** Memories need your verbatim words (checked against your messages) or your explicit OK.
 4. **Quote-gated sensitive operations.** Approving requests (with words sent after the request appeared), changing spending limits and creating sign-in links from chat need your exact words.
 5. **MCP is narrower.** Memory edits, notes, profile changes, calendar proposals, approvals, spending limits, sign-in links and rituals are never exposed over MCP, because an MCP client (a coding agent reading repositories and web pages) can't vouch that you said something. Read-only tokens get only read tools.

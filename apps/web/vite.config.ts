@@ -7,6 +7,8 @@ import { defineConfig } from "vite";
 const api = { target: "http://localhost:8080", changeOrigin: false };
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Dev-only fixtures for /api/models/* (lib/models-mock.ts). Off unless built with VITE_MOCK_MODELS=1.
+  define: { __MOCK_MODELS__: JSON.stringify(process.env.VITE_MOCK_MODELS === "1") },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: { port: 5173, proxy: { "/api": api, "/auth": api, "/connectors/google": api, "/health": api } },
   build: { outDir: "dist", emptyOutDir: true },

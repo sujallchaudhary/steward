@@ -57,7 +57,7 @@ export interface OpsContext {
   connections?: () => Promise<ConnectorInfo[]>;
   /** A one-time dashboard sign-in link. */
   loginLink?: () => Promise<string>;
-  /** The chat model setting (Connectors → Claude → Chat model). */
+  /** The chat model setting (Connectors → Models → Chat model). */
   chatModel?: () => { model: string; locked: boolean; applies: boolean; provider: string };
   /** Change the chat model; throws a readable error when env-locked or invalid. Returns the new model. */
   setChatModel?: (model: string) => Promise<string>;

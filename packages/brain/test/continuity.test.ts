@@ -217,6 +217,16 @@ describe("snapshot and automatic retrieval", () => {
     expect(snap.endsWith("</state>")).toBe(true);
   });
 
+  it("keeps finding memories by keyword when embeddings are off or a search fails (budget, provider down)", async () => {
+    const failing = { search: async () => Promise.reject(new Error("daily AI budget reached")), relatedToNote: async () => [] };
+    for (const semantic of [undefined, failing]) {
+      const recalled = await autoRecall({ db, now: NOW, tz: "Asia/Kolkata", semantic }, "what was my plan for the tutoring business");
+      expect(recalled).toContain("Tutoring kids in maths");
+    }
+    const recall = buildTools({ db, now: () => NOW, semantic: failing }).find((t) => t.name === "recall") as unknown as { run: (i: unknown) => Promise<string> };
+    expect(await recall.run({ query: "tutoring" })).toMatch(/«tutoring»/i);
+  });
+
   it("makes summaries findable by recall", async () => {
     const recall = buildTools({ db, now: () => NOW }).find((t) => t.name === "recall") as unknown as { run: (i: unknown) => Promise<string> };
     expect(await recall.run({ query: "tutoring" })).toMatch(/day summary 2026-12-15 \(messages #1–#2\): Decisions: start «tutoring»/);

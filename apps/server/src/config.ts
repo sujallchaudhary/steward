@@ -9,8 +9,19 @@
  * Precedence: an environment variable, if set, wins and the field shows as locked in the
  * dashboard. That keeps existing .env deployments working unchanged.
  */
+import {
+  EMBEDDING_MODELS,
+  EMBEDDING_PROVIDERS,
+  type EmbeddingProviderId,
+  TRANSCRIPTION_MODELS,
+  TRANSCRIPTION_PROVIDERS,
+  type TranscriptionProviderId,
+  embeddingChoiceLabel,
+  transcriptionChoiceLabel,
+} from "@steward/brain";
 import { z } from "zod";
 import type { IntegrationStore, Provider } from "./integrations/store.ts";
+import { playlistIdFrom } from "./integrations/youtube-feed.ts";
 
 export type FieldType = "text" | "secret" | "select" | "number";
 export type FieldValue = string | number;
@@ -46,6 +57,66 @@ const BEDROCK = { key: "provider", in: ["bedrock"] };
 const OTHER = ["openai", "google", "openrouter", "ollama", "openai-compatible"];
 const OTHER_IF = { key: "provider", in: OTHER };
 
+// ---- Embeddings and voice: providers and models come from the catalogs (packages/brain/src/catalog) ----
+const EMB_IDS = EMBEDDING_PROVIDERS.map((p) => p.id);
+/** The own-key field for each embeddings provider that takes a key (Voyage keeps its original field). */
+export const EMBEDDING_KEY_FIELD: Partial<Record<EmbeddingProviderId, string>> = {
+  voyage: "voyageApiKey",
+  openai: "openaiApiKey",
+  google: "googleApiKey",
+  mistral: "mistralApiKey",
+  cohere: "cohereApiKey",
+  jina: "jinaApiKey",
+  fireworks: "fireworksApiKey",
+  "openai-compatible": "compatibleApiKey",
+};
+const EMB_KEY_ENV: Record<string, string> = {
+  voyage: "VOYAGE_API_KEY",
+  openai: "EMBEDDINGS_OPENAI_API_KEY",
+  google: "EMBEDDINGS_GOOGLE_API_KEY",
+  mistral: "EMBEDDINGS_MISTRAL_API_KEY",
+  cohere: "EMBEDDINGS_COHERE_API_KEY",
+  jina: "EMBEDDINGS_JINA_API_KEY",
+  fireworks: "EMBEDDINGS_FIREWORKS_API_KEY",
+  "openai-compatible": "EMBEDDINGS_API_KEY",
+};
+const embeddingKeyFields: FieldDef[] = Object.entries(EMBEDDING_KEY_FIELD).map(([id, key]) => {
+  const p = EMBEDDING_PROVIDERS.find((x) => x.id === id)!;
+  const local = id === "openai-compatible";
+  return {
+    key: key!,
+    label: local ? "API key (optional)" : `${p.label} API key`,
+    type: "secret" as const,
+    env: EMB_KEY_ENV[id]!,
+    help: local
+      ? "Only if your server checks one."
+      : `${p.keyUrl ? `Get one at ${p.keyUrl.replace(/^https:\/\//, "")}. ` : ""}Leave empty to use the key from your ${p.label} model connection.`,
+    showIf: { key: "provider", in: id === "voyage" ? ["auto", "voyage"] : [id] },
+    schema: str(500),
+  };
+});
+const VOICE_IDS = TRANSCRIPTION_PROVIDERS.map((p) => p.id);
+/** Own-key fields for the voice providers added with the catalog; OpenAI, Groq and your own server keep the shared `apiKey`. */
+export const VOICE_KEY_FIELD: Partial<Record<TranscriptionProviderId, string>> = {
+  deepgram: "deepgramApiKey",
+  elevenlabs: "elevenlabsApiKey",
+  mistral: "mistralApiKey",
+  google: "googleApiKey",
+  assemblyai: "assemblyaiApiKey",
+};
+const voiceKeyFields: FieldDef[] = Object.entries(VOICE_KEY_FIELD).map(([id, key]) => {
+  const p = TRANSCRIPTION_PROVIDERS.find((x) => x.id === id)!;
+  return {
+    key: key!,
+    label: `${p.label} API key`,
+    type: "secret" as const,
+    env: `STEWARD_VOICE_${id.toUpperCase()}_API_KEY`,
+    help: `${p.keyUrl ? `Get one at ${p.keyUrl.replace(/^https:\/\//, "")}. ` : ""}Leave empty to use the key from your ${p.label} model connection.`,
+    showIf: { key: "provider", in: [id] },
+    schema: str(500),
+  };
+});
+
 export const SECTIONS = {
   telegram: [
     {
@@ -59,6 +130,9 @@ export const SECTIONS = {
     },
     { key: "chatId", label: "Linked chat", type: "number", env: "TELEGRAM_ALLOWED_CHAT_ID", internal: true, schema: z.number().int() },
   ],
+  // ---- Legacy AI provider settings. Since Connectors → Models (model-connections.ts) these are read
+  // once at boot and migrated into a model connection + selection; env vars here still define the
+  // server-managed ("lockedByEnv") connection. PUT /api/config/claude is refused (410).
   claude: [
     {
       key: "provider",
@@ -118,25 +192,6 @@ export const SECTIONS = {
       schema: z.string().trim().url("enter a full URL like http://localhost:11434/v1"),
     },
     {
-      key: "inputPricePerM",
-      label: "Input price (USD per million tokens)",
-      type: "number",
-      env: "STEWARD_INPUT_PRICE_PER_M",
-      default: 0,
-      help: "From your provider's pricing page, so the daily spending cap works. Leave 0 for local models.",
-      showIf: OTHER_IF,
-      schema: z.number().min(0).max(1000),
-    },
-    {
-      key: "outputPricePerM",
-      label: "Output price (USD per million tokens)",
-      type: "number",
-      env: "STEWARD_OUTPUT_PRICE_PER_M",
-      default: 0,
-      showIf: OTHER_IF,
-      schema: z.number().min(0).max(1000),
-    },
-    {
       key: "images",
       label: "Images",
       type: "select",
@@ -156,7 +211,7 @@ export const SECTIONS = {
       type: "secret",
       env: "ANTHROPIC_API_KEY",
       placeholder: "sk-ant-…",
-      help: "From the Claude Console. With any other provider it's optional: only learning recommendations use it (web search).",
+      help: "From the Claude Console, for the Claude API provider. With any other provider you can leave it empty: learning recommendations search with Exa or Firecrawl, and use this key (Claude's web search) only when neither is connected.",
       schema: z.string().trim().regex(/^sk-ant-[A-Za-z0-9_-]{20,}$/, "expected a key starting with sk-ant-"),
     },
     {
@@ -216,14 +271,57 @@ export const SECTIONS = {
       env: "EMBEDDINGS_PROVIDER",
       default: "auto",
       options: [
-        { value: "auto", label: "Automatic (Bedrock on Bedrock, Voyage if a key is set)" },
-        { value: "bedrock", label: "Amazon Titan (your AWS account)" },
-        { value: "voyage", label: "Voyage AI" },
+        { value: "auto", label: "Automatic (Titan on Bedrock, Voyage if a key is set)" },
+        ...EMBEDDING_PROVIDERS.map((p) => ({ value: p.id, label: `${p.label}${p.privacy.startsWith("Stays") ? " · stays with you" : ""}` })),
         { value: "off", label: "Off (keyword search only)" },
       ],
-      schema: z.enum(["auto", "bedrock", "voyage", "off"]),
+      help: "Semantic memory finds notes, takeaways and past messages by meaning. Switching model re-indexes your notes in the background; until it finishes, search uses keywords plus whatever is indexed.",
+      schema: z.enum(["auto", ...EMB_IDS, "off"] as [string, ...string[]]),
     },
-    { key: "voyageApiKey", label: "Voyage API key", type: "secret", env: "VOYAGE_API_KEY", showIf: { key: "provider", in: ["auto", "voyage"] }, schema: str(200) },
+    {
+      key: "model",
+      label: "Embedding model",
+      type: "text",
+      env: "EMBEDDINGS_MODEL",
+      placeholder: "your server's model id",
+      help: "Leave as is for the provider's default. Prices are per million tokens of note text.",
+      showIf: { key: "provider", in: EMB_IDS },
+      choices: {
+        key: "provider",
+        byValue: Object.fromEntries(EMB_IDS.map((id) => [id, EMBEDDING_MODELS.filter((m) => m.provider === id).map((m) => ({ value: m.id, label: embeddingChoiceLabel(m) }))])),
+      },
+      schema: str(200),
+    },
+    ...embeddingKeyFields,
+    {
+      key: "baseUrl",
+      label: "Server URL",
+      type: "text",
+      env: "EMBEDDINGS_BASE_URL",
+      placeholder: "http://localhost:11434/v1",
+      help: "Its OpenAI-compatible endpoint (it must serve /embeddings). Ollama: http://localhost:11434/v1 (from Docker: http://host.docker.internal:11434/v1).",
+      showIf: { key: "provider", in: ["ollama", "openai-compatible"] },
+      schema: z.string().trim().url("enter a full URL like http://localhost:11434/v1"),
+    },
+    {
+      key: "awsRegion",
+      label: "AWS region (optional)",
+      type: "text",
+      env: "EMBEDDINGS_AWS_REGION",
+      placeholder: "same as the AI model",
+      help: "Uses the AWS credentials from Connectors → AI model, or the server's AWS profile or instance role.",
+      showIf: { key: "provider", in: ["bedrock"] },
+      schema: z.string().trim().regex(/^[a-z]{2}(-[a-z]+)+-\d$/, "expected a region like us-east-1"),
+    },
+    {
+      key: "pricePerMTokens",
+      label: "Price override (USD per million tokens)",
+      type: "number",
+      env: "EMBEDDINGS_PRICE_PER_M",
+      help: "Leave empty to use the catalog price. Set it for a model outside the list so embeddings count toward the daily cap.",
+      showIf: { key: "provider", in: EMB_IDS },
+      schema: z.number().min(0).max(100),
+    },
   ],
   google: [
     {
@@ -232,10 +330,31 @@ export const SECTIONS = {
       type: "text",
       env: "GOOGLE_CLIENT_ID",
       placeholder: "…apps.googleusercontent.com",
-      help: "Google Cloud console → Credentials → OAuth client (Web application).",
+      help: "Optional when this build has built-in Google sign-in. Google Cloud console → Credentials → OAuth client (Web application).",
       schema: z.string().trim().regex(/\.apps\.googleusercontent\.com$/, "expected an ID ending in .apps.googleusercontent.com"),
     },
     { key: "clientSecret", label: "OAuth client secret", type: "secret", env: "GOOGLE_CLIENT_SECRET", schema: str(200) },
+  ],
+  youtube: [
+    {
+      key: "playlist",
+      label: "Playlist link",
+      type: "text",
+      env: "STEWARD_YOUTUBE_PLAYLIST",
+      placeholder: "https://www.youtube.com/playlist?list=PL…",
+      help: "A public or unlisted playlist. No Google sign-in needed; Steward reads its feed every 30 minutes.",
+      schema: z
+        .string()
+        .trim()
+        .max(400)
+        .superRefine((v, ctx) => {
+          try {
+            playlistIdFrom(v);
+          } catch (err) {
+            ctx.addIssue({ code: "custom", message: err instanceof Error ? err.message : "not a YouTube playlist link" });
+          }
+        }),
+    },
   ],
   whatsapp: [
     {
@@ -286,24 +405,20 @@ export const SECTIONS = {
       type: "select",
       env: "STEWARD_VOICE_PROVIDER",
       default: "off",
-      options: [
-        { value: "off", label: "Off" },
-        { value: "openai", label: "OpenAI (Whisper / GPT transcription)" },
-        { value: "groq", label: "Groq (fast Whisper)" },
-        { value: "openai-compatible", label: "Your own server (Speaches, whisper.cpp…): audio stays local" },
-      ],
+      options: [{ value: "off", label: "Off" }, ...TRANSCRIPTION_PROVIDERS.map((p) => ({ value: p.id, label: p.id === "openai-compatible" ? `${p.label}: audio stays local` : p.label }))],
       help: "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers like a typed message. The audio is discarded after transcription.",
-      schema: z.enum(["off", "openai", "groq", "openai-compatible"]),
+      schema: z.enum(["off", ...VOICE_IDS] as [string, ...string[]]),
     },
     {
       key: "apiKey",
       label: "API key",
       type: "secret",
       env: "STEWARD_VOICE_API_KEY",
-      help: "OpenAI or Groq key. Local servers usually don't need one.",
+      help: "OpenAI or Groq key; leave empty to use the key from your OpenAI or Groq model connection. Local servers usually don't need one.",
       showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
       schema: str(500),
     },
+    ...voiceKeyFields,
     {
       key: "baseUrl",
       label: "Server URL",
@@ -320,22 +435,11 @@ export const SECTIONS = {
       type: "text",
       env: "STEWARD_VOICE_MODEL",
       placeholder: "your server's model id",
-      help: "Leave as is for the provider's default (whisper-1 on OpenAI, whisper-large-v3-turbo on Groq).",
-      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      help: "Leave as is for the provider's recommended model.",
+      showIf: { key: "provider", in: VOICE_IDS },
       choices: {
         key: "provider",
-        byValue: {
-          openai: [
-            { value: "whisper-1", label: "whisper-1 · Whisper, the classic (default)" },
-            { value: "gpt-4o-mini-transcribe", label: "gpt-4o-mini-transcribe · newer, low cost" },
-            { value: "gpt-4o-transcribe", label: "gpt-4o-transcribe · most accurate" },
-            { value: "gpt-4o-transcribe-diarize", label: "gpt-4o-transcribe-diarize · tells speakers apart" },
-          ],
-          groq: [
-            { value: "whisper-large-v3-turbo", label: "whisper-large-v3-turbo · fastest, cheapest (default)" },
-            { value: "whisper-large-v3", label: "whisper-large-v3 · more accurate" },
-          ],
-        },
+        byValue: Object.fromEntries(VOICE_IDS.map((id) => [id, TRANSCRIPTION_MODELS.filter((m) => m.provider === id).map((m) => ({ value: m.id, label: transcriptionChoiceLabel(m) }))])),
       },
       schema: str(200),
     },
@@ -346,17 +450,16 @@ export const SECTIONS = {
       env: "STEWARD_VOICE_LANGUAGE",
       placeholder: "auto-detect; or a code like en, hi",
       help: "Setting it helps accuracy if you always speak one language.",
-      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      showIf: { key: "provider", in: VOICE_IDS },
       schema: z.string().trim().regex(/^[a-z]{2,3}$/, "a 2-3 letter language code like en"),
     },
     {
       key: "pricePerMinute",
-      label: "Price (USD per audio minute)",
+      label: "Price override (USD per audio minute)",
       type: "number",
       env: "STEWARD_VOICE_PRICE_PER_MIN",
-      default: 0,
-      help: "From your provider's pricing page, so voice counts toward the daily spending cap. 0 for a local server.",
-      showIf: { key: "provider", in: ["openai", "groq", "openai-compatible"] },
+      help: "Leave empty to use the catalog price. Set it for a model outside the list; 0 for a local server.",
+      showIf: { key: "provider", in: VOICE_IDS },
       schema: z.number().min(0).max(10),
     },
   ],
@@ -449,6 +552,22 @@ export const SECTIONS = {
       schema: z.number().min(0).max(100),
     },
   ],
+  // ---- Updates (updates.ts): the only call Steward makes to GitHub. ----
+  updates: [
+    {
+      key: "check",
+      label: "Check for new versions",
+      type: "select",
+      env: "STEWARD_UPDATE_CHECK",
+      default: "on",
+      options: [
+        { value: "on", label: "On (once a day)" },
+        { value: "off", label: "Off" },
+      ],
+      help: "Asks GitHub once a day for the latest Steward release, and shows it here and in the sidebar. Nothing about you is sent. Off means no calls at all.",
+      schema: z.enum(["on", "off"]),
+    },
+  ],
 } satisfies Record<string, FieldDef[]>;
 
 export type Section = keyof typeof SECTIONS;
@@ -462,8 +581,6 @@ export interface SectionValues {
     fastModel?: string;
     providerApiKey?: string;
     baseUrl?: string;
-    inputPricePerM: number;
-    outputPricePerM: number;
     images: "on" | "off";
     anthropicApiKey?: string;
     awsRegion?: string;
@@ -473,15 +590,43 @@ export interface SectionValues {
     awsProfile?: string;
   };
   chat: { model: string; deferTools: "off" | "on" };
-  embeddings: { provider: "auto" | "bedrock" | "voyage" | "off"; voyageApiKey?: string };
+  embeddings: {
+    provider: "auto" | EmbeddingProviderId | "off";
+    model?: string;
+    voyageApiKey?: string;
+    openaiApiKey?: string;
+    googleApiKey?: string;
+    mistralApiKey?: string;
+    cohereApiKey?: string;
+    jinaApiKey?: string;
+    fireworksApiKey?: string;
+    compatibleApiKey?: string;
+    baseUrl?: string;
+    awsRegion?: string;
+    pricePerMTokens?: number;
+  };
   google: { clientId?: string; clientSecret?: string };
+  youtube: { playlist?: string };
   whatsapp: { enabled: "off" | "on"; ownerNumber?: string; proactiveChannel: "auto" | "whatsapp" | "telegram" | "both" };
-  voice: { provider: "off" | "openai" | "groq" | "openai-compatible"; apiKey?: string; baseUrl?: string; model?: string; language?: string; pricePerMinute: number };
+  voice: {
+    provider: "off" | TranscriptionProviderId;
+    apiKey?: string;
+    deepgramApiKey?: string;
+    elevenlabsApiKey?: string;
+    mistralApiKey?: string;
+    googleApiKey?: string;
+    assemblyaiApiKey?: string;
+    baseUrl?: string;
+    model?: string;
+    language?: string;
+    pricePerMinute?: number;
+  };
   nace: { apiKey?: string };
   exa: { apiKey?: string };
   firecrawl: { apiKey?: string; baseUrl: string; pricePerPageUsd: number };
   apps: { maxTools: number; events: "off" | "on" };
   limits: { dailyBudgetUsd: number; proactiveBudgetUsd: number };
+  updates: { check: "on" | "off" };
 }
 
 export type Source = "env" | "dashboard" | "default" | "unset";
@@ -592,6 +737,16 @@ export class RuntimeConfig {
     return out;
   }
 
+  /** Values saved from the dashboard only (no env, no defaults), including keys no longer in SECTIONS. */
+  storedValues(section: Section): Record<string, FieldValue> {
+    return { ...(this.stored.get(section) ?? {}) };
+  }
+
+  /** The raw environment value of a field (its env var or aliases), if set. */
+  envValue(section: Section, key: string): FieldValue | undefined {
+    return this.fromEnv(this.def(section, key));
+  }
+
   /**
    * Update a section from the dashboard. `null` or "" clears a value; omitted keys are kept
    * (so secrets don't need re-entering). Env-locked and internal fields are rejected.
@@ -611,6 +766,13 @@ export class RuntimeConfig {
       const parsed = d.schema.safeParse(candidate);
       if (!parsed.success) throw new ConfigError(`${d.label}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
       next[key] = parsed.data;
+    }
+    // A model picked for one provider means nothing for another: switching the provider clears it
+    // unless this update sets it too (or it's also valid for the new provider).
+    for (const d of SECTIONS[section] as FieldDef[]) {
+      if (!d.choices || d.key in values || !(d.choices.key in values) || next[d.key] === undefined) continue;
+      const list = d.choices.byValue[String(next[d.choices.key] ?? "")] ?? [];
+      if (!list.some((o) => o.value === next[d.key])) delete next[d.key];
     }
     const prev = this.stored.get(section) ?? {};
     this.stored.set(section, next);
@@ -642,6 +804,15 @@ export class RuntimeConfig {
     if (section === "voice") {
       const v = this.get("voice");
       if (v.provider === "openai-compatible" && !v.baseUrl) throw new ConfigError("Enter your transcription server's URL");
+    }
+    if (section === "embeddings") {
+      const e = this.get("embeddings");
+      const p = EMBEDDING_PROVIDERS.find((x) => x.id === e.provider);
+      if (p?.id === "openai-compatible" && !e.baseUrl) throw new ConfigError("Enter your embeddings server's URL");
+      if (p?.id === "openai-compatible" && !e.model) throw new ConfigError("Enter the embedding model your server serves");
+      if (p && e.model && !p.openModelList && !EMBEDDING_MODELS.some((m) => m.provider === p.id && m.id === e.model)) {
+        throw new ConfigError(`${e.model} isn't a ${p.label} embedding model Steward knows; pick one from the list`);
+      }
     }
     if (section === "firecrawl") {
       const f = this.get("firecrawl");

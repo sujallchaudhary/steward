@@ -243,7 +243,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     usage.output += u.output_tokens;
     usage.cacheRead += u.cache_read_input_tokens ?? 0;
     usage.cacheWrite += u.cache_creation_input_tokens ?? 0;
-    const cost = estimateCostUsd(message.model, u);
+    const cost = estimateCostUsd(message.model, u, providerOf(client).kind);
     costUsd += cost;
     await recordUsage(db, {
       route: "chat",
@@ -324,7 +324,7 @@ async function respondWithAiSdk(
     const input = step.usage.inputTokens ?? 0;
     const output = step.usage.outputTokens ?? 0;
     const cacheRead = step.usage.inputTokenDetails?.cacheReadTokens ?? 0;
-    const cost = aiCostUsd(ai, input, output);
+    const cost = aiCostUsd(ai, "main", { input, output, cacheRead });
     usage.input += input;
     usage.output += output;
     usage.cacheRead += cacheRead;

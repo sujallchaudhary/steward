@@ -1,3 +1,4 @@
+import { providerDef } from "@steward/brain";
 import { z } from "zod";
 
 /**
@@ -21,10 +22,14 @@ const schema = z.object({
   PROACTIVE_DAILY_BUDGET_USD: z.coerce.number().min(0).optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
-  STEWARD_PROVIDER: z.enum(["anthropic", "bedrock", "openai", "google", "openrouter", "ollama", "openai-compatible"]).optional(),
+  /** Any provider id from the model catalog (packages/brain/src/catalog/providers.ts). */
+  STEWARD_PROVIDER: z
+    .string()
+    .refine((id) => Boolean(providerDef(id)), "expected a provider id from Connectors → Models, like anthropic, bedrock, openai, google, groq, ollama")
+    .optional(),
   AWS_REGION: z.string().optional(),
   AWS_PROFILE: z.string().optional(),
-  EMBEDDINGS_PROVIDER: z.enum(["auto", "bedrock", "voyage", "off"]).optional(),
+  EMBEDDINGS_PROVIDER: z.enum(["auto", "bedrock", "voyage", "openai", "google", "mistral", "cohere", "jina", "fireworks", "ollama", "openai-compatible", "off"]).optional(),
   VOYAGE_API_KEY: z.string().optional(),
   NACE_API_KEY: z.string().optional(),
 });

@@ -156,7 +156,7 @@ describe("deferred tools (tool search)", () => {
         },
       },
       provider: { kind: "openai", label: "OpenAI · test", webSearch: false, serverFallbacks: false },
-      ai: { model: () => model, modelIds: { main: "test-main", fast: "test-main" }, price: { inputPerM: 0, outputPerM: 0 } },
+      ai: { model: () => model, modelIds: { main: "test-main", fast: "test-main" }, prices: { main: { input: 0, output: 0 }, fast: { input: 0, output: 0 } } },
     };
     const r = await respond({ db, client, deferTools: true, chatModel: "claude-haiku-5-5" }, "hi");
     expect(r.text).toBe("ok");

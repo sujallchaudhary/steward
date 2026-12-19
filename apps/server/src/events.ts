@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type { Notifier } from "@steward/brain";
 import { type DB, appendMessage } from "@steward/core";
 
-export type Topic = "messages" | "matters" | "tasks" | "activity" | "learning" | "plan" | "review" | "all";
+export type Topic = "messages" | "matters" | "tasks" | "activity" | "learning" | "plan" | "review" | "models" | "all";
 
 export class EventBus {
   private em = new EventEmitter().setMaxListeners(50);

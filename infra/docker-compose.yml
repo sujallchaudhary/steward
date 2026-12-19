@@ -35,6 +35,7 @@ services:
     env_file: ../.env
     environment:
       DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD:-steward}@postgres:5432/steward
+      STEWARD_INSTALL: compose-source # Settings → Updates shows "git pull && ./scripts/setup.sh"
     ports:
       # Local default: only this computer. Set STEWARD_BIND=0.0.0.0 to reach it from your phone on
       # the same Wi-Fi. In the cloud profile, Caddy is the only public entry point.

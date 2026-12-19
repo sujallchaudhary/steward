@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ChatImage, type ClaudeClient, type OpsContext, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -8,14 +8,17 @@ import pino from "pino";
 import { createBot } from "./bot.ts";
 import { loadEnv } from "./env.ts";
 import { type SystemControl, connectorList, createHttpApp, createLoginLink } from "./http.ts";
-import { type GoogleConfig, canWriteCalendar, stewardEventInfo, syncCalendarNow } from "./integrations/google.ts";
+import { type GoogleConfig, canWriteCalendar, googleTokenMatches, stewardEventInfo, syncCalendarNow } from "./integrations/google.ts";
+import { RECONNECT_CLIENT_CHANGED, sharedGoogleClient } from "./integrations/google-client.ts";
 import { IntegrationStore } from "./integrations/store.ts";
 import { type JobDeps, onWake, runDigest, runRitual, runWeeklyReview, startJobs } from "./jobs.ts";
 import { createNotifier } from "./notifier.ts";
 import { EventBus, recordingNotifier } from "./events.ts";
 import { decide, sendApprovalRequest } from "./approvals.ts";
-import { createEmbedder } from "./integrations/embeddings.ts";
-import { type Embedder, relatedToNote, semanticSearch } from "@steward/core";
+import { type BuiltEmbedder, createEmbedder } from "./integrations/embeddings.ts";
+import { relatedToNote, semanticSearch } from "@steward/core";
+import { createSemanticIndexer, embedderConfigFrom, embeddingUsageRecorder, voiceConfigFrom } from "./ai-models.ts";
+import type { KeySource } from "./integrations/key-source.ts";
 import { RuntimeConfig } from "./config.ts";
 import { TelegramRuntime, validateBotToken } from "./telegram.ts";
 import { WhatsAppRuntime } from "./whatsapp.ts";
@@ -26,9 +29,11 @@ import { getProfile } from "@steward/core";
 import { recoverApprovals, syncRecallCards } from "@steward/core";
 import type { TraceChannel } from "@steward/core";
 import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
-import { chatModelView } from "./chat-model.ts";
+import { ModelsManager, connectionKeyFor } from "./model-connections.ts";
 import { createWebData } from "./integrations/webdata.ts";
 import { createAppsClient } from "./mcp-client.ts";
+import { readFileSync } from "node:fs";
+import { UpdateChecker } from "./updates.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -46,70 +51,100 @@ const store = new IntegrationStore(db, env.APP_SECRET);
 // (env vars, if set, still win). Changes apply live: the listeners below rebuild what changed.
 const config = await RuntimeConfig.load(store);
 const limits = () => config.limits();
+// "Update available" (Settings → Updates): GitHub's latest release, about once a day unless turned off.
+const updates = new UpdateChecker({
+  store,
+  enabled: () => config.get("updates").check !== "off",
+  env: process.env,
+  packageVersion: (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version,
+  log,
+});
 
 let claudeClient: ClaudeClient = unavailableClient("starting");
 let researchClient: ClaudeClient | undefined;
 let claudeError: string | undefined;
+let claudeLabel = "Not configured";
+// Connectors → Models: saved provider connections + the active selection (main + fast model) and the
+// decision model. The old `claude` / `chat.model` settings are migrated into it once, here.
+let models: ModelsManager | undefined;
 function buildClaude() {
-  const c = config.get("claude");
-  try {
-    claudeClient = createClaudeClient({
-      kind: c.provider,
-      awsRegion: c.awsRegion,
-      awsProfile: c.awsProfile,
-      anthropicApiKey: c.anthropicApiKey,
-      bedrockApiKey: c.bedrockApiKey,
-      awsAccessKeyId: c.awsAccessKeyId,
-      awsSecretAccessKey: c.awsSecretAccessKey,
-      model: c.model,
-      fastModel: c.fastModel,
-      apiKey: c.providerApiKey,
-      baseUrl: c.baseUrl,
-      inputPricePerM: c.inputPricePerM,
-      outputPricePerM: c.outputPricePerM,
-      vision: c.images !== "off",
-    });
-    claudeError =
-      c.provider === "anthropic" && !c.anthropicApiKey && !process.env.ANTHROPIC_AUTH_TOKEN
-        ? "Add a Claude API key (or sign in on this machine with `ant auth login`)."
-        : undefined;
-  } catch (err) {
-    claudeError = err instanceof Error ? err.message : String(err);
-    claudeClient = unavailableClient(claudeError);
-  }
-  // Bedrock has no web_search server tool: learning recommendations may use the Claude API for that one step.
-  researchClient = c.provider !== "anthropic" && c.anthropicApiKey ? createClaudeClient({ kind: "anthropic", anthropicApiKey: c.anthropicApiKey }) : undefined;
-  log.info({ provider: providerOf(claudeClient).label, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "claude provider");
+  if (!models) return;
+  const a = models.buildActive();
+  claudeClient = a.client;
+  claudeError = a.error;
+  claudeLabel = a.label;
+  // Learning recommendations may use the Claude API's web search when the selection isn't the Claude API.
+  researchClient = a.research;
+  const logged = JSON.stringify([claudeLabel, claudeError, Boolean(researchClient)]);
+  if (logged !== lastAiLog) log.info({ provider: claudeLabel, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "ai model");
+  lastAiLog = logged;
 }
+let lastAiLog = "";
+let embedderBooted = false;
+models = await ModelsManager.load({
+  db: database.db,
+  secret: env.APP_SECRET,
+  config,
+  store,
+  log,
+  dailyBudgetUsd: () => limits().dailyBudgetUsd,
+  onChange: () => {
+    buildClaude();
+    // Embeddings follow the Bedrock connection's AWS settings and reuse connection keys: rebuild (after boot).
+    if (embedderBooted) void buildEmbedder();
+    bus.emit("models");
+  },
+});
 buildClaude();
 /** Stable handle for everything that calls Claude; its target swaps when settings change. */
 const client = swappableClient(() => claudeClient);
 
-let embedder: Embedder | null = null;
+/**
+ * Keys of model connections, reused by embeddings and voice notes when their own key field is empty
+ * ("uses the key from your OpenAI connection").
+ * Wired to the saved model connections (and provider env keys) via `connectionKeyFor`.
+ */
+const keySource: KeySource = (provider) => connectionKeyFor(database.db, provider, env.APP_SECRET);
+
+let embedder: BuiltEmbedder | null = null;
 let embeddingsError: string | undefined;
-function buildEmbedder() {
-  const e = config.get("embeddings");
-  const c = config.get("claude");
+async function buildEmbedder() {
+  const before = embedder?.model;
   try {
+    const base = embedderConfigFrom(config);
+    // Titan embeddings reuse the Bedrock connection's AWS settings (the active one, else any), then the legacy section.
+    const b = models?.fieldsFor("bedrock") ?? {};
     embedder = createEmbedder({
-      provider: e.provider,
-      claudeProvider: c.provider,
-      voyageApiKey: e.voyageApiKey,
-      aws: { region: c.awsRegion, profile: c.awsProfile, apiKey: c.bedrockApiKey, accessKeyId: c.awsAccessKeyId, secretAccessKey: c.awsSecretAccessKey },
+      ...base,
+      claudeProvider: providerOf(claudeClient).kind === "bedrock" ? "bedrock" : "anthropic",
+      aws: {
+        region: base.aws?.region ?? (b.region || undefined),
+        profile: b.profile || base.aws?.profile,
+        apiKey: b.apiKey || base.aws?.apiKey,
+        accessKeyId: b.accessKeyId || base.aws?.accessKeyId,
+        secretAccessKey: b.secretAccessKey || base.aws?.secretAccessKey,
+      },
+      keySource,
+      onUsage: embeddingUsageRecorder(db),
     });
-    embeddingsError = undefined;
+    const p = embedder ? embeddingProvider(embedder.provider) : undefined;
+    embeddingsError = embedder && p?.needsKey && !(await embedder.auth()).apiKey ? `Add a ${p.label} API key for embeddings, or connect ${p.label} as a model provider` : undefined;
   } catch (err) {
     embedder = null;
     embeddingsError = err instanceof Error ? err.message : String(err);
   }
   log.info({ embeddings: embedder?.model ?? "off", problem: embeddingsError }, "semantic memory");
+  // A new model starts indexing at once (search falls back to keywords until it's done).
+  if (embedder && !embeddingsError && embedder.model !== before) void semanticIndexer.run();
 }
-buildEmbedder();
+const semanticIndexer = createSemanticIndexer({ db, embedder: () => (embeddingsError ? null : embedder), limits, log, onProgress: () => bus.emit("all") });
+await buildEmbedder();
+embedderBooted = true;
 const semantic = () => {
-  const e = embedder;
+  const e = embeddingsError ? null : embedder;
   return e
     ? {
-        search: (q: string, kinds?: Array<"note" | "learning" | "message">) => semanticSearch(db, e, q, { kinds }),
+        search: async (q: string, kinds?: Array<"note" | "learning" | "message">) => (await semanticIndexer.assertQueryBudget(), semanticSearch(db, e, q, { kinds })),
         relatedToNote: (id: string) => relatedToNote(db, e.model, id),
       }
     : undefined;
@@ -122,7 +157,14 @@ const google: GoogleConfig = {
   get clientSecret() {
     return config.get("google").clientSecret;
   },
+  get shared() {
+    return sharedGoogleClient();
+  },
+  get learnLaterPlaylist() {
+    return config.get("youtube").playlist;
+  },
   publicUrl: env.PUBLIC_URL,
+  port: env.PORT,
 };
 
 /** Google Calendar access for the chat's calendar tools (writes still go through approvals). */
@@ -168,7 +210,17 @@ const capture = (url: string, opts: { note?: string | null; trackId?: string | n
   captureLink(captureDeps, url, { note: opts.note, trackId: opts.trackId, source: opts.source ?? "chat" });
 /** Cheap structured calls from button presses (learning session goals). */
 const sessionLlm = () => ({ db, client, dailyBudgetUsd: limits().dailyBudgetUsd });
-const recommendDeps = () => ({ db, client, researchClient, dailyBudgetUsd: limits().dailyBudgetUsd });
+/**
+ * Search for learning recommendations, decided per call: Exa, else Firecrawl search. Each search checks
+ * the daily cap and records its cost (route "web"); without either, Claude's web_search is the fallback.
+ */
+const researchSearch = (): ResearchSearch | undefined => {
+  const a = webData.available();
+  if (a.search) return { source: "Exa", search: (q, o) => webData.search(q, { numResults: o.numResults }) };
+  if (a.read) return { source: "Firecrawl", search: (q, o) => webData.searchFirecrawl(q, { numResults: o.numResults }) };
+  return undefined;
+};
+const recommendDeps = () => ({ db, client, researchSearch: researchSearch(), researchClient, dailyBudgetUsd: limits().dailyBudgetUsd });
 const recommend = async (trackId: string) => {
   const items = await recommendNext(recommendDeps(), trackId);
   return items.length
@@ -183,7 +235,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number; channel?: 
     {
       db,
       client,
-      chatModel: chatCfg.model,
+      chatModel: models?.chatModel(),
       deferTools: chatCfg.deferTools === "on",
       dailyBudgetUsd: limits().dailyBudgetUsd,
       capture: async (url, o) => {
@@ -231,7 +283,7 @@ const ritual = (kind: "morning" | "evening" | "weekly" | "digest") =>
 const transcribeNote = async (audio: Uint8Array, seconds: number) => {
   let transcriber;
   try {
-    transcriber = createTranscriber(config.get("voice"));
+    transcriber = await createTranscriber(voiceConfigFrom(config), { keySource });
   } catch (err) {
     throw new VoiceError(`Voice notes aren't set up correctly: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -309,7 +361,10 @@ const checkProblems = async () => {
         whatsapp: () => (config.get("whatsapp").enabled === "on" ? whatsapp.status() : undefined),
         google: async () => {
           const g = await store.get("google");
-          return g ? { status: g.status, lastError: (g.meta.lastError as string | null | undefined) ?? null } : null;
+          if (!g) return null;
+          // A sign-in from another client (own ↔ shared) can't be refreshed: ask to reconnect.
+          if (g.status === "connected" && g.credentials && !googleTokenMatches(google, g)) return { status: "needs_reconnect", lastError: RECONNECT_CLIENT_CHANGED };
+          return { status: g.status, lastError: (g.meta.lastError as string | null | undefined) ?? null };
         },
         dailyBudgetUsd: () => limits().dailyBudgetUsd,
       },
@@ -332,18 +387,18 @@ jobDeps = {
   get embedder() {
     return embedder ?? undefined;
   },
+  semanticIndexer,
   onChange: () => bus.emit("all"),
   alerts,
   apps: appsClient,
   web: webData,
+  updates,
+  // The decision model chosen under Models (Nace, any model, or the fast model).
+  decider: (base, onError) => models!.decider(base, onError),
 };
 
 config.onChange(async (section) => {
-  if (section === "claude") {
-    buildClaude();
-    buildEmbedder();
-  }
-  if (section === "embeddings") buildEmbedder();
+  if (section === "embeddings") await buildEmbedder();
   if (section === "telegram") await telegram.apply();
   if (section === "whatsapp") await whatsapp.apply();
   void checkProblems();
@@ -353,8 +408,8 @@ config.onChange(async (section) => {
 /** Controls behind the dashboard's settings forms. */
 const system: SystemControl = {
   status: () => ({
-    claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchClient) || providerOf(claudeClient).webSearch },
-    embeddings: { model: embedder?.model ?? null, error: embeddingsError },
+    claude: { label: claudeLabel, kind: providerOf(claudeClient).kind, ready: !claudeError, error: claudeError, research: Boolean(researchSearch()) || Boolean(researchClient) || providerOf(claudeClient).webSearch },
+    embeddings: { model: embedder?.model ?? null, label: embedder?.label, error: embeddingsError },
     telegram: telegram.status(),
     whatsapp: whatsapp.status(),
   }),
@@ -364,7 +419,12 @@ const system: SystemControl = {
   unlinkTelegram: () => config.update("telegram", { chatId: null }, { internal: true }),
   validateTelegramToken: validateBotToken,
   // The smallest real request: proves the key/credentials, region or base URL, and model access.
-  testClaude: () => testConnection(client),
+  testClaude: async () => {
+    if (!models?.selection()) return testConnection(client);
+    const r = await models.check();
+    if (!r.ok) throw new Error(r.error ?? "The check failed.");
+    return `${claudeLabel} answered.`;
+  },
 };
 
 /** What the agent's ops tools may do on the server (tools-ops.ts): same paths as the dashboard and buttons. */
@@ -373,13 +433,10 @@ const ops: OpsContext = {
   decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d),
   limits,
   setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
-  connections: () => connectorList({ db, env, store, google, config, system }, new Date()),
+  connections: () => connectorList({ db, env, store, google, config, system, keySource }, new Date()),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
-  chatModel: () => {
-    const v = chatModelView(config);
-    return { model: v.model, locked: v.modelLocked, applies: v.applies, provider: String(v.provider) };
-  },
-  setChatModel: async (model) => (await config.update("chat", { model }), config.get("chat").model),
+  chatModel: () => models!.chatModelInfo(),
+  setChatModel: (model) => models!.setChatModel(model),
 };
 
 const app = createHttpApp({
@@ -403,12 +460,18 @@ const app = createHttpApp({
   system,
   alerts,
   apps: appsClient,
+  updates,
+  keySource,
+  semanticIndexer,
+  models,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 
 const boss = await startJobs(jobDeps);
 await telegram.apply();
 await whatsapp.apply(); // reconnects a linked device on every start
+// The selected model gets one tiny check at startup (non-blocking; the result shows on Models).
+models.checkInBackground();
 // Status-based problems (bot stopped, WhatsApp logged out, Google revoked, spend cap): every minute.
 await checkProblems();
 const problemTimer = setInterval(() => void checkProblems(), 60_000);

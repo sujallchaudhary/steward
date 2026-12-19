@@ -10,6 +10,7 @@
  *   recall-lenses     every 10 min — extra recall cards (cause/contrast/example/application) for new takeaways
  *   routines-learn    every 6 h — credit routine uses; propose ≤1 learned routine (cheap model, background allowance)
  *   user-model        weekly (review day, 04:15) — picture-of-you hypotheses (one call, background allowance)
+ *   update-check      every 6 h (and once at start) — asks GitHub for the latest release at most once a day
  */
 import {
   BudgetExceededError,
@@ -20,6 +21,8 @@ import {
   type Notifier,
   type RitualResult,
   createDecider,
+  type Decider,
+  type LlmDeps,
   eveningCheckout,
   morningBrief,
   observerTick,
@@ -39,11 +42,10 @@ import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
 import type { Env } from "./env.ts";
-import { type GoogleConfig, googleConfigured, learnLaterVideoIds, syncGoogleCalendar } from "./integrations/google.ts";
-import { captureLink } from "./capture.ts";
+import { type GoogleConfig, googleConfigured, syncGoogleCalendar } from "./integrations/google.ts";
+import { learnLaterSource, syncLearnLater } from "./learn-later.ts";
 import { syncFeeds } from "./integrations/feeds.ts";
-import { learningItems, pruneAppEvents } from "@steward/core";
-import { inArray } from "drizzle-orm";
+import { pruneAppEvents } from "@steward/core";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { type Alerts, budgetProblem, jobProblem, trackFailures } from "./alerts.ts";
 
@@ -66,6 +68,7 @@ export const QUEUES = {
   routines: "routines-learn",
   userModel: "user-model",
   apps: "apps-refresh",
+  updates: "update-check",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -92,12 +95,18 @@ export interface JobDeps {
   onChange?: () => void;
   /** Semantic memory embedder (absent = off). */
   embedder?: Embedder;
+  /** Budget-checked indexing (ai-models.ts); without it the job indexes directly. */
+  semanticIndexer?: { batch(): Promise<number | "budget" | "off"> };
   /** Failure alerts (tell the user once per 24h when a job keeps failing). */
   alerts?: Pick<Alerts, "raise" | "resolve">;
   /** Connected apps (mcp-client.ts): daily tool-list refresh. */
   apps?: { refreshAll(): Promise<{ ok: number; failed: number }> };
   /** Exa search for meeting briefs (observer, people feature), when connected. */
   web?: WebAccess;
+  /** Update checks (updates.ts): GitHub's latest release, at most about once a day; never throws. */
+  updates?: { maybeCheck(): Promise<unknown> };
+  /** The decision model chosen under Connectors → Models (model-connections.ts); absent = Nace → fast model. */
+  decider?: (llm: LlmDeps, onError: (decider: string, err: unknown) => void) => Decider;
 }
 
 /**
@@ -229,10 +238,9 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await boss.schedule(QUEUES.calendar, "*/10 * * * *");
 
   await work(QUEUES.tick, async () => {
-    const decider = createDecider(
-      { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
-      { naceApiKey: await naceKey(deps), onError: (d, err) => log.warn({ decider: d, err: String(err) }, "decider failed") },
-    );
+    const llm = { db: deps.db, client: deps.client, dailyBudgetUsd: deps.limits().dailyBudgetUsd };
+    const onDeciderError = (d: string, err: unknown) => log.warn({ decider: d, err: String(err) }, "decider failed");
+    const decider = deps.decider ? deps.decider(llm, onDeciderError) : createDecider(llm, { naceApiKey: await naceKey(deps), onError: onDeciderError });
     // Reflective heartbeat: $0 gate in code, at most one fast-model call; runs first so a finding
     // goes through observerTick's delivery rules in this same tick. Never blocks the observer.
     const beat = await heartbeatTick({
@@ -276,16 +284,19 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   });
   await boss.schedule(QUEUES.youtube, "*/30 * * * *");
   await work(QUEUES.youtube, async () => {
-    if (!googleConfigured(deps.google) || (await deps.store.get("google"))?.status !== "connected") return;
-    log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync");
+    if (!(await learnLaterSource(deps.google, deps.store))) return; // neither a playlist link nor a signed-in account
+    const added = await syncLearnLater({ ...deps, dailyBudgetUsd: deps.limits().dailyBudgetUsd });
+    log.info({ added }, "youtube learn-later sync");
+    if (added) deps.onChange?.();
   });
   await work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
   await boss.schedule(QUEUES.embeddings, "*/10 * * * *");
   await work(QUEUES.embeddings, async () => {
     const embedder = deps.embedder; // read live: semantic memory can be switched on in the dashboard
     if (!embedder) return;
-    const n = await indexMemory(deps.db, embedder);
-    if (n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
+    // The indexer checks the background allowance and daily cap before each batch.
+    const n = deps.semanticIndexer ? await deps.semanticIndexer.batch() : await indexMemory(deps.db, embedder);
+    if (typeof n === "number" && n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
   });
   await boss.schedule(QUEUES.reflect, "41 */3 * * *");
   await work(QUEUES.reflect, async () => {
@@ -359,6 +370,16 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     if (r.sent || r.silent || r.failed || r.missed || r.unknown) log.info(r, "reminders");
   });
 
+  // "Update available": the job wakes every 6 h and checks only when the last check is ~a day old,
+  // so a fresh install learns about releases soon after starting. Offline or rate-limited is recorded, not thrown.
+  await boss.schedule(QUEUES.updates, "11 */6 * * *");
+  await work(QUEUES.updates, async () => {
+    if (!deps.updates) return;
+    const r = await deps.updates.maybeCheck();
+    if (r === "checked") deps.onChange?.();
+  });
+  if (deps.updates) await boss.send(QUEUES.updates, {}, { startAfter: 60 });
+
   log.info("background jobs started");
   return boss;
 }
@@ -370,26 +391,6 @@ export async function onWake(deps: JobDeps, now = new Date()): Promise<string> {
   const minute = l.getHours() * 60 + l.getMinutes();
   if (minute < 4 * 60 + 30 || minute >= 12 * 60) return "outside morning window";
   return runRitual(deps, "morning", now);
-}
-
-/** New videos in the user's "Learn Later" YouTube playlist become learning items (max 20 per run). */
-export async function syncLearnLater(deps: JobDeps): Promise<number> {
-  const ids = await learnLaterVideoIds(deps.google, deps.store);
-  if (!ids?.length) return 0;
-  const urls = ids.map((id) => `https://www.youtube.com/watch?v=${id}`);
-  const known = new Set(
-    (await deps.db.select({ url: learningItems.url }).from(learningItems).where(inArray(learningItems.url, urls))).map((r) => r.url),
-  );
-  let added = 0;
-  for (const url of urls.filter((u) => !known.has(u)).slice(0, 20)) {
-    await captureLink(
-      { db: deps.db, client: deps.client, google: deps.google, store: deps.store, log: deps.log, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
-      url,
-      { source: "youtube" },
-    );
-    added++;
-  }
-  return added;
 }
 
 /** Sunday review: summary + accept/change buttons, then each candidate insight and mute suggestion. Once per week. */

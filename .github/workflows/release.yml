@@ -59,6 +59,9 @@ jobs:
           shellcheck -s sh install.sh
           awk "/^cat > steward <<'HELPER'/{f=1;next}/^HELPER\$/{f=0}f" install.sh > /tmp/steward-helper.sh
           shellcheck -s sh /tmp/steward-helper.sh
+          shellcheck -s sh scripts/test-auto-update.sh
+      - name: Update logic (dry run, fake GitHub answers; /bin/sh is dash here)
+        run: sh scripts/test-auto-update.sh
 
   verify:
     name: Verify the image and the installer
@@ -76,6 +79,7 @@ jobs:
           platforms: linux/amd64
           tags: steward:release-test
           load: true
+          build-args: STEWARD_VERSION=${{ needs.checks.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
@@ -96,6 +100,10 @@ jobs:
           link="$(grep -o 'http://localhost:18080/auth/callback?token=[A-Za-z0-9_-]*' /tmp/install.log | tail -n 1)"
           cookie="$(curl -s -o /dev/null -D - "$link" | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | head -n 1)"
           curl -fsS -H "cookie: $cookie" http://localhost:18080/api/setup | grep -q '"steps"'
+          # The image knows its version; the installer's compose mounts the auto-update status.
+          curl -fsS -H "cookie: $cookie" http://localhost:18080/api/updates | grep -q "\"current\":\"${{ needs.checks.outputs.version }}\""
+          curl -fsS -H "cookie: $cookie" http://localhost:18080/api/updates | grep -q '"how":"installer"'
+          "$dir/steward" auto-update status
           "$dir/steward" login-link | grep -q '/auth/callback?token='
           "$dir/steward" backup
           ls "$dir"/backups/steward-*.sql.gz
@@ -153,6 +161,7 @@ jobs:
           file: infra/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: STEWARD_VERSION=${{ needs.checks.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}

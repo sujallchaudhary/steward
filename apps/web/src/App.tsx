@@ -8,6 +8,7 @@ import { api } from "./lib/api.ts";
 import { usePath } from "./lib/router.tsx";
 import { Brain } from "./pages/Brain.tsx";
 import { MemoryPage } from "./pages/Memory.tsx";
+import { Models } from "./pages/Models.tsx";
 import { Connectors } from "./pages/Connectors.tsx";
 import { Goals } from "./pages/Goals.tsx";
 import { Inbox } from "./pages/Inbox.tsx";
@@ -37,6 +38,7 @@ const PAGES: Record<string, React.ComponentType> = {
   "/memory": MemoryPage,
   "/inbox": Inbox,
   "/usage": Usage,
+  "/models": Models,
   "/connectors": Connectors,
   "/settings": Settings,
   "/setup": Setup,

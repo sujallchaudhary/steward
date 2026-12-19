@@ -1,5 +1,6 @@
 /**
  * Web data for the chat tools (brain/src/tools-web.ts): Exa for search, Firecrawl for reading a page.
+ * Learning recommendations (brain/src/learning.ts recommendNext) search through Exa, else Firecrawl search.
  * Keys come from the dashboard (Connectors → Exa / Firecrawl; env EXA_API_KEY / FIRECRAWL_API_KEY lock
  * them). Every call checks the daily cap first and records its cost afterwards (route "web"), like voice
  * notes. Results are page text from the internet: the tools wrap it with untrusted() before the model
@@ -76,7 +77,7 @@ const record = (db: DB, model: string, costUsd: number, route = "web") =>
   recordUsage(db, { route, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd });
 
 /** A readable error for the user from a vendor's HTTP status. */
-function vendorError(vendor: string, status: number, body: string): WebDataError {
+function vendorError(vendor: string, status: number, body: string, what: "search" | "page read" = vendor === "Exa" ? "search" : "page read"): WebDataError {
   const why =
     status === 401 || status === 403
       ? `the ${vendor} key was refused; check it under Connectors → ${vendor}`
@@ -85,13 +86,14 @@ function vendorError(vendor: string, status: number, body: string): WebDataError
         : status === 429
           ? `${vendor} is rate-limiting us; try again in a minute`
           : `${vendor} returned ${status}${body ? `: ${body.slice(0, 160)}` : ""}`;
-  return new WebDataError(`Web ${vendor === "Exa" ? "search" : "page read"} failed: ${why}.`);
+  return new WebDataError(`Web ${what} failed: ${why}.`);
 }
 
 export function createWebData(deps: WebDataDeps) {
   const f = deps.fetch ?? fetch;
   const now = deps.now ?? (() => new Date());
   return {
+    /** `search` is Exa (chat's web_search); `read` is Firecrawl, which can also search for learning recommendations. */
     available: () => ({ search: Boolean(deps.exa().apiKey), read: Boolean(deps.firecrawl().apiKey) || !isFirecrawlCloud(deps.firecrawl().baseUrl) }),
 
     /** Exa search: up to `numResults` pages with short highlights (no full text, to keep tokens low). */
@@ -133,6 +135,44 @@ export function createWebData(deps: WebDataDeps) {
         url: r.url,
         ...(r.publishedDate && { publishedDate: r.publishedDate.slice(0, 10) }),
         highlights: (r.highlights ?? []).map((h) => h.trim()).filter(Boolean),
+      }));
+    },
+
+    /**
+     * Firecrawl search (the second choice for learning recommendations when Exa isn't connected):
+     * titles, links and the result snippet, no page content. Same budget check and cost recording.
+     */
+    async searchFirecrawl(query: string, opts: { numResults?: number; route?: string } = {}): Promise<WebSearchResult[]> {
+      const cfg = deps.firecrawl();
+      if (!cfg.apiKey && isFirecrawlCloud(cfg.baseUrl)) {
+        throw new WebDataError("Firecrawl isn't connected. Add a Firecrawl API key in the dashboard: Connectors → Firecrawl.");
+      }
+      await checkBudget(deps, now());
+      const limit = Math.min(Math.max(opts.numResults ?? 5, 1), 10);
+      let res: Response;
+      try {
+        res = await f(`${cfg.baseUrl.replace(/\/+$/, "")}/v2/search`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(cfg.apiKey && { authorization: `Bearer ${cfg.apiKey}` }) },
+          body: JSON.stringify({ query, limit, sources: ["web"], timeout: 30_000 }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (err) {
+        throw new WebDataError(`Web search failed: ${err instanceof Error ? err.message : String(err)}.`);
+      }
+      const text = await res.text();
+      if (!res.ok) throw vendorError("Firecrawl", res.status, text, "search");
+      type Hit = { title?: string | null; url?: string | null; description?: string | null };
+      const json = JSON.parse(text) as { success?: boolean; error?: string; data?: { web?: Hit[] } | Hit[]; creditsUsed?: number };
+      if (json.success === false) throw new WebDataError(`Web search failed: ${json.error ?? "Firecrawl returned no results"}.`);
+      // v2 answers { data: { web: [...] } }; older servers (self-hosted v1) answer { data: [...] }.
+      const hits = (Array.isArray(json.data) ? json.data : (json.data?.web ?? [])).filter((h): h is Hit & { url: string } => typeof h?.url === "string" && h.url.length > 0);
+      // Firecrawl bills search at 2 credits per 10 results; it reports creditsUsed when it can.
+      await record(deps.db, "firecrawl", (json.creditsUsed ?? 2 * Math.max(1, Math.ceil(hits.length / 10))) * cfg.pricePerPageUsd, opts.route);
+      return hits.slice(0, limit).map((h) => ({
+        title: h.title?.trim() || h.url,
+        url: h.url,
+        highlights: h.description?.trim() ? [h.description.trim()] : [],
       }));
     },
 

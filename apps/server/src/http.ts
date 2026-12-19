@@ -137,7 +137,7 @@ import { chatModelView } from "./chat-model.ts";
 import { deadlineRisks, getOutlook } from "@steward/core";
 import { HabitError, WEEKDAY_CODES, addHabit, archiveHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
-import { type ChatImage, ImageError } from "@steward/brain";
+import { type ChatImage, FeatureUnavailableError, ImageError, transcriptionProvider } from "@steward/brain";
 import { bodyLimit } from "hono/body-limit";
 import { CHAT_BODY_LIMIT, readChatRequest } from "./integrations/images.ts";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
@@ -151,17 +151,22 @@ import { randomToken, sha256, sign, verify } from "./crypto.ts";
 import type { Env } from "./env.ts";
 import {
   type GoogleConfig,
+  beginGoogleSignIn,
   completeGoogleAuth,
-  googleAuthUrl,
-  googleConfigured,
+  googleTokenMatches,
+  selectedGoogleClient,
+  webRedirectUri,
+  youtubeAccountReady,
   YOUTUBE_SCOPE,
   CALENDAR_WRITE_SCOPE,
   listGoogleCalendars,
   syncGoogleCalendar,
 } from "./integrations/google.ts";
+import { GoogleSignIns, PastedUrlError, RECONNECT_CLIENT_CHANGED, parsePastedCallback } from "./integrations/google-client.ts";
+import { playlistIdFrom } from "./integrations/youtube-feed.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { ConfigError, type RuntimeConfig, SECTION_IDS, type Section } from "./config.ts";
-import { isFirecrawlCloud } from "./integrations/webdata.ts";
+import { WebDataError, isFirecrawlCloud } from "./integrations/webdata.ts";
 import type { TelegramStatus } from "./telegram.ts";
 import type { WhatsAppStatus } from "./whatsapp.ts";
 import { createIngestApp } from "./ingest.ts";
@@ -174,11 +179,17 @@ import type { AppsClient } from "./mcp-client.ts";
 import { PeopleError } from "@steward/core";
 import { mountPeopleRoutes } from "./http-people.ts";
 import { mountSetupRoutes } from "./setup.ts";
+import { type UpdateChecker, mountUpdateRoutes } from "./updates.ts";
+import { type SemanticIndexer, describeVoice, mountAiModelRoutes } from "./ai-models.ts";
+import type { KeySource } from "./integrations/key-source.ts";
+import { ModelsError, type ModelsManager } from "./model-connections.ts";
+import { modelsApi } from "./models-http.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
-  claude: { label: string; ready: boolean; error?: string; research: boolean };
-  embeddings: { model: string | null; error?: string };
+  claude: { label: string; ready: boolean; error?: string; research: boolean; /** Provider id of the selection (catalog id). */ kind?: string };
+  /** `label`: provider · model, e.g. "OpenAI · text-embedding-3-small". */
+  embeddings: { model: string | null; label?: string; error?: string };
   telegram: TelegramStatus;
   whatsapp?: WhatsAppStatus;
 }
@@ -230,12 +241,26 @@ export interface HttpDeps {
   semanticModel?: () => string | undefined;
   /** Connected apps (Steward as an MCP client): /api/mcp-connections and the /mcp-events webhook. */
   apps?: AppsClient;
+  /** Update checks and the host's auto-update status (Settings → Updates). */
+  updates?: UpdateChecker;
+  /** Keys of model connections, reused by embeddings and voice when their own key is empty. */
+  keySource?: KeySource;
+  /** Semantic-memory indexing (progress and "re-index now" on the Connectors page). */
+  semanticIndexer?: SemanticIndexer;
+  /** Model connections, selection and decision model (/api/models). */
+  models?: ModelsManager;
   now?: () => Date;
 }
 
 const SESSION = "steward_session";
 const SESSION_TTL = 30 * 86_400_000;
 const LOGIN_TTL = 10 * 60_000;
+
+/** Where the shared-client sign-in lands when the browser reaches Steward without the dashboard session. */
+const PASTE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Finish Google sign-in</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.25rem;color:#18181b}code{background:#f4f4f5;padding:.1rem .3rem;border-radius:.25rem}</style></head>
+<body><h1 style="font-size:1.25rem">Almost done</h1><p>Copy this page's whole address from the address bar, then paste it into Steward under <b>Connectors → Google Calendar → Paste the address</b>.</p>
+<p style="color:#71717a;font-size:13px">This window isn't signed in to Steward, so it can't finish the sign-in by itself.</p></body></html>`;
 
 /** Create a one-time login link (sent via Telegram /login, or printed by the login-link command). */
 export async function createLoginLink(db: DB, publicUrl: string, now = new Date(), ttlMs = LOGIN_TTL): Promise<string> {
@@ -245,8 +270,20 @@ export async function createLoginLink(db: DB, publicUrl: string, now = new Date(
 }
 
 /** Status of every connector, as shown on the Connectors page (and told by Steward when asked). */
-export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system">, at: Date) {
+export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system" | "keySource">, at: Date) {
   const google = await deps.store.get("google");
+  const gClient = selectedGoogleClient(deps.google);
+  // Refresh tokens are bound to the client that issued them: after switching own ↔ shared, sign in again.
+  const gMismatch = Boolean(gClient && google?.status === "connected" && google.credentials && !googleTokenMatches(deps.google, google));
+  const ytScope = ((google?.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE);
+  let playlistId: string | null = null;
+  let playlistError: string | null = null;
+  try {
+    playlistId = deps.google.learnLaterPlaylist ? playlistIdFrom(deps.google.learnLaterPlaylist) : null;
+  } catch (err) {
+    playlistError = err instanceof Error ? err.message : String(err);
+  }
+  const ytAccount = youtubeAccountReady(deps.google, google);
   const sys = deps.system?.status();
   const tg = sys?.telegram;
   const claude = sys?.claude;
@@ -278,31 +315,36 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       detail: !claude
         ? "Configured on the server"
         : !claude.ready
-          ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
-          : claude.label.startsWith("Amazon Bedrock")
-            ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
-            : claude.label.startsWith("Claude API")
+          ? (claude.error ?? "Connect an AI model under Models.")
+          : (claude.kind ?? (claude.label.startsWith("Amazon Bedrock") ? "bedrock" : claude.label.startsWith("Claude API") ? "anthropic" : "other")) === "bedrock"
+            ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`
+            : (claude.kind ?? (claude.label.startsWith("Claude API") ? "anthropic" : "other")) === "anthropic"
               ? "Ready."
-              : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need Claude's web search: add a Claude API key for that step."}`,
+              : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`,
     },
     {
       id: "google",
       name: "Google Calendar",
-      status: !googleConfigured(deps.google) ? "unavailable" : (google?.status ?? "disconnected"),
-      detail: !googleConfigured(deps.google)
+      status: !gClient ? "unavailable" : gMismatch ? "needs_reconnect" : (google?.status ?? "disconnected"),
+      detail: !gClient
         ? "Add your Google OAuth client below to connect your calendar."
-        : google?.meta.email
-          ? `Signed in as ${String(google.meta.email)}`
-          : "Read-only access to your calendar",
-      meta: google
-        ? {
-            calendars: google.meta.calendars ?? ["primary"],
-            lastSyncAt: google.lastSyncAt,
-            lastError: google.meta.lastError ?? null,
-            timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
-            redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback`,
-          }
-        : { redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback` },
+        : gMismatch
+          ? RECONNECT_CLIENT_CHANGED
+          : google?.meta.email
+            ? `Signed in as ${String(google.meta.email)}`
+            : "Sign in with Google for read-only access to your calendar.",
+      meta: {
+        ...(google && {
+          calendars: google.meta.calendars ?? ["primary"],
+          lastSyncAt: google.lastSyncAt,
+          lastError: gMismatch ? null : (google.meta.lastError ?? null),
+          timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
+        }),
+        clientKind: gClient?.kind ?? null,
+        sharedAvailable: Boolean(deps.google.shared),
+        ownLockedByEnv: Boolean(deps.config && (deps.config.isEnvLocked("google", "clientId") || deps.config.isEnvLocked("google", "clientSecret"))),
+        redirectUri: webRedirectUri(deps.google),
+      },
     },
     {
       id: "memory",
@@ -311,8 +353,8 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       detail: emb?.error
         ? emb.error
         : emb?.model
-          ? `Finds related ideas by meaning (${emb.model.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
-          : "Off: recall uses keywords only. Choose Amazon Titan (your AWS account) or Voyage AI below.",
+          ? `Finds related ideas by meaning (${emb.label ?? emb.model}${emb.model.startsWith("bedrock") ? ", in your AWS account" : ""}). Vectors are stored in your own database.`
+          : "Off: recall uses keywords only. Pick an embedding model below: Voyage, OpenAI, Gemini, Mistral, Cohere, Jina, Bedrock, Fireworks, or Ollama on your own computer.",
     },
     ...(sys?.whatsapp
       ? [
@@ -343,25 +385,20 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       : []),
     ...(deps.config
       ? [
-          (() => {
-            const v = deps.config.get("voice");
-            const name = { off: "", openai: "OpenAI", groq: "Groq", "openai-compatible": "your own server" }[v.provider];
+          await (async () => {
+            const v = await describeVoice({ config: deps.config!, keySource: deps.keySource });
+            const name = v.provider === "off" ? "" : v.provider === "openai-compatible" ? "your own server" : (transcriptionProvider(v.provider)?.label ?? v.provider);
+            const via = v.keyFrom === "connection" ? `, using your ${name} connection's key` : "";
             return {
               id: "voice",
               name: "Voice notes",
-              // OpenAI's client also reads OPENAI_API_KEY from the server environment; Groq needs a key here.
-              ...(() => {
-                const missingKey = (v.provider === "groq" && !v.apiKey) || (v.provider === "openai" && !v.apiKey && !process.env.OPENAI_API_KEY);
-                return {
-                  status: v.provider === "off" ? "disconnected" : missingKey ? "needs_setup" : "connected",
-                  detail:
-                    v.provider === "off"
-                      ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq or a local server."
-                      : missingKey
-                        ? `Add your ${name} API key to start transcribing.`
-                        : `Transcribed by ${name}${v.model ? ` (${v.model})` : ""}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
-                };
-              })(),
+              status: v.provider === "off" ? "disconnected" : v.ready ? "connected" : "needs_setup",
+              detail:
+                v.provider === "off"
+                  ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq, Deepgram, ElevenLabs, Mistral, Gemini, AssemblyAI or a local server."
+                  : !v.ready
+                    ? (v.error ?? `Finish setting up ${name}.`)
+                    : `Transcribed by ${name}${v.modelId ? ` (${v.modelId})` : ""}${via}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
             };
           })(),
         ]
@@ -370,13 +407,13 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       id: "exa",
       name: "Exa (web search)",
       status: exaSet ? "connected" : "disconnected",
-      detail: "Optional. Lets chat search the web (\"look up…\"). Results are treated as untrusted text; each search counts toward the daily cap.",
+      detail: "Optional. Lets chat search the web (\"look up…\") and finds learning recommendations, with any AI provider. Results are treated as untrusted text; each search counts toward the daily cap.",
     },
     {
       id: "firecrawl",
       name: fc && !isFirecrawlCloud(fc.baseUrl) ? "Firecrawl (reading links, self-hosted)" : "Firecrawl (reading links)",
       status: firecrawlSet ? "connected" : "disconnected",
-      detail: "Optional. Lets chat read a page you share (\"summarise this link\"). Public pages only; the text is treated as untrusted.",
+      detail: "Optional. Lets chat read a page you share (\"summarise this link\"), and searches for learning recommendations when Exa isn't connected. Public pages only; the text is treated as untrusted.",
     },
     {
       id: "nace",
@@ -413,17 +450,27 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
     {
       id: "youtube",
       name: "YouTube Learn Later",
-      status: !googleConfigured(deps.google)
-        ? "unavailable"
-        : google?.status !== "connected"
-          ? "disconnected"
-          : ((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
-            ? "connected"
-            : "needs_reconnect",
-      detail:
-        google?.status === "connected" && !((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
-          ? "Reconnect Google to grant read-only YouTube access."
-          : 'Make a playlist named "Learn Later" on YouTube; new videos land in your learning backlog with their length.',
+      status: playlistId || ytAccount
+        ? "connected"
+        : playlistError
+          ? "needs_setup"
+          : gMismatch || (gClient && google?.status === "connected" && !ytScope) || (gClient && google?.status === "needs_reconnect")
+            ? "needs_reconnect"
+            : "disconnected",
+      detail: playlistId
+        ? `Following your playlist link. New videos land in your learning backlog${ytAccount ? " with their length" : "; lengths are estimated (sign in with Google for exact ones)"}.`
+        : playlistError
+          ? `Playlist link: ${playlistError}`
+          : ytAccount
+            ? 'Watching the playlist named "Learn Later" in your YouTube account. New videos land in your learning backlog with their length.'
+            : gMismatch || (gClient && google?.status === "needs_reconnect")
+              ? "Sign in with Google again, or paste a public or unlisted playlist link instead."
+              : gClient && google?.status === "connected"
+                ? "Reconnect Google to grant read-only YouTube access, or paste a public or unlisted playlist link instead."
+                : gClient
+                  ? 'Sign in with Google and make a playlist named "Learn Later", or paste a public or unlisted playlist link (no sign-in). New videos land in your learning backlog.'
+                  : "Paste the link of a public or unlisted YouTube playlist (no sign-in needed). New videos land in your learning backlog.",
+      meta: { googleSignIn: Boolean(gClient), googleConnected: google?.status === "connected" && !gMismatch, clientKind: gClient?.kind ?? null, playlistId },
     },
   ];
 }
@@ -434,6 +481,7 @@ export function createHttpApp(deps: HttpDeps) {
   const secure = deps.env.PUBLIC_URL.startsWith("https://");
   const secret = deps.env.APP_SECRET;
   const limits = () => deps.config?.limits() ?? { dailyBudgetUsd: 2, proactiveBudgetUsd: 0.5 };
+  const googleSignIns = new GoogleSignIns();
   const LOGIN_HINT = "Send /login to your Steward bot, or run `steward login-link` (installer) or `npm run login-link` (source) on the server, for a sign-in link.";
 
   const authed = (c: Context) => {
@@ -452,8 +500,11 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+    if (err instanceof ModelsError) return c.json({ error: err.message, ...err.extra }, err.status);
     if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof ImageError || err instanceof RoutineError || err instanceof PeopleError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
+    // Something the user can fix in Connectors (e.g. recommendations without a web search connected).
+    if (err instanceof FeatureUnavailableError || err instanceof WebDataError) return c.json({ error: err.message }, 409);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
   });
@@ -755,6 +806,8 @@ export function createHttpApp(deps: HttpDeps) {
 
   // People (light CRM) and upcoming meeting briefs: http-people.ts.
   mountPeopleRoutes(api, { db: deps.db, now, body });
+  // Embedding and transcription model catalogs, current choice and indexing progress: ai-models.ts.
+  mountAiModelRoutes(api, { db: deps.db, config: deps.config, keySource: deps.keySource, indexer: deps.semanticIndexer });
 
   api.get("/usage", async (c) => {
     const days = Math.min(Number(c.req.query("days")) || 14, 90);
@@ -1199,7 +1252,12 @@ export function createHttpApp(deps: HttpDeps) {
 
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => c.json(await connectorList(deps, now())));
-  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()) });
+  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()), ...(deps.models && { aiReady: () => deps.models!.ready() }) });
+  if (deps.updates) mountUpdateRoutes(api, { updates: deps.updates });
+  if (deps.models) {
+    const models = deps.models;
+    api.route("/models", modelsApi(() => models));
+  }
   api.delete("/connectors/:provider", async (c) => {
     const provider = c.req.param("provider");
     if (provider !== "google") throw new HttpError(400, "unknown connector");
@@ -1221,6 +1279,14 @@ export function createHttpApp(deps: HttpDeps) {
     const section = c.req.param("section") as Section;
     if (!SECTION_IDS.includes(section)) throw new HttpError(404, "unknown settings section");
     const { values } = await body(c, z.object({ values: z.record(z.string(), z.union([z.string().max(5000), z.number(), z.null()])) }));
+    if (deps.models && section === "claude") throw new HttpError(410, "AI models moved to Connectors → Models (/api/models).");
+    // The chat model is the selection's main model now (Claude connections).
+    if (deps.models && section === "chat" && "model" in values) {
+      const model = values.model;
+      delete values.model;
+      if (typeof model === "string" && model.trim()) await deps.models.setChatModel(model);
+      if (!Object.keys(values).length) return c.json({ ok: true, sections: cfg().view() });
+    }
     const token = values.botToken;
     if (section === "telegram" && typeof token === "string" && token.trim() && deps.system) {
       try {
@@ -1260,8 +1326,12 @@ export function createHttpApp(deps: HttpDeps) {
     await sys().unlinkWhatsApp?.();
     return c.json({ ok: true });
   });
-  api.get("/config/chat-model", (c) => c.json(chatModelView(cfg())));
+  api.get("/config/chat-model", (c) => c.json(chatModelView(cfg(), undefined, deps.models?.chatModelInfo())));
   api.post("/config/claude/test", async (c) => {
+    if (deps.models) {
+      const r = await deps.models.check().catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      return c.json({ ok: r.ok, detail: r.ok ? "The selected model answered." : (r.error ?? "The check failed.") });
+    }
     try {
       return c.json({ ok: true, detail: await sys().testClaude() });
     } catch (err) {
@@ -1273,6 +1343,33 @@ export function createHttpApp(deps: HttpDeps) {
     const { ids } = await body(c, z.object({ ids: z.array(z.string()).min(1).max(20) }));
     await deps.store.save("google", { meta: { calendars: ids } });
     return c.json({ ok: true, events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) });
+  });
+  api.post("/connectors/google/sign-in", async (c) => {
+    const { write } = await body(c, z.object({ write: z.boolean().optional() }));
+    try {
+      const s = beginGoogleSignIn(deps.google, googleSignIns, { write, requestHost: c.req.header("host"), nowMs: now().getTime() });
+      return c.json({ url: s.url, mode: s.mode });
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  });
+  api.post("/connectors/google/finish", async (c) => {
+    const { url } = await body(c, z.object({ url: z.string().min(1).max(4000) }));
+    let parsed;
+    try {
+      parsed = parsePastedCallback(url, googleSignIns, now().getTime());
+    } catch (err) {
+      if (err instanceof PastedUrlError) throw new HttpError(400, err.message);
+      throw err;
+    }
+    try {
+      const { email } = await completeGoogleAuth(deps.google, deps.store, parsed.code, parsed.pending);
+      await syncGoogleCalendar(deps.google, deps.store, deps.db, now()).catch((err) => deps.log.warn({ err }, "initial calendar sync failed"));
+      return c.json({ ok: true, email: email ?? null });
+    } catch (err) {
+      deps.log.warn({ err: err instanceof Error ? err.message : String(err) }, "google sign-in failed");
+      throw new HttpError(400, err instanceof Error ? err.message.slice(0, 300) : "Google sign-in failed");
+    }
   });
   api.post("/connectors/google/sync", async (c) =>
     c.json({ events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) }),
@@ -1302,16 +1399,42 @@ export function createHttpApp(deps: HttpDeps) {
   );
   app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake, onChange: () => deps.bus?.emit("activity") }));
 
-  // Google OAuth redirect flow (browser navigation, so cookies authenticate it).
-  app.get("/connectors/google/start", requireAuth, (c) =>
-    c.redirect(googleAuthUrl(deps.google, sign(secret, "google", LOGIN_TTL, now().getTime()), { write: c.req.query("write") === "1" })),
-  );
-  app.get("/connectors/google/callback", requireAuth, async (c) => {
-    if (verify(secret, c.req.query("state") ?? "", now().getTime()) !== "google") return c.text("Invalid or expired sign-in state.", 400);
+  // Google sign-in. Own (Web) client: redirect to PUBLIC_URL's callback. Shared (Desktop) client: PKCE +
+  // loopback redirect, landing here directly when the dashboard runs on this machine, otherwise pasted
+  // back into the dashboard (POST /api/connectors/google/finish). Every `state` is single use, 15 min.
+  app.get("/connectors/google/start", requireAuth, (c) => {
+    try {
+      const s = beginGoogleSignIn(deps.google, googleSignIns, { write: c.req.query("write") === "1", requestHost: c.req.header("host"), nowMs: now().getTime() });
+      // The paste flow needs the dashboard open: start it from the Google card there.
+      return c.redirect(s.mode === "paste" ? "/connectors?open=google" : s.url);
+    } catch (err) {
+      return c.redirect(`/connectors?error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`);
+    }
+  });
+  app.get("/connectors/google/callback", async (c) => {
+    const state = c.req.query("state") ?? "";
+    if (!authed(c)) {
+      // Reached Steward but without the dashboard session (e.g. it's open under another address): paste instead.
+      if (googleSignIns.has(state, now().getTime())) return c.html(PASTE_PAGE, 401);
+      return c.json({ error: "unauthorized", hint: LOGIN_HINT }, 401);
+    }
+    const pending = googleSignIns.take(state, now().getTime());
+    if (!pending) {
+      return c.text(
+        "Invalid or expired sign-in state. Start again from Connectors → Google Calendar. (Started from a Steward on another machine? Paste this page's address into that dashboard instead.)",
+        400,
+      );
+    }
     const error = c.req.query("error");
     if (error) return c.redirect(`/connectors?error=${encodeURIComponent(error)}`);
-    await completeGoogleAuth(deps.google, deps.store, c.req.query("code") ?? "");
+    try {
+      await completeGoogleAuth(deps.google, deps.store, c.req.query("code") ?? "", pending);
+    } catch (err) {
+      deps.log.warn({ err: err instanceof Error ? err.message : String(err) }, "google sign-in failed");
+      return c.redirect(`/connectors?error=${encodeURIComponent(err instanceof Error ? err.message.slice(0, 200) : "sign-in failed")}`);
+    }
     await syncGoogleCalendar(deps.google, deps.store, deps.db, now()).catch((err) => deps.log.warn({ err }, "initial calendar sync failed"));
+    deps.bus?.emit("all");
     return c.redirect("/connectors?connected=google");
   });
 

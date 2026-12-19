@@ -1,6 +1,7 @@
 /**
- * Where Claude runs: the Claude API (Anthropic) or Amazon Bedrock (the SDK's official
- * AnthropicBedrockMantle client: same Messages API, your AWS credentials and credits).
+ * Where the model runs. Two Claude paths through the Claude SDK: the Claude API (Anthropic) and
+ * Amazon Bedrock (the SDK's official AnthropicBedrockMantle client: same Messages API, your AWS
+ * credentials and credits).
  *
  * Every Claude call goes through `modelFor` / `extrasFor` so platform differences live here:
  *   - Bedrock model ids take an "anthropic." prefix
@@ -8,10 +9,12 @@
  *   - the web_search server tool is not offered on Bedrock (only learning recommendations use it)
  * Feature support: see the claude-api skill's platform-availability table.
  *
- * Any other provider (OpenAI, Google Gemini, OpenRouter, Ollama, any OpenAI-compatible API) runs
- * through the Vercel AI SDK: the client then carries an `ai` backend and the two call paths
- * (`structured` in llm.ts, `respond` in agent.ts) use it instead of the Claude SDK. Claude-only
- * features (prompt caching, effort, refusal fallbacks, web search) don't apply there.
+ * Every other provider in the catalog (catalog/providers.ts: OpenAI, Gemini, OpenRouter, Groq,
+ * DeepSeek, Mistral, xAI, Together, Fireworks, Cerebras, Moonshot, Z.AI, MiniMax, NVIDIA, Hugging
+ * Face, Vercel, Vertex, Azure, Cloudflare, Baseten, Ollama, any OpenAI-compatible server) runs
+ * through the Vercel AI SDK: the client then carries an `ai` backend and the call paths (`structured`
+ * in llm.ts, `respond` in agent.ts) use it instead of the Claude SDK. Claude-only features (prompt
+ * caching, effort, refusal fallbacks, web search) don't apply there.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaCacheControlEphemeral } from "@anthropic-ai/sdk/resources/beta/messages";
@@ -20,12 +23,16 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
-import { FALLBACK_BETA, type Route, hasServerFallback } from "./models.ts";
+import { type ModelPrice, catalogPrice, priceCost, providerDef } from "./catalog/providers.ts";
+import { FALLBACK_BETA, type Route, UNKNOWN_PRICE, hasServerFallback } from "./models.ts";
 
 export const CLAUDE_KINDS = ["anthropic", "bedrock"] as const;
+/** The original non-Claude kinds (kept for old configs); any catalog provider id works now. */
 export const AI_SDK_KINDS = ["openai", "google", "openrouter", "ollama", "openai-compatible"] as const;
 export type AiSdkKind = (typeof AI_SDK_KINDS)[number];
-export type ProviderKind = (typeof CLAUDE_KINDS)[number] | AiSdkKind;
+/** A catalog provider id (catalog/providers.ts PROVIDER_DEFS). */
+export type ProviderKind = string;
+export const isClaudeKind = (kind: string): boolean => kind === "anthropic" || kind === "bedrock";
 
 export interface ProviderInfo {
   kind: ProviderKind;
@@ -43,7 +50,7 @@ export interface ProviderInfo {
    * on a live account (same policy as `extendedCache`).
    */
   toolSearch?: boolean;
-  /** False when the configured (non-Claude) model can't take images (dashboard setting). Absent = it can. */
+  /** False when the configured (non-Claude) model can't take images. Absent = it can. */
   vision?: boolean;
 }
 
@@ -51,8 +58,11 @@ export interface ProviderInfo {
 export interface AiBackend {
   model(tier: "main" | "fast"): LanguageModel;
   modelIds: { main: string; fast: string };
-  /** USD per million tokens (user-entered; 0 for local models), so the spend caps keep working. */
-  price: { inputPerM: number; outputPerM: number };
+  /**
+   * USD per million tokens per tier, from the catalog / account list (or a custom price for local
+   * and unknown models), so the spend caps keep working. null = unknown: priced conservatively.
+   */
+  prices: { main: ModelPrice | null; fast: ModelPrice | null };
 }
 
 /** The slice of the SDK Steward uses; both the Anthropic and Bedrock clients satisfy it. */
@@ -62,6 +72,11 @@ export interface ClaudeClient {
   provider?: ProviderInfo;
   /** Present for non-Claude providers: calls go through the AI SDK instead of `beta`. */
   ai?: AiBackend;
+  /**
+   * Claude providers: the selected main (chat) and fast models. Fast-tier routes (classify,
+   * heartbeat, app trust, decisions) use `fast`; absent = the route's own model.
+   */
+  claudeModels?: { main: string; fast: string };
 }
 
 export interface ProviderConfig {
@@ -77,70 +92,91 @@ export interface ProviderConfig {
   /** Bedrock: explicit AWS access key pair. */
   awsAccessKeyId?: string;
   awsSecretAccessKey?: string;
-  /** Non-Claude providers: model ids, API key, base URL and prices. */
+  /** Main and fast model ids (Claude: chat + fast-tier routes; others: every route by tier). */
   model?: string;
   fastModel?: string;
+  /** Non-Claude providers: API key and, for local / custom servers, the base URL. */
   apiKey?: string;
   baseUrl?: string;
+  /** Other provider fields (region, endpoint, deployment, account / gateway id…). */
+  fields?: Record<string, string>;
+  /** Prices per tier (from the account list or catalog). Absent: looked up in the bundled catalog. */
+  prices?: { main?: ModelPrice | null; fast?: ModelPrice | null };
+  /** Custom price for models the catalog doesn't know (local / custom servers). */
+  customPrice?: ModelPrice | null;
+  /** Legacy: user-entered prices (old `claude` config section). */
   inputPricePerM?: number;
   outputPricePerM?: number;
   /** Non-Claude providers: false when the model can't take images (photos then get a clear reply). */
   vision?: boolean;
+  /** Display label of the connection (e.g. "Groq"). */
+  label?: string;
 }
 
-const AI_LABELS: Record<AiSdkKind, string> = {
-  openai: "OpenAI",
-  google: "Google Gemini",
-  openrouter: "OpenRouter",
-  ollama: "Ollama (local)",
-  "openai-compatible": "OpenAI-compatible API",
-};
-
 /** The AI SDK provider for a non-Claude kind. */
-function aiProvider(cfg: ProviderConfig & { kind: AiSdkKind }): (id: string) => LanguageModel {
-  switch (cfg.kind) {
+function aiProvider(cfg: ProviderConfig): (id: string) => LanguageModel {
+  const def = providerDef(cfg.kind);
+  if (!def) throw new Error(`Unknown model provider "${cfg.kind}"`);
+  const fields: Record<string, string> = { ...(cfg.fields ?? {}), ...(cfg.apiKey && { apiKey: cfg.apiKey }), ...(cfg.baseUrl && { baseUrl: cfg.baseUrl }) };
+  const baseURL = def.baseUrl?.(fields);
+  const wire = (id: string) => def.wireModel?.(id, fields) ?? id;
+  switch (def.runtime) {
     case "openai": {
-      const p = createOpenAI(cfg.apiKey ? { apiKey: cfg.apiKey, ...(cfg.baseUrl && { baseURL: cfg.baseUrl }) } : {});
-      return (id) => p(id);
+      const p = createOpenAI({ ...(cfg.apiKey && { apiKey: cfg.apiKey }), ...(baseURL && fields.region && fields.region !== "global" && { baseURL }) });
+      return (id) => p(wire(id));
     }
     case "google": {
-      const p = createGoogleGenerativeAI(cfg.apiKey ? { apiKey: cfg.apiKey } : {});
-      return (id) => p(id);
+      const p = createGoogleGenerativeAI({ ...(cfg.apiKey && { apiKey: cfg.apiKey }), ...(cfg.kind !== "google" && baseURL && { baseURL }) });
+      return (id) => p(wire(id));
     }
-    case "openrouter":
-    case "ollama":
-    case "openai-compatible": {
-      const baseURL =
-        cfg.baseUrl ?? (cfg.kind === "openrouter" ? "https://openrouter.ai/api/v1" : cfg.kind === "ollama" ? "http://localhost:11434/v1" : undefined);
-      if (!baseURL) throw new Error("An OpenAI-compatible provider needs a base URL");
+    case "compat": {
+      if (!baseURL) throw new Error(`${def.label} needs ${def.fields.some((f) => f.key === "baseUrl") ? "a base URL" : "its account details"}`);
+      const headers = def.headers?.(fields);
       const p = createOpenAICompatible({
         name: cfg.kind,
         baseURL,
-        ...(cfg.apiKey && { apiKey: cfg.apiKey }),
+        // Azure / Cloudflare AI Gateway authenticate with their own header instead of a bearer token.
+        ...(cfg.apiKey && !headers && { apiKey: cfg.apiKey }),
+        ...(headers && { headers }),
         includeUsage: true,
-        supportsStructuredOutputs: true,
+        supportsStructuredOutputs: def.structuredOutputs !== false,
       });
-      return (id) => p(id);
+      return (id) => p(wire(id));
     }
+    default:
+      throw new Error(`${def.label} runs through the Claude SDK`);
   }
 }
 
-function aiClient(cfg: ProviderConfig & { kind: AiSdkKind }): ClaudeClient {
-  if (!cfg.model) throw new Error(`${AI_LABELS[cfg.kind]} needs a model id`);
+/** A model's price for spend accounting: explicit, else account/catalog, else the custom price. */
+function priceOf(cfg: ProviderConfig, id: string, explicit: ModelPrice | null | undefined): ModelPrice | null {
+  if (explicit !== undefined && explicit !== null) return explicit;
+  const listed = catalogPrice(cfg.kind, id);
+  if (listed) return listed;
+  if (cfg.customPrice) return cfg.customPrice;
+  if (cfg.inputPricePerM !== undefined || cfg.outputPricePerM !== undefined) return { input: cfg.inputPricePerM ?? 0, output: cfg.outputPricePerM ?? 0 };
+  // Local servers default to free; hosted unknown models stay null (priced conservatively).
+  return providerDef(cfg.kind)?.customPrice ? { input: 0, output: 0 } : null;
+}
+
+function aiClient(cfg: ProviderConfig): ClaudeClient {
+  const def = providerDef(cfg.kind);
+  const label = cfg.label ?? def?.label ?? cfg.kind;
+  if (!cfg.model) throw new Error(`${label} needs a model id`);
   const make = aiProvider(cfg);
   const ids = { main: cfg.model, fast: cfg.fastModel || cfg.model };
   const models = { main: make(ids.main), fast: ids.fast === ids.main ? undefined : make(ids.fast) };
   return {
     beta: {
       get messages(): never {
-        throw new FeatureUnavailableError(`This step needs Claude; the current provider is ${AI_LABELS[cfg.kind]}.`);
+        throw new FeatureUnavailableError(`This step needs Claude; the current provider is ${label}.`);
       },
     },
-    provider: { kind: cfg.kind, label: `${AI_LABELS[cfg.kind]} · ${ids.main}`, webSearch: false, serverFallbacks: false, ...(cfg.vision === false && { vision: false }) },
+    provider: { kind: cfg.kind, label: `${label} · ${ids.main}`, webSearch: false, serverFallbacks: false, ...(cfg.vision === false && { vision: false }) },
     ai: {
       model: (tier) => (tier === "fast" && models.fast ? models.fast : models.main),
       modelIds: ids,
-      price: { inputPerM: cfg.inputPricePerM ?? 0, outputPerM: cfg.outputPricePerM ?? 0 },
+      prices: { main: priceOf(cfg, ids.main, cfg.prices?.main), fast: priceOf(cfg, ids.fast, cfg.prices?.fast) },
     },
   };
 }
@@ -148,15 +184,24 @@ function aiClient(cfg: ProviderConfig & { kind: AiSdkKind }): ClaudeClient {
 /** Which configured model a route uses on a non-Claude provider. */
 export const tierOf = (route: Route): "main" | "fast" => route.tier ?? "main";
 
-/** Cost of a non-Claude call from the user-entered prices. */
-export function aiCostUsd(ai: AiBackend, inputTokens: number, outputTokens: number): number {
-  return (inputTokens * ai.price.inputPerM + outputTokens * ai.price.outputPerM) / 1_000_000;
+/** The Claude model a route runs on: fast-tier routes use the selected fast model. */
+export function routeModel(client: ClaudeClient, route: Route): string {
+  return route.tier === "fast" && client.claudeModels?.fast ? client.claudeModels.fast : route.model;
+}
+
+/** Cost of a non-Claude call at the model's catalog / account / custom price (unknown = conservative). */
+export function aiCostUsd(ai: AiBackend, tier: "main" | "fast", u: { input: number; output: number; cacheRead?: number }): number {
+  const price = ai.prices[tier] ?? UNKNOWN_PRICE;
+  const cacheRead = Math.min(u.cacheRead ?? 0, u.input);
+  // The AI SDK's inputTokens include cached reads: bill those at the cache-read rate.
+  return priceCost(price, { input: u.input - cacheRead, output: u.output, cacheRead });
 }
 
 const ANTHROPIC: ProviderInfo = { kind: "anthropic", label: "Claude API", webSearch: true, serverFallbacks: true, extendedCache: true, toolSearch: true };
 
 export function createClaudeClient(cfg: ProviderConfig): ClaudeClient {
-  if ((AI_SDK_KINDS as readonly string[]).includes(cfg.kind)) return aiClient(cfg as ProviderConfig & { kind: AiSdkKind });
+  if (!isClaudeKind(cfg.kind)) return aiClient(cfg);
+  const claudeModels = cfg.model ? { main: cfg.model, fast: cfg.fastModel || cfg.model } : undefined;
   if (cfg.kind === "bedrock") {
     const region = cfg.awsRegion ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
     if (!region) throw new Error("Amazon Bedrock needs a region: set AWS_REGION (e.g. us-east-1).");
@@ -173,10 +218,11 @@ export function createClaudeClient(cfg: ProviderConfig): ClaudeClient {
     return {
       beta: inner.beta,
       provider: { kind: "bedrock", label: `Amazon Bedrock (${region})`, webSearch: false, serverFallbacks: false },
+      ...(claudeModels && { claudeModels }),
     };
   }
   const inner = new Anthropic(cfg.anthropicApiKey ? { apiKey: cfg.anthropicApiKey } : {});
-  return { beta: inner.beta, provider: ANTHROPIC };
+  return { beta: inner.beta, provider: ANTHROPIC, ...(claudeModels && { claudeModels }) };
 }
 
 /** A client that explains why Claude isn't available (bad or missing configuration) when used. */
@@ -184,7 +230,7 @@ export function unavailableClient(reason: string): ClaudeClient {
   return {
     beta: {
       get messages(): never {
-        throw new FeatureUnavailableError(`Claude isn't configured: ${reason}. Fix it under Connectors → Claude.`);
+        throw new FeatureUnavailableError(`No AI model is ready: ${reason}. Fix it under Connectors → Models.`);
       },
     },
     provider: { ...ANTHROPIC, label: "Not configured" },
@@ -202,6 +248,9 @@ export function swappableClient(current: () => ClaudeClient): ClaudeClient {
     },
     get ai() {
       return current().ai;
+    },
+    get claudeModels() {
+      return current().claudeModels;
     },
   };
 }

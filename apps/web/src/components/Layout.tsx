@@ -16,6 +16,7 @@ import {
   Monitor,
   Moon,
   Plug,
+  Cpu,
   Rocket,
   Search,
   Settings,
@@ -51,10 +52,11 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Theme, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { type Problem, type SettingsResponse, type SetupStatus, api } from "../lib/api.ts";
+import { type Problem, type SettingsResponse, type SetupStatus, api, modelsApi } from "../lib/api.ts";
 import { useLiveUpdates } from "../lib/live.ts";
 import { Link, navigate, usePath } from "../lib/router.tsx";
 import { Monogram } from "./ui.tsx";
+import { UpdateAvailableItem } from "./Updates.tsx";
 
 type NavItem = { href: string; label: string; icon: typeof Clock };
 
@@ -90,6 +92,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     label: "Workspace",
     items: [
       { href: "/usage", label: "Usage & audit", icon: BarChart3 },
+      { href: "/models", label: "Models", icon: Cpu },
       { href: "/connectors", label: "Connectors", icon: Plug },
       { href: "/settings", label: "Settings", icon: Settings },
     ],
@@ -279,6 +282,14 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
     select: (m) => m.filter((x) => x.state === "offered" || x.state === "open").length,
     staleTime: 30_000,
   });
+  // A dot on Models while a connection needs attention (key rejected, quota, …).
+  const { data: modelsAttention } = useQuery({
+    queryKey: ["models"],
+    queryFn: modelsApi.view,
+    select: (v) => v.connections.some((c) => c.status === "error" || c.status === "needs_key"),
+    staleTime: 60_000,
+    retry: false,
+  });
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
@@ -311,6 +322,11 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
                       </Link>
                     </SidebarMenuButton>
                     {item.href === "/inbox" && inbox ? <SidebarMenuBadge className="tabular">{inbox}</SidebarMenuBadge> : null}
+                    {item.href === "/models" && modelsAttention ? (
+                      <SidebarMenuBadge aria-label="Needs attention">
+                        <span className="size-1.5 rounded-full bg-danger" />
+                      </SidebarMenuBadge>
+                    ) : null}
                   </SidebarMenuItem>
                 ))}
               </SidebarMenu>
@@ -320,6 +336,7 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
+          <UpdateAvailableItem />
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

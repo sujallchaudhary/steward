@@ -1,11 +1,22 @@
 /** Typed client for the Steward server API (cookie session). */
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    /** The full JSON error body (e.g. `suggestedProvider` on a 422 from /api/models/connections). */
+    public data: Record<string, unknown> = {},
+  ) {
     super(message);
   }
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // Dev-only fixtures for the model routes (VITE_MOCK_MODELS=1 at build time, see lib/models-mock.ts).
+  // __MOCK_MODELS__ is a compile-time constant, so a normal build drops this branch and the mock chunk.
+  if (typeof __MOCK_MODELS__ !== "undefined" && __MOCK_MODELS__ && path.startsWith("/api/models")) {
+    const { mockModelsRequest } = await import("./models-mock.ts");
+    return mockModelsRequest<T>(method, path, body);
+  }
   const res = await fetch(path, {
     method,
     credentials: "same-origin",
@@ -13,8 +24,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new ApiError(res.status, data.error ?? res.statusText);
+    const data = (await res.json().catch(() => ({}))) as { error?: string } & Record<string, unknown>;
+    throw new ApiError(res.status, data.error ?? res.statusText, data);
   }
   return (await res.json()) as T;
 }
@@ -285,6 +296,14 @@ export interface Connector {
     lastError?: string | null;
     timeBlocking?: boolean;
     redirectUri?: string;
+    /** Google: which OAuth client signs in ("shared" = built-in Sign in with Google), null = none yet. */
+    clientKind?: "own" | "shared" | null;
+    sharedAvailable?: boolean;
+    ownLockedByEnv?: boolean;
+    /** YouTube: sign-in possible / signed in, and the followed playlist (no sign-in needed). */
+    googleSignIn?: boolean;
+    googleConnected?: boolean;
+    playlistId?: string | null;
     chatLinked?: boolean;
     chatLockedByEnv?: boolean;
     botState?: "off" | "starting" | "running" | "error";
@@ -317,9 +336,38 @@ export interface ConfigField {
   /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
   choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl";
+export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "youtube" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl" | "updates";
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
+}
+
+/** GET /api/updates (apps/server/src/updates.ts). `notes` is untrusted plain text: render it as text only. */
+export interface AutoUpdateStatus {
+  enabled: boolean;
+  policy: "patch" | "minor" | "all";
+  scheduler: string | null;
+  at: string | null;
+  command: string | null;
+  lastRun: string | null;
+  lastResult: "updated" | "up-to-date" | "skipped" | "failed" | "rolled-back" | "rollback-failed" | "check-failed" | null;
+  message: string | null;
+  from: string | null;
+  to: string | null;
+  backup: string | null;
+}
+export interface UpdatesView {
+  current: string;
+  build: "release" | "dev";
+  latest: string | null;
+  available: boolean;
+  url: string | null;
+  notes: string;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  error: "offline" | "rate-limited" | "no-releases" | "bad-response" | null;
+  checks: "on" | "off";
+  autoUpdate: AutoUpdateStatus | null;
+  how: "installer" | "compose-source" | "unknown";
 }
 
 /** GET /api/setup (apps/server/src/setup.ts): first-run "Get started" progress. */
@@ -582,6 +630,11 @@ export interface ChatModelView {
     evalDeferred: EvalResult | null;
   }>;
   customEval: EvalResult | null;
+}
+
+/** GET /api/models/catalog (model connection types are further down, next to `modelsApi`). */
+export interface ModelsCatalog {
+  providers: ProviderEntry[];
 }
 
 /** An active failure alert (GET /api/alerts): shown as a dashboard banner until it clears or is dismissed. */
@@ -1036,3 +1089,181 @@ export interface ChatSession {
   startedAt: string | null;
   lastAt: string | null;
 }
+
+// ---- Embedding and transcription model catalogs (server: apps/server/src/ai-models.ts, packages/brain/src/catalog) ----
+export type KeyFrom = "own" | "connection" | "none";
+export interface EmbeddingProviderInfo {
+  id: string;
+  label: string;
+  privacy: string;
+  needsKey: boolean;
+  keyUrl?: string;
+  defaultModel: string;
+  needsBaseUrl?: boolean;
+  defaultBaseUrl?: string;
+  openModelList?: boolean;
+  freeTier?: string;
+}
+export interface EmbeddingModelInfo {
+  provider: string;
+  id: string;
+  label: string;
+  pricePerMTokens: number;
+  nativeDims: number;
+  dims: number;
+  dimsVia: "param" | "native" | "truncate";
+  maxInputTokens: number;
+  recommended?: boolean;
+  legacy?: boolean;
+  notes?: string;
+}
+export interface EmbeddingsCatalog {
+  storeDims: number;
+  providers: EmbeddingProviderInfo[];
+  models: EmbeddingModelInfo[];
+  current: {
+    provider: string;
+    setting: string;
+    modelId?: string;
+    model?: string;
+    label?: string;
+    dims?: number;
+    pricePerMTokens?: number;
+    keyFrom?: KeyFrom;
+    ready: boolean;
+    error?: string;
+    progress?: { indexed: number; total: number; running: boolean; paused?: "budget"; error?: string };
+  } | null;
+}
+export interface TranscriptionProviderInfo {
+  id: string;
+  label: string;
+  privacy: string;
+  needsKey: boolean;
+  keyUrl?: string;
+  defaultModel: string;
+  needsBaseUrl?: boolean;
+  openModelList?: boolean;
+  freeTier?: string;
+}
+export interface TranscriptionModelInfo {
+  provider: string;
+  id: string;
+  label: string;
+  pricePerMinute: number;
+  minBilledSeconds?: number;
+  recommended?: boolean;
+  deprecated?: string;
+  notes?: string;
+}
+export interface VoiceCatalog {
+  providers: TranscriptionProviderInfo[];
+  models: TranscriptionModelInfo[];
+  current: { provider: string; modelId?: string; label?: string; pricePerMinute?: number; keyFrom?: KeyFrom; ready: boolean; error?: string } | null;
+}
+// ---------- Model connections (nod-style): /api/models/* ----------
+// Shared contract with the server (apps/server); keep the names identical on both sides.
+export type Modality = "text" | "image";
+/** USD per 1M tokens. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+export interface CatalogModel {
+  /** Provider model id, e.g. "gemini-2.5-flash", "claude-opus-5-5", "openai/gpt-5". */
+  id: string;
+  name: string;
+  input: Modality[];
+  /** Supports thinking / effort. */
+  reasoning: boolean;
+  contextWindow: number | null;
+  maxOutput: number | null;
+  /** null = unknown (custom / local); 0s = free. */
+  price: ModelPrice | null;
+  free?: boolean;
+  recommended?: "main" | "fast";
+}
+export interface FieldSpec {
+  key: string;
+  label: string;
+  type: "secret" | "text" | "url" | "select";
+  required: boolean;
+  placeholder?: string;
+  help?: string;
+  options?: { value: string; label: string }[];
+}
+export interface ProviderEntry {
+  id: string;
+  label: string;
+  group: "popular" | "more" | "local";
+  blurb: string;
+  keyUrl?: string;
+  /** Regex source for key format detection. */
+  keyPattern?: string;
+  fields: FieldSpec[];
+  /** true = models are listed from the account on connect/reload. */
+  accountModels: boolean;
+  recommended: { main: string; fast: string } | null;
+  models: CatalogModel[];
+  features: { caching: boolean; webSearch: boolean; vision: boolean };
+}
+export type ConnectionStatus = "unchecked" | "checking" | "ok" | "error" | "needs_key";
+export interface ModelConnection {
+  id: string;
+  provider: string;
+  label: string;
+  status: ConnectionStatus;
+  /** The provider's own reason. */
+  error?: string;
+  checkedAt?: string;
+  models: CatalogModel[];
+  modelsSource: "account" | "catalog";
+  /** Non-secret field values only; secrets are never returned. */
+  fields: Record<string, string>;
+  hasKey: boolean;
+  lockedByEnv: boolean;
+}
+export interface ModelSelection {
+  connectionId: string;
+  model: string;
+  fastModel: string;
+}
+export interface DecisionChoice {
+  source: "auto" | "nace" | "model";
+  connectionId?: string;
+  model?: string;
+  naceConfigured: boolean;
+  /** e.g. "Nace Drex" | "Groq · llama-3.1-8b-instant" */
+  active: string;
+}
+export interface ModelsView {
+  connections: ModelConnection[];
+  selection: ModelSelection | null;
+  decisions: DecisionChoice;
+}
+/** fallback = a smaller model on the same connection that did answer. */
+export interface CheckResult {
+  ok: boolean;
+  error?: string;
+  fallback?: { model: string; name: string };
+}
+export type SelectResult = CheckResult & { selection: ModelSelection };
+export interface KeyHint {
+  matches: boolean;
+  likelyProvider?: string;
+}
+
+export const modelsApi = {
+  catalog: () => api.get<{ providers: ProviderEntry[] }>("/api/models/catalog"),
+  view: () => api.get<ModelsView>("/api/models"),
+  addConnection: (body: { provider: string; label?: string; fields: Record<string, string> }) => api.post<ModelConnection>("/api/models/connections", body),
+  updateConnection: (id: string, body: { label?: string; fields?: Record<string, string> }) => api.patch<ModelConnection>(`/api/models/connections/${encodeURIComponent(id)}`, body),
+  reload: (id: string) => api.post<ModelConnection>(`/api/models/connections/${encodeURIComponent(id)}/reload`),
+  remove: (id: string) => api.del<{ ok: true }>(`/api/models/connections/${encodeURIComponent(id)}`),
+  select: (body: { connectionId: string; model: string; fastModel?: string }) => api.post<SelectResult>("/api/models/select", body),
+  check: () => api.post<CheckResult>("/api/models/check"),
+  keyHint: (body: { provider: string; apiKey: string }) => api.post<KeyHint>("/api/models/key-hint", body),
+  decisions: (body: { source: DecisionChoice["source"]; connectionId?: string; model?: string }) => api.post<DecisionChoice>("/api/models/decisions", body),
+};

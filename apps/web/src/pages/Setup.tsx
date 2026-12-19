@@ -4,16 +4,19 @@
  * GET /api/setup, which is computed from the profile and the connector list on the server.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Calendar, Check, ChevronDown, ExternalLink, Globe, Mic } from "lucide-react";
+import { ArrowRight, Calendar, Check, CheckCircle2, ExternalLink, Globe, Mic } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ChatModel } from "../components/ChatModel.tsx";
+import { AddConnection } from "../components/models/AddConnection.tsx";
+import { CurrentModel } from "../components/models/CurrentModel.tsx";
+import { ChangeModelDialog } from "../components/models/ModelDialogs.tsx";
+import { SelectionPane } from "../components/models/SelectModel.tsx";
+import { providerOf, useCatalog, useModelsView } from "../components/models/shared.tsx";
 import { ConfigForm, SaveHint, SettingField, SettingsCard } from "../components/ConfigForm.tsx";
 import { Badge, Button, ErrorNote, Input, PageHeader, Spinner, StatusDot, cn } from "../components/ui.tsx";
-import { type Connector, type SetupStatus, api } from "../lib/api.ts";
+import { type Connector, type ModelConnection, type SetupStatus, api } from "../lib/api.ts";
 import { Link, navigate } from "../lib/router.tsx";
-import { ClaudeTest, TelegramLink, WhatsAppLink } from "./Connectors.tsx";
+import { TelegramLink, WhatsAppLink } from "./Connectors.tsx";
 
 type StepId = "profile" | "ai" | "chat" | "extras" | "done";
 const STEPS: Array<{ id: StepId; label: string; hint: string }> = [
@@ -170,32 +173,87 @@ function ProfileStep({ status, onNext }: { status: SetupStatus; onNext: () => vo
   );
 }
 
-function AiStep({ done }: { done: boolean }) {
-  return (
-    <div className="space-y-4">
-      <ConfigForm
-        section="claude"
-        title="AI model"
-        description="Claude API is recommended. Amazon Bedrock, OpenAI, Gemini, OpenRouter, Ollama and any OpenAI-compatible API work too."
-        submitLabel="Save"
-      />
-      <SettingsCard title="Test it" description="Sends one tiny request to the model you saved (a fraction of a cent).">
-        <div className="flex flex-wrap items-center gap-3">
-          <ClaudeTest />
-          {!done && <span className="text-xs text-muted-foreground">Save a provider and key first.</span>}
+/**
+ * AI model: the same flow as Models → Add connection, inline. Provider → key → the recommended model
+ * preselected → check. With a connection already, it shows the current model instead.
+ */
+function AiStep({ onNext }: { onNext: () => void }) {
+  const view = useModelsView();
+  const catalog = useCatalog();
+  const [added, setAdded] = useState<ModelConnection | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [change, setChange] = useState(false);
+  if (view.isLoading || catalog.isLoading) return <Spinner />;
+  if (view.error || catalog.error || !view.data || !catalog.data) return <ErrorNote error={view.error ?? catalog.error ?? "Couldn't load the model catalog."} />;
+  const v = view.data;
+  const providers = catalog.data;
+
+  if (added) {
+    const connection = v.connections.find((c) => c.id === added.id) ?? added;
+    return (
+      <SettingsCard title="Choose a model" description="Steward picked the provider's recommended model. Change it if you like; choosing sends one tiny request to check it works.">
+        <div className="space-y-4">
+          <p className="flex items-center gap-2 rounded-lg border border-success/25 bg-success/5 px-4 py-2.5 text-[13px]">
+            <CheckCircle2 className="size-4 shrink-0 text-success" />
+            <span>
+              Connected to {connection.label}. Found <span className="tabular font-medium">{connection.models.length}</span> models.
+            </span>
+          </p>
+          <SelectionPane
+            connection={connection}
+            provider={providerOf(providers, connection)}
+            connections={v.connections.some((c) => c.id === connection.id) ? v.connections : [...v.connections, connection]}
+            providers={providers}
+            onBack={() => setAdded(null)}
+            onDone={onNext}
+            doneLabel="Continue"
+          />
         </div>
       </SettingsCard>
-      {done && (
-        <Collapsible>
-          <CollapsibleTrigger className="group flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground">
-            <ChevronDown className="size-4 transition-transform group-data-[state=open]:rotate-180" />
-            Choose the chat model (optional)
-          </CollapsibleTrigger>
-          <CollapsibleContent className="pt-3">
-            <ChatModel />
-          </CollapsibleContent>
-        </Collapsible>
-      )}
+    );
+  }
+
+  if (adding || v.connections.length === 0)
+    return (
+      <SettingsCard
+        title="Connect a model service"
+        description="Pick a provider and paste its key. Every provider's models and prices are already loaded, and Steward suggests a good one to start. Claude gives the best results."
+        action={
+          v.connections.length > 0 ? (
+            <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </Button>
+          ) : undefined
+        }
+      >
+        <AddConnection providers={providers} variant="grid" onConnected={setAdded} />
+      </SettingsCard>
+    );
+
+  return (
+    <div className="space-y-4">
+      <CurrentModel view={v} providers={providers} onChange={() => setChange(true)} onAdd={() => setAdding(true)} />
+      <p className="text-xs text-muted-foreground">
+        Want another provider too?{" "}
+        <button type="button" className="font-medium text-foreground underline underline-offset-4" onClick={() => setAdding(true)}>
+          Add a connection
+        </button>
+        . More options live under{" "}
+        <Link href="/models" className="font-medium text-foreground underline underline-offset-4">
+          Models
+        </Link>
+        .
+      </p>
+      <ChangeModelDialog
+        open={change}
+        onOpenChange={setChange}
+        view={v}
+        providers={providers}
+        onAddConnection={() => {
+          setChange(false);
+          setAdding(true);
+        }}
+      />
     </div>
   );
 }
@@ -245,7 +303,7 @@ function ChatStep() {
 const EXTRAS: Array<{ id: SetupStatus["extras"][number]["id"]; title: string; detail: string; icon: typeof Calendar }> = [
   { id: "google", title: "Google Calendar", detail: "Plans your day around your meetings. Read-only unless you allow time-blocking.", icon: Calendar },
   { id: "voice", title: "Voice notes", detail: "Send voice notes on Telegram or WhatsApp; transcribed by OpenAI, Groq or your own server.", icon: Mic },
-  { id: "exa", title: "Web search", detail: "Lets chat look things up (Exa). Reading links you share uses Firecrawl.", icon: Globe },
+  { id: "exa", title: "Web search", detail: "Lets chat look things up and finds learning recommendations, with any AI model (Exa, or Firecrawl). Firecrawl also reads links you share.", icon: Globe },
 ];
 
 function ExtrasStep({ status }: { status: SetupStatus }) {
@@ -367,11 +425,11 @@ export function Setup() {
           </Badge>
         }
       />
-      <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)] md:gap-10">
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-[220px_minmax(0,1fr)] md:gap-10">
         <StepNav step={step} setStep={setStep} status={status} />
         <div className="min-w-0 max-w-3xl space-y-4">
           {step === "profile" && <ProfileStep key={status.displayName ?? ""} status={status} onNext={() => go(1)} />}
-          {step === "ai" && <AiStep done={done("ai")} />}
+          {step === "ai" && <AiStep onNext={() => go(1)} />}
           {step === "chat" && <ChatStep />}
           {step === "extras" && <ExtrasStep status={status} />}
           {step === "done" && <DoneStep status={status} setStep={setStep} />}

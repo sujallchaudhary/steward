@@ -238,7 +238,7 @@ describe("heartbeat verdicts", () => {
     const client: ClaudeClient = {
       beta: { get messages(): never { throw new Error("Claude SDK must not be used"); } },
       provider: { kind: "openai", label: "test", webSearch: false, serverFallbacks: false },
-      ai: { model: (tier) => (tier === "fast" ? fast : main), modelIds: { main: "m", fast: "f" }, price: { inputPerM: 2, outputPerM: 8 } },
+      ai: { model: (tier) => (tier === "fast" ? fast : main), modelIds: { main: "m", fast: "f" }, prices: { main: { input: 2, output: 8 }, fast: { input: 2, output: 8 } } },
     } as ClaudeClient;
     expect(await heartbeatTick({ db, client }, at("2026-12-16T10:00:00"))).toMatchObject({ ran: true, outcome: "silent" });
     expect(fast.doGenerateCalls).toHaveLength(1);

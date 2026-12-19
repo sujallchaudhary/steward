@@ -61,7 +61,8 @@ export interface ObserverDeps extends LlmDeps {
 }
 
 /** Spend that counts against the proactive allowance. */
-export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect", "conversation_checkpoint", "day_summary", "reminder_prompt", "heartbeat", "routine_propose", "user_model", BACKGROUND_WEB_ROUTE];
+/** Routes that count against the background allowance (`embeddings` = semantic-memory indexing, apps/server/src/ai-models.ts). */
+export const PROACTIVE_ROUTES = ["observer", "decide", "morning_brief", "evening_checkout", "classify", "memory_reflect", "conversation_checkpoint", "day_summary", "reminder_prompt", "heartbeat", "routine_propose", "user_model", BACKGROUND_WEB_ROUTE, "embeddings"];
 const SCREEN_THRESHOLD = 0.35;
 
 export interface TickReport {

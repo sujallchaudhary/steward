@@ -60,7 +60,7 @@ function aiClient(model: MockLanguageModelV4): ClaudeClient {
       },
     },
     provider: { kind: "openai", label: "OpenAI · test", webSearch: false, serverFallbacks: false },
-    ai: { model: () => model, modelIds: { main: "test-main", fast: "test-fast" }, price: { inputPerM: 2, outputPerM: 8 } },
+    ai: { model: () => model, modelIds: { main: "test-main", fast: "test-fast" }, prices: { main: { input: 2, output: 8 }, fast: { input: 2, output: 8 } } },
   };
 }
 

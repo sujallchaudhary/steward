@@ -44,40 +44,70 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 | Bot token | `TELEGRAM_BOT_TOKEN` | From @BotFather. Secret. |
 | Linked chat | `TELEGRAM_ALLOWED_CHAT_ID` | Not a form field: set by the **Link Telegram** flow (single-use code). Setting the variable locks the chat and hides "Unlink chat". |
 
-### AI model (Connectors → AI model)
+### AI models (Connectors → Models)
 
-| Field | Env override | Shown for | Notes |
-|---|---|---|---|
-| AI provider | `STEWARD_PROVIDER` | all | `anthropic` (default), `bedrock`, `openai`, `google`, `openrouter`, `ollama`, `openai-compatible`. |
-| Main model | `STEWARD_MODEL` | non-Claude | Used for chat, plans and reviews. Required for non-Claude providers. |
-| Fast model | `STEWARD_FAST_MODEL` | non-Claude | Optional; background work (activity classification, memory suggestions). Defaults to the main model. |
-| API key | `STEWARD_PROVIDER_API_KEY` | OpenAI, Gemini, OpenRouter, OpenAI-compatible | Secret. OpenAI and Gemini also read `OPENAI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` from the server environment. |
-| Base URL | `STEWARD_PROVIDER_BASE_URL` | Ollama, OpenAI-compatible | e.g. `http://localhost:11434/v1`; from Docker, `http://host.docker.internal:11434/v1`. Required for OpenAI-compatible. |
-| Input price (USD / million tokens) | `STEWARD_INPUT_PRICE_PER_M` | non-Claude | Default 0. Needed for the spending cap to mean anything. |
-| Output price (USD / million tokens) | `STEWARD_OUTPUT_PRICE_PER_M` | non-Claude | Default 0. |
-| Claude API key | `ANTHROPIC_API_KEY` | all | Secret, `sk-ant-…`. With other providers it's optional and used only for learning recommendations (web search). Locally, `ant auth login` also works. |
-| AWS region | `AWS_REGION` (or `AWS_DEFAULT_REGION`) | Bedrock | Required for Bedrock. |
-| Bedrock API key | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock | Secret. Or use an access key pair, or leave everything empty to use the server's AWS profile or instance role. |
-| AWS access key ID | `AWS_ACCESS_KEY_ID` | Bedrock | Must be set together with the secret. |
-| AWS secret access key | `AWS_SECRET_ACCESS_KEY` | Bedrock | Secret. |
-| AWS profile | `AWS_PROFILE` | Bedrock | Optional. |
+Models are set up as **connections**, not a form: pick a provider, paste its key (or a server address), and choose a model. Every provider's models and prices are bundled (`packages/brain/src/catalog/models.json`, generated from pi-ai's data by `node scripts/update-model-catalog.mjs`), so there are no price fields to fill in. Several connections can exist; one **selection** is active: a main model (chat, plans, reviews) and a fast model (classification, heartbeat, trust checks, decisions), both from the same connection.
 
+- **Providers**: Anthropic (Claude), OpenAI, Google Gemini, OpenRouter, Amazon Bedrock (Claude), Groq, DeepSeek, Mistral, xAI, Together AI, Fireworks AI, Cerebras, Moonshot AI, Z.AI, MiniMax, NVIDIA, Hugging Face, Vercel AI Gateway, Google Vertex AI, Azure OpenAI, Cloudflare Workers AI, Cloudflare AI Gateway, Baseten, Ollama and any OpenAI-compatible server. Claude (API and Bedrock) runs through the Claude SDK with prompt caching; the rest run through the Vercel AI SDK.
+- **Model lists**: when the provider's API lists models (Anthropic, OpenAI, Gemini, OpenRouter with its prices, Groq, DeepSeek, Mistral, xAI, Together, Fireworks, Cerebras, Moonshot, NVIDIA, Ollama, OpenAI-compatible), connecting loads your account's list and merges it with the bundled prices; **Reload models** refreshes it (a failed reload keeps the saved list). Other providers use the bundled catalog.
+- **Key hints**: a key that clearly belongs to another provider (`sk-ant-`, `sk-or-`, `gsk_`, `AIza`, `xai-`, `hf_`…) is refused with a hint before anything is sent.
+- **The check**: selecting a model sends it one tiny request (up to 20 s). The provider's own reason is shown on failure (secrets removed). If it fails, Steward tries the connection's smaller model and offers to switch to it. A 429 for a rate limit or capacity isn't a failure; a 429 for a used-up quota or billing limit is. A rejected key (401) shows "Reconnect". The selection is checked again at every start, without blocking it.
+- **Prices**: every call is priced from the account list or the catalog. Only Ollama and OpenAI-compatible connections take a custom price (for models no list knows); hosted models nobody prices are counted at Opus rates so the spending cap never under-counts.
+- **Decisions**: the yes/no checks before background work use Nace Drex when a Nace key is set (`auto`), or any model you choose from any connection (Groq, Gemini Flash-Lite, GPT mini, Haiku, a local model…). Only anonymous features are sent, whichever model decides.
+
+Environment variables still work and appear as connections marked "server settings" (read-only):
+
+| Variable | Notes |
+|---|---|
+| `STEWARD_PROVIDER` | Any provider id above (`anthropic`, `bedrock`, `openai`, `google`, `groq`, `ollama`, `openai-compatible`…). Defines the server-managed connection and fixes the selection to it. |
+| `STEWARD_PROVIDER_API_KEY` / `STEWARD_PROVIDER_BASE_URL` | Its key / server address (non-Claude providers). |
+| `STEWARD_MODEL` / `STEWARD_FAST_MODEL` | Main / fast model of that connection (non-Claude providers). |
+| `STEWARD_CHAT_MODEL` | Locks the chat (main) model on Claude connections. |
+| `STEWARD_INPUT_PRICE_PER_M` / `STEWARD_OUTPUT_PRICE_PER_M` | Custom price for an unknown model on an env-defined Ollama / OpenAI-compatible connection. |
+| `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `CEREBRAS_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `MINIMAX_API_KEY`, `NVIDIA_API_KEY`, `HF_TOKEN`, `AI_GATEWAY_API_KEY`, `GOOGLE_CLOUD_API_KEY`, `BASETEN_API_KEY` | Each adds a connection for that provider. |
+| `AWS_REGION` + `AWS_BEARER_TOKEN_BEDROCK` (or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE` with `STEWARD_PROVIDER=bedrock`) | Amazon Bedrock. |
+
+Upgrading: on first start the old **AI model** settings (provider, keys, model ids, images) and the chat model become one connection plus the same selection, so nothing changes for you. A Claude API key saved next to another provider becomes its own connection (used for web research when Exa and Firecrawl aren't connected). Manual prices are kept only for models the catalog doesn't know.
 
 ### Semantic memory (Connectors → Semantic memory)
 
+The **Embedding model** card lists every provider and model Steward knows (catalog: `packages/brain/src/catalog/embeddings.ts`, prices checked 2026-12-20) with its price per million tokens, vector size and notes. Pick one and Save; keys go in **Configuration** below it. A key field left empty uses the key of your model connection for that provider (for example your OpenAI connection), when there is one.
+
 | Field | Env override | Notes |
 |---|---|---|
-| Embeddings | `EMBEDDINGS_PROVIDER` | `auto` (default: Bedrock when running on Bedrock, Voyage if a key is set), `bedrock` (Amazon Titan), `voyage`, `off` (keyword search only). |
+| Embeddings | `EMBEDDINGS_PROVIDER` | `auto` (default: Titan when the chat runs on Bedrock, Voyage if a Voyage key is set, else off), `voyage`, `openai`, `google` (Gemini), `mistral`, `cohere`, `jina`, `bedrock` (Titan v2 or Cohere on Bedrock), `fireworks`, `ollama`, `openai-compatible` (your own server: LM Studio, vLLM, LocalAI, TEI…), `off` (keyword search only). |
+| Embedding model | `EMBEDDINGS_MODEL` | A catalog model id; empty = the provider's default (`voyage-3.5-lite`, `text-embedding-3-small`, `gemini-embedding-001`, `codestral-embed`, `embed-v4.0`, `jina-embeddings-v5-text-nano`, `amazon.titan-embed-text-v2:0`, `nomic-ai/nomic-embed-text-v1.5`, `nomic-embed-text`). Any id for Ollama / your own server. |
 | Voyage API key | `VOYAGE_API_KEY` | Secret. |
+| OpenAI / Gemini / Mistral / Cohere / Jina / Fireworks API key | `EMBEDDINGS_OPENAI_API_KEY`, `EMBEDDINGS_GOOGLE_API_KEY`, `EMBEDDINGS_MISTRAL_API_KEY`, `EMBEDDINGS_COHERE_API_KEY`, `EMBEDDINGS_JINA_API_KEY`, `EMBEDDINGS_FIREWORKS_API_KEY` | Secrets. Empty = the matching model connection's key. |
+| API key (your own server) | `EMBEDDINGS_API_KEY` | Optional. |
+| Server URL | `EMBEDDINGS_BASE_URL` | Ollama / your own server; must serve `/embeddings`. Ollama: `http://localhost:11434/v1` (from Docker `http://host.docker.internal:11434/v1`). |
+| AWS region | `EMBEDDINGS_AWS_REGION` | Bedrock; defaults to the AI model's region. Credentials come from Connectors → AI model, or the server's AWS profile / instance role. |
+| Price override (USD / million tokens) | `EMBEDDINGS_PRICE_PER_M` | Empty = catalog price. Set it for a model outside the catalog. |
+
+Vectors: models that can output 512 dimensions (a size parameter, or Matryoshka truncation for Ollama models such as `nomic-embed-text`) store 512; fixed-size models (`mistral-embed`, `bge-m3`, Cohere v3…) keep their own size in a separate column. Each vector records its model, so switching never mixes them: the new model re-indexes in the background (progress on the card) and search uses keywords plus whatever is indexed until it's done. Indexing counts against the background allowance (usage route `embeddings`); searches count toward the daily cap (`embeddings_query`), and past it recall uses keywords only.
 
 ### Google Calendar (Connectors → Google Calendar)
+
+Releases with the built-in Google client need nothing here: press **Sign in with Google**. If the dashboard is open on the same machine as Steward (`http://localhost:…`), Google sends you straight back. From another device or a domain, Google's last page (`http://127.0.0.1:…/connectors/google/callback?…`) won't load: that's expected. Copy its whole address into the **Paste the address from your browser** box on the card. The sign-in uses PKCE and a single-use state that expires after 15 minutes.
+
+Optional, under **Advanced: use your own Google Cloud client** (required when the build has no built-in client):
 
 | Field | Env override | Notes |
 |---|---|---|
 | OAuth client ID | `GOOGLE_CLIENT_ID` | Google Cloud console → Credentials → OAuth client (Web application). Ends in `.apps.googleusercontent.com`. |
 | OAuth client secret | `GOOGLE_CLIENT_SECRET` | Secret. |
 
-Register the redirect URI shown on the card (`<PUBLIC_URL>/connectors/google/callback`). Calendar sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. Publish the OAuth consent screen ("In production") or Google expires refresh tokens after 7 days. After connecting, **Choose calendars** picks which calendars count.
+With your own client, register the redirect URI shown on the card (`<PUBLIC_URL>/connectors/google/callback`) and publish the OAuth consent screen ("In production"), or Google expires refresh tokens after 7 days. Your own client wins over the built-in one; a sign-in is tied to the client that made it, so switching between them asks you to sign in again. Sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. After connecting, **Choose calendars** picks which calendars count.
+
+`STEWARD_GOOGLE_SHARED_CLIENT_ID` / `STEWARD_GOOGLE_SHARED_CLIENT_SECRET` override the built-in client (for maintainers testing a build; see [google-oauth-setup.md](google-oauth-setup.md)).
+
+### YouTube Learn Later (Connectors → YouTube Learn Later)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Playlist link | `STEWARD_YOUTUBE_PLAYLIST` | Optional. A public or unlisted playlist link (or id). Read from YouTube's RSS feed every 30 minutes with no sign-in; the feed lists the newest 15 videos. Watch Later and Liked videos are private and can't be used. |
+
+Without a link, Steward uses the playlist named "Learn Later" in the signed-in Google account (it can be private). Up to 20 new videos are added per check. Lengths come from the YouTube API when you're signed in with Google; otherwise they're unknown until estimated.
 
 ### WhatsApp (Connectors → WhatsApp)
 
@@ -91,14 +121,17 @@ The linked spare number itself is set by the **Link spare number** flow, not a f
 
 ### Voice notes (Connectors → Voice notes)
 
+The **Transcription model** card lists every provider and model (catalog: `packages/brain/src/catalog/transcription.ts`, prices per audio minute checked 2026-12-20). Pick one and Save; keys go in **Configuration**. A key left empty uses the matching model connection's key.
+
 | Field | Env override | Notes |
 |---|---|---|
-| Voice notes | `STEWARD_VOICE_PROVIDER` | `off` (default), `openai`, `groq`, `openai-compatible` (your own server, e.g. Speaches or whisper.cpp). |
-| API key | `STEWARD_VOICE_API_KEY` | Secret. Required for Groq; OpenAI falls back to `OPENAI_API_KEY`; local servers usually need none. |
-| Server URL | `STEWARD_VOICE_BASE_URL` | OpenAI-compatible only; must serve `/audio/transcriptions`. From Docker, e.g. `http://host.docker.internal:8000/v1`. |
-| Transcription model | `STEWARD_VOICE_MODEL` | Defaults: `whisper-1` (OpenAI), `whisper-large-v3-turbo` (Groq). |
+| Voice notes | `STEWARD_VOICE_PROVIDER` | `off` (default), `openai`, `groq`, `deepgram`, `elevenlabs`, `mistral` (Voxtral), `google` (Gemini), `assemblyai`, `openai-compatible` (your own server, e.g. Speaches or LocalAI). |
+| API key | `STEWARD_VOICE_API_KEY` | Secret, for OpenAI, Groq or your own server. OpenAI also falls back to `OPENAI_API_KEY`; local servers usually need none. |
+| Deepgram / ElevenLabs / Mistral / Gemini / AssemblyAI API key | `STEWARD_VOICE_DEEPGRAM_API_KEY`, `STEWARD_VOICE_ELEVENLABS_API_KEY`, `STEWARD_VOICE_MISTRAL_API_KEY`, `STEWARD_VOICE_GOOGLE_API_KEY`, `STEWARD_VOICE_ASSEMBLYAI_API_KEY` | Secrets. |
+| Server URL | `STEWARD_VOICE_BASE_URL` | Your own server only; must serve `/audio/transcriptions`. From Docker, e.g. `http://host.docker.internal:8000/v1`. |
+| Transcription model | `STEWARD_VOICE_MODEL` | Defaults: `gpt-transcribe` (OpenAI; `whisper-1` and `gpt-4o-*-transcribe` shut down 2027-02-26), `whisper-large-v3-turbo` (Groq), `nova-3`, `scribe_v3`, `voxtral-mini-transcribe-3`, `gemini-3.5-flash-lite`, `universal-2`. |
 | Language | `STEWARD_VOICE_LANGUAGE` | Optional 2–3 letter code (`en`, `hi`); auto-detect if empty. |
-| Price (USD per audio minute) | `STEWARD_VOICE_PRICE_PER_MIN` | Default 0. Counts voice toward the daily cap. |
+| Price override (USD per audio minute) | `STEWARD_VOICE_PRICE_PER_MIN` | Empty = catalog price (Groq bills at least 10 s). 0 for your own server. |
 
 ### Nace (Connectors → Nace)
 
@@ -108,14 +141,14 @@ The linked spare number itself is set by the **Link spare number** flow, not a f
 
 ### Exa and Firecrawl (Connectors → Exa / Firecrawl)
 
-Optional web data for chat: `web_search` (Exa) and `read_link` (Firecrawl).
+Optional web data for chat: `web_search` (Exa) and `read_link` (Firecrawl). Learning recommendations search with Exa, or with Firecrawl's search when Exa isn't connected, on any AI provider.
 
 | Field | Env override | Notes |
 |---|---|---|
 | Exa API key | `EXA_API_KEY` | Secret. From dashboard.exa.ai/api-keys. Each search is about $0.008 (Exa's reported cost is recorded). |
 | Firecrawl API key | `FIRECRAWL_API_KEY` | Secret, `fc-…` for Firecrawl's cloud (firecrawl.dev/app/api-keys). A self-hosted Firecrawl may not need one. |
 | Firecrawl server | `FIRECRAWL_API_URL` | Default `https://api.firecrawl.dev`; point it at your self-hosted Firecrawl to keep page reads on your own infrastructure. |
-| Estimated cost per page (USD) | `FIRECRAWL_PRICE_PER_PAGE_USD` | Default 0.002 (one page = one credit). Set 0 for a self-hosted server. |
+| Estimated cost per page (USD) | `FIRECRAWL_PRICE_PER_PAGE_USD` | Default 0.002 (one page = one credit; a search is billed at Firecrawl's reported credits, else 2 per 10 results). Set 0 for a self-hosted server. |
 
 Both count toward the daily AI spend cap (usage route `web`), and both stop for the day once it's reached.
 
@@ -142,6 +175,12 @@ Connections are managed in the dashboard (table `mcp_connections`); secrets are 
 | Background work allowance (USD) | `PROACTIVE_DAILY_BUDGET_USD` | 0.5 | Part of the daily cap that briefs, nudges and other background work may use. Can't exceed the daily cap. |
 
 You can also change these from chat ("raise my daily cap to $3"); Steward requires your exact words for that.
+
+### Update checks (Settings → Updates)
+
+| Field | Env override | Default | Notes |
+|---|---|---|---|
+| Check for new versions | `STEWARD_UPDATE_CHECK` | on | Once a day, asks `api.github.com/repos/<repo>/releases/latest` for the newest release (no account, nothing about you sent). `off` = no calls to GitHub at all. `STEWARD_UPDATE_REPO` (env only) points forks at their own releases. Automatic updates themselves run on the host: see [install.md → Updates](install.md#updates). |
 
 ### Devices and MCP clients (Connectors → Mac, iPhone, MCP)
 

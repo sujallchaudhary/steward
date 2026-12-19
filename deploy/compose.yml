@@ -32,6 +32,7 @@ services:
 
   server:
     # Pin a release (e.g. STEWARD_VERSION=v0.2.0) and change it to update; latest follows main.
+    # Settings → Updates in the dashboard shows when a new release is out.
     image: ghcr.io/sujallchaudhary/steward:${STEWARD_VERSION:-latest}
     init: true
     restart: unless-stopped

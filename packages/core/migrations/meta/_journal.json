@@ -148,6 +148,20 @@
       "when": 1797634646822,
       "tag": "0020_mcp_tool_policies",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797706794150,
+      "tag": "0021_embeddings_any_dims",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797708581072,
+      "tag": "0022_model_connections",
+      "breakpoints": true
     }
   ]
 }

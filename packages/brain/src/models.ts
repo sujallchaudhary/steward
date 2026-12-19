@@ -2,6 +2,8 @@
  * Model routing. One place to change models/effort per job.
  * Chat runs at low effort (snappy, cheap); planning and reviews think harder.
  */
+import { type ModelPrice, catalogPrice, priceCost } from "./catalog/providers.ts";
+
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface Route {
@@ -30,7 +32,7 @@ export const ROUTES = {
   app_trust: { model: env("STEWARD_APP_TRUST_MODEL", "claude-haiku-5-5"), effort: "low", maxTokens: 1_000, tier: "fast" },
 } satisfies Record<string, Route>;
 
-// ---- Chat model tiers (dashboard: Connectors → Claude → Chat model; config section `chat`) ----
+// ---- Chat model tiers (dashboard: Connectors → Models → Chat model; config section `chat`) ----
 // Claude providers only; non-Claude providers use their main model. All three accept the chat route
 // as sent (output_config.effort, no thinking/tool_choice/prefill). Haiku 5.5 has no server-side
 // fallback, so `extrasFor` leaves `fallbacks` off for it (`hasServerFallback`).
@@ -54,17 +56,26 @@ export const hasServerFallback = (model: string): boolean => !/claude-haiku-5-5/
 /** Server-side refusal fallback: on a policy decline the API re-runs the turn on a suitable model. */
 export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
-/** USD per 1M tokens (Anthropic list prices, Nov 2026). Used only for the spend guardrail estimate. */
+/**
+ * USD per 1M tokens (Anthropic list prices, Nov 2026): the fallback when the bundled catalog
+ * (catalog/models.json) doesn't list a Claude model. Used only for the spend guardrail estimate.
+ */
 const PRICES: Record<string, { input: number; output: number; cacheRead: number }> = {
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01 },
 };
-const UNKNOWN_PRICE = PRICES["claude-opus-5-5"]!;
+/** Conservative price for a model nobody lists (priced as Opus 5.5), so the spend caps never under-count. */
+export const UNKNOWN_PRICE: ModelPrice = { input: 4, output: 20, cacheRead: 0.2 };
+
+const claudeBase = (model: string) => model.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "");
 
 /** List price for a Claude model id (null when unknown). */
 export function priceFor(model: string): { input: number; output: number; cacheRead: number } | null {
-  return PRICES[model.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "")] ?? null;
+  const base = claudeBase(model);
+  const listed = catalogPrice("anthropic", base);
+  if (listed) return { input: listed.input, output: listed.output, cacheRead: listed.cacheRead ?? listed.input };
+  return PRICES[base] ?? null;
 }
 
 export interface TokenUsage {
@@ -76,25 +87,30 @@ export interface TokenUsage {
   cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null;
 }
 
-/** Cache-write cost in input-token units: 5-minute writes bill at 1.25x input, 1-hour writes at 2x. */
-function cacheWriteUnits(u: TokenUsage): number {
-  const total = u.cache_creation_input_tokens ?? 0;
-  const oneHour = Math.min(u.cache_creation?.ephemeral_1h_input_tokens ?? 0, total);
-  return (total - oneHour) * 1.25 + oneHour * 2;
+/**
+ * Price of any model on any provider: the catalog (Bedrock ids by their platform price, falling back
+ * to the Anthropic list price of the base id), else the built-in Claude table, else null.
+ */
+export function modelPrice(model: string, provider = "anthropic"): ModelPrice | null {
+  if (provider === "bedrock") return catalogPrice("bedrock", model) ?? priceFor(model);
+  if (provider === "anthropic") return priceFor(model);
+  return catalogPrice(provider, model);
 }
 
-/** Estimated cost; cache writes bill at 1.25x input (5 min) or 2x (1 h). Unknown models are priced as Opus (conservative). */
-export function estimateCostUsd(model: string, u: TokenUsage): number {
-  // Bedrock reports "anthropic.claude-…" (or a regional "us.anthropic.…" profile): price by the base id.
-  // Partner pricing can differ from these list prices; the estimate is for the spend guardrail.
-  const base = model.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "");
-  const p = PRICES[base] ?? UNKNOWN_PRICE;
-  const cost =
-    u.input_tokens * p.input +
-    cacheWriteUnits(u) * p.input +
-    (u.cache_read_input_tokens ?? 0) * p.cacheRead +
-    u.output_tokens * p.output;
-  return cost / 1_000_000;
+/**
+ * Estimated cost of a Claude SDK call (or any catalog model with `provider`); cache writes bill at
+ * the model's cache-write rate (1.25x input for 5 min) or 2x input (1 h). Unknown models are priced
+ * as Opus (conservative). Partner pricing can differ; the estimate is for the spend guardrail.
+ */
+export function estimateCostUsd(model: string, u: TokenUsage, provider = "anthropic"): number {
+  const p = modelPrice(model, provider) ?? UNKNOWN_PRICE;
+  return priceCost(p, {
+    input: u.input_tokens,
+    output: u.output_tokens,
+    cacheRead: u.cache_read_input_tokens ?? 0,
+    cacheWrite: u.cache_creation_input_tokens ?? 0,
+    cacheWrite1h: u.cache_creation?.ephemeral_1h_input_tokens ?? 0,
+  });
 }
 
 /** Worst-case cost of one call on a route: full max_tokens output plus `inputTokens` uncached. */

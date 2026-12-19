@@ -28,7 +28,7 @@ git clone https://github.com/sujallchaudhary/steward.git && cd steward && ./scri
 
 Already run Docker Compose, Portainer, Coolify or similar? Use [`deploy/compose.yml`](deploy/compose.yml).
 
-**Next:** open the sign-in link the installer prints and follow **Get started** in the dashboard: your name, an AI model, and Telegram or WhatsApp. Afterwards, `~/steward/steward` handles `update`, `backup`, `restore`, `logs`, `login-link` and `uninstall`. Details: [docs/install.md](docs/install.md) · servers, HTTPS and moving data: [docs/DEPLOY.md](docs/DEPLOY.md).
+**Next:** open the sign-in link the installer prints and follow **Get started** in the dashboard: your name, an AI model, and Telegram or WhatsApp. Afterwards, `~/steward/steward` handles `update`, `backup`, `restore`, `logs`, `login-link` and `uninstall`. New releases install themselves: once a day the server checks, backs up, updates and rolls back if anything looks wrong (`steward auto-update off` to opt out), and the dashboard shows when an update is out. Details: [docs/install.md](docs/install.md) · servers, HTTPS and moving data: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Why it exists
 
@@ -58,7 +58,7 @@ It is single-user by design: one person, their own server, their own data.
 - **Purposeful sessions.** Starting an item sets a concrete goal tied to the current milestone, plus two check questions; finishing it asks for a one-line takeaway.
 - **Spaced recall.** Takeaways become FSRS flashcards (`/quiz`, a review deck on the Learning page, at most two cards in the evening check-out).
 - **Not sure what to ask?** `/help` in any chat lists what Steward can do; `/help learn`, `/help calendar` and friends give examples per area.
-- **"What next?"** Recommendations from web research (Claude API only) that wait for your OK, and a weekly discovery digest from RSS/Atom and YouTube feeds you choose.
+- **"What next?"** Recommendations from web research (Exa or Firecrawl with any AI model, or Claude's web search) that wait for your OK, and a weekly discovery digest from RSS/Atom and YouTube feeds you choose.
 
 ### Remember
 - **Typed memories** about you (facts, preferences, people, routines, plans with end dates) in every conversation. Corrections replace the old version, which is archived with the reason; nothing is deleted.
@@ -114,7 +114,7 @@ Choose under **Connectors → AI model**; changes apply without a restart.
 - **Claude API** (recommended) or **Claude on Amazon Bedrock.** Steward is built and tested on Claude, with prompt caching, effort control and refusal fallbacks.
 - **Any other provider** through the [Vercel AI SDK](https://github.com/vercel/ai): OpenAI, Google Gemini, OpenRouter, Ollama (local models), or any OpenAI-compatible API (Groq, DeepSeek, Mistral, LM Studio, vLLM…). You enter a main model, an optional fast model, and prices so the spending cap keeps working.
 
-Learning recommendations need Claude's web search: with another provider they use a Claude API key for that one step if you save one, and are unavailable otherwise. On other models, quality depends on the model's tool calling.
+Learning recommendations search with Exa or Firecrawl (Connectors → Web research) on any provider; without either, they need Claude's web search (the Claude API, or a saved Claude API key alongside another provider). On other models, quality depends on the model's tool calling.
 
 ## Architecture at a glance
 

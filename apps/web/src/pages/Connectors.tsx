@@ -21,7 +21,6 @@ import {
   Smartphone,
   Sparkles,
   Unplug,
-  XCircle,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -32,10 +31,11 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge, Button, ErrorNote, Input, PageHeader, Spinner, StatusDot, type Tone, cn } from "../components/ui.tsx";
 import { ConfigForm, SaveHint, SettingsCard } from "../components/ConfigForm.tsx";
-import { ChatModel } from "../components/ChatModel.tsx";
+import { EmbeddingModelPicker, VoiceModelPicker } from "../components/AiModelCatalog.tsx";
+import { GoogleClientSettings, GooglePasteBox, GoogleSignInButton, YoutubePlaylist } from "../components/GoogleSignIn.tsx";
 import { type ConfigSection, type Connector, type Device, type WhatsAppStatus, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
-import { useQueryParam } from "../lib/router.tsx";
+import { Link, navigate, useQueryParam } from "../lib/router.tsx";
 
 const ICONS: Record<string, typeof Bot> = {
   telegram: Bot,
@@ -56,9 +56,9 @@ const ICONS: Record<string, typeof Bot> = {
 /** How the list is grouped (anything unknown lands in "Other"). */
 const GROUPS: Array<{ title: string; description: string; ids: string[] }> = [
   { title: "Messaging", description: "Where Steward talks to you.", ids: ["telegram", "whatsapp"] },
-  { title: "AI", description: "Models for chat, memory, voice notes and quick decisions.", ids: ["claude", "memory", "voice", "nace"] },
+  { title: "AI", description: "Chat models live under Models; memory search, voice notes and Nace are here.", ids: ["claude", "memory", "voice", "nace"] },
   { title: "Calendar & learning", description: "Your schedule and what you save to learn later.", ids: ["google", "youtube"] },
-  { title: "Web research", description: "Search the web and read links from chat.", ids: ["exa", "firecrawl"] },
+  { title: "Web research", description: "Search the web and read links from chat, and find learning recommendations.", ids: ["exa", "firecrawl"] },
   { title: "Devices & clients", description: "Activity tracking and apps that use Steward's tools.", ids: ["mac", "iphone", "mcp"] },
 ];
 
@@ -307,8 +307,11 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
   );
 }
 
+/** Fields the catalog pickers (AiModelCatalog.tsx) edit, so the Configuration form leaves them out. */
+const CATALOG_PICKED: Record<string, string[]> = { memory: ["provider", "model"], voice: ["provider", "model"] };
+
 /** Which settings section each connector edits. */
-const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
+const SECTION: Record<string, ConfigSection> = { telegram: "telegram", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
 
 export function TelegramLink({ c }: { c: Connector }) {
   const qc = useQueryClient();
@@ -439,52 +442,21 @@ export function WhatsAppLink({ initial }: { initial: WhatsAppStatus }) {
   );
 }
 
-export function ClaudeTest() {
-  const test = useMutation({ mutationFn: () => api.post<{ ok: boolean; detail: string }>("/api/config/claude/test") });
-  return (
-    <>
-      <Button size="sm" onClick={() => test.mutate()} loading={test.isPending} title="Sends one tiny request (a fraction of a cent)">
-        Test connection
-      </Button>
-      {test.data && (
-        <p className={cn("flex w-full items-start gap-1.5 text-xs", test.data.ok ? "text-success" : "text-danger")}>
-          {test.data.ok ? <CheckCircle2 className="mt-px size-3.5 shrink-0" /> : <XCircle className="mt-px size-3.5 shrink-0" />}
-          {test.data.detail}
-        </p>
-      )}
-    </>
-  );
-}
-
 /** Header actions in the connector sheet (sign-in, sync, test). */
 function Actions({ c, onSync }: { c: Connector; onSync: () => void }) {
   const out: ReactNode[] = [];
-  if (c.id === "youtube" && c.status === "needs_reconnect")
-    out.push(
-      <Button key="yt" variant="primary" size="sm" onClick={() => window.location.assign("/connectors/google/start")}>
-        <Calendar className="size-3.5" /> Reconnect Google
-      </Button>,
-    );
+  const sharedGoogle = c.meta?.clientKind === "shared";
+  if (c.id === "youtube" && c.status === "needs_reconnect") out.push(<GoogleSignInButton key="yt" label="Reconnect Google" shared={sharedGoogle} />);
   if (c.id === "google" && (c.status === "disconnected" || c.status === "needs_reconnect"))
-    out.push(
-      <Button key="g" variant="primary" size="sm" onClick={() => window.location.assign("/connectors/google/start")}>
-        <Calendar className="size-3.5" /> {c.status === "needs_reconnect" ? "Reconnect" : "Sign in with Google"}
-      </Button>,
-    );
+    out.push(<GoogleSignInButton key="g" label={c.status === "needs_reconnect" ? "Reconnect" : "Sign in with Google"} shared={sharedGoogle} />);
   if (c.id === "google" && c.status === "connected") {
     out.push(
       <Button key="sync" size="sm" onClick={onSync}>
         <RefreshCw className="size-3.5" /> Sync now
       </Button>,
     );
-    if (!c.meta?.timeBlocking)
-      out.push(
-        <Button key="tb" size="sm" onClick={() => window.location.assign("/connectors/google/start?write=1")} title="Lets Steward add focus blocks, only after you approve each request">
-          Enable time-blocking
-        </Button>,
-      );
+    if (!c.meta?.timeBlocking) out.push(<GoogleSignInButton key="tb" label="Enable time-blocking" write shared={sharedGoogle} variant="secondary" />);
   }
-  if (c.id === "claude") out.push(<ClaudeTest key="test" />);
   return out.length ? <div className="flex flex-wrap items-center gap-2">{out}</div> : null;
 }
 
@@ -547,17 +519,36 @@ function ConnectorSheet({ c }: { c: Connector }) {
 
         {c.id === "telegram" && <TelegramLink c={c} />}
         {c.id === "whatsapp" && c.meta?.whatsapp && <WhatsAppLink initial={c.meta.whatsapp} />}
+        {(c.id === "google" || c.id === "youtube") && <GooglePasteBox />}
         {c.id === "google" && c.status === "connected" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
-        {c.id === "claude" && <ChatModel />}
+        {c.id === "youtube" && <YoutubePlaylist c={c} />}
+        {c.id === "memory" && <EmbeddingModelPicker />}
+        {c.id === "voice" && <VoiceModelPicker />}
+        {c.id === "nace" && (
+          <p className="text-[13px] text-muted-foreground">
+            Choose whether Nace or another model makes quick decisions under{" "}
+            <Link href="/models#decisions" className="font-medium text-foreground underline underline-offset-4">
+              Models
+            </Link>
+            .
+          </p>
+        )}
         {deviceKind && <Devices kind={deviceKind} />}
-        {section && (
+        {c.id === "google" && (
+          <GoogleClientSettings
+            c={c}
+            redirectUri={
+              c.meta?.redirectUri && (
+                <div className="px-1 pt-1">
+                  <CopyBlock label="Authorised redirect URI for your OAuth client" value={c.meta.redirectUri} />
+                </div>
+              )
+            }
+          />
+        )}
+        {section && c.id !== "google" && (
           <div className="space-y-2">
-            <ConfigForm section={section} title="Configuration" description="Keys and options for this connector. Stored encrypted on your server." />
-            {c.id === "google" && c.meta?.redirectUri && (
-              <div className="px-1 pt-1">
-                <CopyBlock label="Authorised redirect URI for the OAuth client" value={c.meta.redirectUri} />
-              </div>
-            )}
+            <ConfigForm section={section} title="Configuration" description="Keys and options for this connector. Stored encrypted on your server." omit={CATALOG_PICKED[c.id]} />
           </div>
         )}
 
@@ -627,6 +618,8 @@ export function Connectors() {
   const [sheetOpen, setSheetOpen] = useState(Boolean(openParam));
   useEffect(() => {
     if (!openParam) return;
+    // The AI model moved to its own page.
+    if (openParam === "claude") return navigate("/models");
     setOpenId(openParam);
     setSheetOpen(true);
   }, [openParam]);
@@ -690,10 +683,15 @@ export function Connectors() {
                   </div>
                   <ul className="divide-y overflow-hidden rounded-lg border bg-card shadow-xs">
                     {g.items.map((c) => (
-                      <ConnectorRow key={c.id} c={c} onOpen={() => {
+                      <ConnectorRow
+                        key={c.id}
+                        c={c}
+                        onOpen={() => {
+                          if (c.id === "claude") return navigate("/models");
                           setOpenId(c.id);
                           setSheetOpen(true);
-                        }} />
+                        }}
+                      />
                     ))}
                   </ul>
                 </section>

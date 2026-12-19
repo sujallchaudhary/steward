@@ -52,6 +52,9 @@ import {
 import { createTestDb } from "@steward/core/testing";
 import { TZDate } from "@date-fns/tz";
 import { eq, sql } from "drizzle-orm";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { captureLink } from "../apps/server/src/capture.ts";
@@ -59,7 +62,9 @@ import type { Env } from "../apps/server/src/env.ts";
 import { EventBus, recordingNotifier } from "../apps/server/src/events.ts";
 import { createHttpApp, createLoginLink } from "../apps/server/src/http.ts";
 import { IntegrationStore } from "../apps/server/src/integrations/store.ts";
+import { STATUS_FILE, UpdateChecker } from "../apps/server/src/updates.ts";
 import { RuntimeConfig } from "../apps/server/src/config.ts";
+import { ModelsManager } from "../apps/server/src/model-connections.ts";
 import { type JobDeps, runDigest, runRitual, runWeeklyReview } from "../apps/server/src/jobs.ts";
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -308,10 +313,47 @@ const chat = async (text: string): Promise<string> => {
   return r.text;
 };
 
+// Settings → Updates: a canned "newer release" and a host auto-update status (no call to GitHub).
+const demoState = mkdtempSync(join(tmpdir(), "steward-preview-state-"));
+writeFileSync(
+  join(demoState, STATUS_FILE),
+  JSON.stringify({ enabled: true, policy: "minor", scheduler: "systemd-user", at: "04:17", command: "/home/you/steward/steward", lastRun: new Date(now().getTime() - 5 * 3_600_000).toISOString(), lastResult: "up-to-date", message: "On v0.2.0, the newest release." }),
+);
+const updates = new UpdateChecker({
+  store,
+  enabled: () => true,
+  env: { STEWARD_BUILD_VERSION: "0.2.0", STEWARD_INSTALL: "installer", STEWARD_HOST_STATE_DIR: demoState },
+  packageVersion: "0.2.0",
+  now,
+  fetch: async () =>
+    new Response(
+      JSON.stringify({
+        tag_name: "v0.3.0",
+        published_at: now().toISOString(),
+        body: "### Added\n- Demo release notes, shown as plain text.\n- <b>HTML</b> and [links](https://example.com) are flattened.",
+      }),
+      { status: 200 },
+    ),
+});
+await updates.check();
+
+// Model connections: the real manager, but no provider env keys and no network (adding a key shows the provider error path).
+const models = await ModelsManager.load({
+  db,
+  secret: SECRET,
+  config,
+  store,
+  log,
+  env: {},
+  fetch: async () => new Response(JSON.stringify({ error: { message: "the preview doesn't call model providers" } }), { status: 503, headers: { "content-type": "application/json" } }),
+});
+
 const app = createHttpApp({
   db,
   env,
   store,
+  updates,
+  models,
   google: { publicUrl: PUBLIC_URL },
   log,
   bus,
