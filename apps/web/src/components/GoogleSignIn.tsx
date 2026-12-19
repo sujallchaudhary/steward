@@ -109,6 +109,29 @@ export function GooglePasteBox() {
   );
 }
 
+/**
+ * The redirect URI comes from the server's PUBLIC_URL. When the dashboard is opened at another address
+ * (a domain in front of a localhost PUBLIC_URL), Google rejects the sign-in with redirect_uri_mismatch.
+ */
+function OriginMismatch({ redirectUri }: { redirectUri?: string }) {
+  if (!redirectUri) return null;
+  let configured: string;
+  try {
+    configured = new URL(redirectUri).origin;
+  } catch {
+    return null;
+  }
+  const here = window.location.origin;
+  if (configured === here) return null;
+  return (
+    <div className="rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-[13px] leading-relaxed text-foreground">
+      You opened Steward at <span className="font-mono text-xs">{here}</span>, but the server's <span className="font-mono text-xs">PUBLIC_URL</span> is{" "}
+      <span className="font-mono text-xs">{configured}</span>, so Google sends you back there. Set <span className="font-mono text-xs">PUBLIC_URL={here}</span> in the
+      server's <span className="font-mono text-xs">.env</span>, restart Steward, and register the new redirect URI below in your OAuth client.
+    </div>
+  );
+}
+
 /** The Google client form: shown as is without a built-in client, otherwise tucked under "Advanced". */
 export function GoogleClientSettings({ c, redirectUri }: { c: Connector; redirectUri?: ReactNode }) {
   const builtIn = Boolean(c.meta?.sharedAvailable) && c.meta?.clientKind !== "own";
@@ -140,6 +163,7 @@ export function GoogleClientSettings({ c, redirectUri }: { c: Connector; redirec
                 : "A Web application OAuth client from your Google Cloud project. Stored encrypted on your server."
             }
           />
+          <OriginMismatch redirectUri={typeof c.meta?.redirectUri === "string" ? c.meta.redirectUri : undefined} />
           {redirectUri}
         </>
       )}
