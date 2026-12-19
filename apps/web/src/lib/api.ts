@@ -1,11 +1,22 @@
 /** Typed client for the Steward server API (cookie session). */
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    /** The full JSON error body (e.g. `suggestedProvider` on a 422 from /api/models/connections). */
+    public data: Record<string, unknown> = {},
+  ) {
     super(message);
   }
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // Dev-only fixtures for the model routes (VITE_MOCK_MODELS=1 at build time, see lib/models-mock.ts).
+  // __MOCK_MODELS__ is a compile-time constant, so a normal build drops this branch and the mock chunk.
+  if (typeof __MOCK_MODELS__ !== "undefined" && __MOCK_MODELS__ && path.startsWith("/api/models")) {
+    const { mockModelsRequest } = await import("./models-mock.ts");
+    return mockModelsRequest<T>(method, path, body);
+  }
   const res = await fetch(path, {
     method,
     credentials: "same-origin",
@@ -13,8 +24,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new ApiError(res.status, data.error ?? res.statusText);
+    const data = (await res.json().catch(() => ({}))) as { error?: string } & Record<string, unknown>;
+    throw new ApiError(res.status, data.error ?? res.statusText, data);
   }
   return (await res.json()) as T;
 }
@@ -621,104 +632,9 @@ export interface ChatModelView {
   customEval: EvalResult | null;
 }
 
-// ---- Model connections (Connectors → Models; server: apps/server/src/model-connections.ts) ----
-export type Modality = "text" | "image";
-/** USD per 1M tokens. */
-export interface ModelPrice {
-  input: number;
-  output: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-}
-export interface CatalogModel {
-  /** Provider model id, e.g. "gemini-2.5-flash", "claude-opus-5-5", "openai/gpt-5". */
-  id: string;
-  name: string;
-  input: Modality[];
-  /** Supports thinking / effort. */
-  reasoning: boolean;
-  contextWindow: number | null;
-  maxOutput: number | null;
-  /** null = unknown (custom / local); 0s = free. */
-  price: ModelPrice | null;
-  free?: boolean;
-  recommended?: "main" | "fast";
-}
-export interface FieldSpec {
-  /** "apiKey" | "baseUrl" | "region" | "accountId" | "gatewayId" | "endpoint" | "deployment" | … */
-  key: string;
-  label: string;
-  type: "secret" | "text" | "url" | "select";
-  required: boolean;
-  placeholder?: string;
-  help?: string;
-  options?: { value: string; label: string }[];
-}
-export interface ProviderEntry {
-  id: string;
-  label: string;
-  group: "popular" | "more" | "local";
-  blurb: string;
-  keyUrl?: string;
-  /** Regex source for key format detection (mismatch hints). */
-  keyPattern?: string;
-  fields: FieldSpec[];
-  /** Models are listed from the account on connect / reload. */
-  accountModels: boolean;
-  recommended: { main: string; fast: string } | null;
-  models: CatalogModel[];
-  features: { caching: boolean; webSearch: boolean; vision: boolean };
-}
-export type ConnectionStatus = "unchecked" | "checking" | "ok" | "error" | "needs_key";
-export interface ModelConnection {
-  id: string;
-  provider: string;
-  label: string;
-  status: ConnectionStatus;
-  /** The provider's own reason ("Groq said: 401 Invalid API Key"). */
-  error?: string;
-  checkedAt?: string;
-  models: CatalogModel[];
-  modelsSource: "account" | "catalog";
-  /** Non-secret field values only; secrets are never returned. */
-  fields: Record<string, string>;
-  hasKey: boolean;
-  /** Configured via env vars (read-only in the UI). */
-  lockedByEnv: boolean;
-}
-export interface ModelSelection {
-  connectionId: string;
-  model: string;
-  fastModel: string;
-}
-export interface DecisionChoice {
-  source: "auto" | "nace" | "model";
-  connectionId?: string;
-  model?: string;
-  naceConfigured: boolean;
-  /** e.g. "Nace Drex" | "Groq · GPT OSS 20B" */
-  active: string;
-}
-/** GET /api/models */
-export interface ModelsView {
-  connections: ModelConnection[];
-  selection: ModelSelection | null;
-  decisions: DecisionChoice;
-}
-/** POST /api/models/check (and /select, plus `selection`). `fallback` = a smaller model that DID answer. */
-export interface CheckResult {
-  ok: boolean;
-  error?: string;
-  fallback?: { model: string; name: string };
-}
-/** GET /api/models/catalog */
+/** GET /api/models/catalog (model connection types are further down, next to `modelsApi`). */
 export interface ModelsCatalog {
   providers: ProviderEntry[];
-}
-/** POST /api/models/key-hint */
-export interface KeyHint {
-  matches: boolean;
-  likelyProvider?: string;
 }
 
 /** An active failure alert (GET /api/alerts): shown as a dashboard banner until it clears or is dismissed. */
@@ -1245,3 +1161,109 @@ export interface VoiceCatalog {
   models: TranscriptionModelInfo[];
   current: { provider: string; modelId?: string; label?: string; pricePerMinute?: number; keyFrom?: KeyFrom; ready: boolean; error?: string } | null;
 }
+// ---------- Model connections (nod-style): /api/models/* ----------
+// Shared contract with the server (apps/server); keep the names identical on both sides.
+export type Modality = "text" | "image";
+/** USD per 1M tokens. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+export interface CatalogModel {
+  /** Provider model id, e.g. "gemini-2.5-flash", "claude-opus-5-5", "openai/gpt-5". */
+  id: string;
+  name: string;
+  input: Modality[];
+  /** Supports thinking / effort. */
+  reasoning: boolean;
+  contextWindow: number | null;
+  maxOutput: number | null;
+  /** null = unknown (custom / local); 0s = free. */
+  price: ModelPrice | null;
+  free?: boolean;
+  recommended?: "main" | "fast";
+}
+export interface FieldSpec {
+  key: string;
+  label: string;
+  type: "secret" | "text" | "url" | "select";
+  required: boolean;
+  placeholder?: string;
+  help?: string;
+  options?: { value: string; label: string }[];
+}
+export interface ProviderEntry {
+  id: string;
+  label: string;
+  group: "popular" | "more" | "local";
+  blurb: string;
+  keyUrl?: string;
+  /** Regex source for key format detection. */
+  keyPattern?: string;
+  fields: FieldSpec[];
+  /** true = models are listed from the account on connect/reload. */
+  accountModels: boolean;
+  recommended: { main: string; fast: string } | null;
+  models: CatalogModel[];
+  features: { caching: boolean; webSearch: boolean; vision: boolean };
+}
+export type ConnectionStatus = "unchecked" | "checking" | "ok" | "error" | "needs_key";
+export interface ModelConnection {
+  id: string;
+  provider: string;
+  label: string;
+  status: ConnectionStatus;
+  /** The provider's own reason. */
+  error?: string;
+  checkedAt?: string;
+  models: CatalogModel[];
+  modelsSource: "account" | "catalog";
+  /** Non-secret field values only; secrets are never returned. */
+  fields: Record<string, string>;
+  hasKey: boolean;
+  lockedByEnv: boolean;
+}
+export interface ModelSelection {
+  connectionId: string;
+  model: string;
+  fastModel: string;
+}
+export interface DecisionChoice {
+  source: "auto" | "nace" | "model";
+  connectionId?: string;
+  model?: string;
+  naceConfigured: boolean;
+  /** e.g. "Nace Drex" | "Groq · llama-3.1-8b-instant" */
+  active: string;
+}
+export interface ModelsView {
+  connections: ModelConnection[];
+  selection: ModelSelection | null;
+  decisions: DecisionChoice;
+}
+/** fallback = a smaller model on the same connection that did answer. */
+export interface CheckResult {
+  ok: boolean;
+  error?: string;
+  fallback?: { model: string; name: string };
+}
+export type SelectResult = CheckResult & { selection: ModelSelection };
+export interface KeyHint {
+  matches: boolean;
+  likelyProvider?: string;
+}
+
+export const modelsApi = {
+  catalog: () => api.get<{ providers: ProviderEntry[] }>("/api/models/catalog"),
+  view: () => api.get<ModelsView>("/api/models"),
+  addConnection: (body: { provider: string; label?: string; fields: Record<string, string> }) => api.post<ModelConnection>("/api/models/connections", body),
+  updateConnection: (id: string, body: { label?: string; fields?: Record<string, string> }) => api.patch<ModelConnection>(`/api/models/connections/${encodeURIComponent(id)}`, body),
+  reload: (id: string) => api.post<ModelConnection>(`/api/models/connections/${encodeURIComponent(id)}/reload`),
+  remove: (id: string) => api.del<{ ok: true }>(`/api/models/connections/${encodeURIComponent(id)}`),
+  select: (body: { connectionId: string; model: string; fastModel?: string }) => api.post<SelectResult>("/api/models/select", body),
+  check: () => api.post<CheckResult>("/api/models/check"),
+  keyHint: (body: { provider: string; apiKey: string }) => api.post<KeyHint>("/api/models/key-hint", body),
+  decisions: (body: { source: DecisionChoice["source"]; connectionId?: string; model?: string }) => api.post<DecisionChoice>("/api/models/decisions", body),
+};

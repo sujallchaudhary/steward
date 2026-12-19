@@ -21,7 +21,6 @@ import {
   Smartphone,
   Sparkles,
   Unplug,
-  XCircle,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -33,11 +32,10 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge, Button, ErrorNote, Input, PageHeader, Spinner, StatusDot, type Tone, cn } from "../components/ui.tsx";
 import { ConfigForm, SaveHint, SettingsCard } from "../components/ConfigForm.tsx";
 import { EmbeddingModelPicker, VoiceModelPicker } from "../components/AiModelCatalog.tsx";
-import { ChatModel } from "../components/ChatModel.tsx";
 import { GoogleClientSettings, GooglePasteBox, GoogleSignInButton, YoutubePlaylist } from "../components/GoogleSignIn.tsx";
 import { type ConfigSection, type Connector, type Device, type WhatsAppStatus, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
-import { useQueryParam } from "../lib/router.tsx";
+import { Link, navigate, useQueryParam } from "../lib/router.tsx";
 
 const ICONS: Record<string, typeof Bot> = {
   telegram: Bot,
@@ -58,7 +56,7 @@ const ICONS: Record<string, typeof Bot> = {
 /** How the list is grouped (anything unknown lands in "Other"). */
 const GROUPS: Array<{ title: string; description: string; ids: string[] }> = [
   { title: "Messaging", description: "Where Steward talks to you.", ids: ["telegram", "whatsapp"] },
-  { title: "AI", description: "Models for chat, memory, voice notes and quick decisions.", ids: ["claude", "memory", "voice", "nace"] },
+  { title: "AI", description: "Chat models live under Models; memory search, voice notes and Nace are here.", ids: ["claude", "memory", "voice", "nace"] },
   { title: "Calendar & learning", description: "Your schedule and what you save to learn later.", ids: ["google", "youtube"] },
   { title: "Web research", description: "Search the web and read links from chat, and find learning recommendations.", ids: ["exa", "firecrawl"] },
   { title: "Devices & clients", description: "Activity tracking and apps that use Steward's tools.", ids: ["mac", "iphone", "mcp"] },
@@ -313,7 +311,7 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
 const CATALOG_PICKED: Record<string, string[]> = { memory: ["provider", "model"], voice: ["provider", "model"] };
 
 /** Which settings section each connector edits. */
-const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
+const SECTION: Record<string, ConfigSection> = { telegram: "telegram", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
 
 export function TelegramLink({ c }: { c: Connector }) {
   const qc = useQueryClient();
@@ -444,23 +442,6 @@ export function WhatsAppLink({ initial }: { initial: WhatsAppStatus }) {
   );
 }
 
-export function ClaudeTest() {
-  const test = useMutation({ mutationFn: () => api.post<{ ok: boolean; detail: string }>("/api/config/claude/test") });
-  return (
-    <>
-      <Button size="sm" onClick={() => test.mutate()} loading={test.isPending} title="Sends one tiny request (a fraction of a cent)">
-        Test connection
-      </Button>
-      {test.data && (
-        <p className={cn("flex w-full items-start gap-1.5 text-xs", test.data.ok ? "text-success" : "text-danger")}>
-          {test.data.ok ? <CheckCircle2 className="mt-px size-3.5 shrink-0" /> : <XCircle className="mt-px size-3.5 shrink-0" />}
-          {test.data.detail}
-        </p>
-      )}
-    </>
-  );
-}
-
 /** Header actions in the connector sheet (sign-in, sync, test). */
 function Actions({ c, onSync }: { c: Connector; onSync: () => void }) {
   const out: ReactNode[] = [];
@@ -476,7 +457,6 @@ function Actions({ c, onSync }: { c: Connector; onSync: () => void }) {
     );
     if (!c.meta?.timeBlocking) out.push(<GoogleSignInButton key="tb" label="Enable time-blocking" write shared={sharedGoogle} variant="secondary" />);
   }
-  if (c.id === "claude") out.push(<ClaudeTest key="test" />);
   return out.length ? <div className="flex flex-wrap items-center gap-2">{out}</div> : null;
 }
 
@@ -542,9 +522,17 @@ function ConnectorSheet({ c }: { c: Connector }) {
         {(c.id === "google" || c.id === "youtube") && <GooglePasteBox />}
         {c.id === "google" && c.status === "connected" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
         {c.id === "youtube" && <YoutubePlaylist c={c} />}
-        {c.id === "claude" && <ChatModel />}
         {c.id === "memory" && <EmbeddingModelPicker />}
         {c.id === "voice" && <VoiceModelPicker />}
+        {c.id === "nace" && (
+          <p className="text-[13px] text-muted-foreground">
+            Choose whether Nace or another model makes quick decisions under{" "}
+            <Link href="/models#decisions" className="font-medium text-foreground underline underline-offset-4">
+              Models
+            </Link>
+            .
+          </p>
+        )}
         {deviceKind && <Devices kind={deviceKind} />}
         {c.id === "google" && (
           <GoogleClientSettings
@@ -630,6 +618,8 @@ export function Connectors() {
   const [sheetOpen, setSheetOpen] = useState(Boolean(openParam));
   useEffect(() => {
     if (!openParam) return;
+    // The AI model moved to its own page.
+    if (openParam === "claude") return navigate("/models");
     setOpenId(openParam);
     setSheetOpen(true);
   }, [openParam]);
@@ -693,10 +683,15 @@ export function Connectors() {
                   </div>
                   <ul className="divide-y overflow-hidden rounded-lg border bg-card shadow-xs">
                     {g.items.map((c) => (
-                      <ConnectorRow key={c.id} c={c} onOpen={() => {
+                      <ConnectorRow
+                        key={c.id}
+                        c={c}
+                        onOpen={() => {
+                          if (c.id === "claude") return navigate("/models");
                           setOpenId(c.id);
                           setSheetOpen(true);
-                        }} />
+                        }}
+                      />
                     ))}
                   </ul>
                 </section>
