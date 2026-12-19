@@ -117,13 +117,16 @@ location / {
 ## Updating
 
 ```sh
-~/steward/steward update            # back up, pull the image for STEWARD_VERSION, restart
+~/steward/steward update            # back up, move to the newest release, restart (rolls back if unhealthy)
 ~/steward/steward update v0.3.0     # move to another release (or back to an earlier one)
+~/steward/steward auto-update status
 ```
 
-Re-running the install command does the same and also refreshes `compose.yml` and the helper; your
-`.env` and data are kept. With `STEWARD_VERSION=latest` you follow `main`; a release tag stays put
-until you change it. Migrations run when the server starts. They're backward compatible, so going
+Installer installs update themselves once a day by default (backup, newest release within the
+policy, rollback if unhealthy): see [install.md → Updates](install.md#updates). Re-running the
+install command also updates, and refreshes `compose.yml` and the helper; your `.env` and data are
+kept. With `STEWARD_VERSION=latest` you follow `main`; a release tag stays put until you (or
+automatic updates) change it. Migrations run when the server starts. They're backward compatible, so going
 back one release works too; if anything looks wrong, `./steward restore` the backup taken before the update.
 
 ## Backups and restore

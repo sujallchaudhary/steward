@@ -10,6 +10,7 @@
  *   recall-lenses     every 10 min — extra recall cards (cause/contrast/example/application) for new takeaways
  *   routines-learn    every 6 h — credit routine uses; propose ≤1 learned routine (cheap model, background allowance)
  *   user-model        weekly (review day, 04:15) — picture-of-you hypotheses (one call, background allowance)
+ *   update-check      every 6 h (and once at start) — asks GitHub for the latest release at most once a day
  */
 import {
   BudgetExceededError,
@@ -65,6 +66,7 @@ export const QUEUES = {
   routines: "routines-learn",
   userModel: "user-model",
   apps: "apps-refresh",
+  updates: "update-check",
 } as const;
 
 export const cronAt = (hhmm: string) => {
@@ -97,6 +99,8 @@ export interface JobDeps {
   apps?: { refreshAll(): Promise<{ ok: number; failed: number }> };
   /** Exa search for meeting briefs (observer, people feature), when connected. */
   web?: WebAccess;
+  /** Update checks (updates.ts): GitHub's latest release, at most about once a day; never throws. */
+  updates?: { maybeCheck(): Promise<unknown> };
 }
 
 /**
@@ -359,6 +363,16 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
     });
     if (r.sent || r.silent || r.failed || r.missed || r.unknown) log.info(r, "reminders");
   });
+
+  // "Update available": the job wakes every 6 h and checks only when the last check is ~a day old,
+  // so a fresh install learns about releases soon after starting. Offline or rate-limited is recorded, not thrown.
+  await boss.schedule(QUEUES.updates, "11 */6 * * *");
+  await work(QUEUES.updates, async () => {
+    if (!deps.updates) return;
+    const r = await deps.updates.maybeCheck();
+    if (r === "checked") deps.onChange?.();
+  });
+  if (deps.updates) await boss.send(QUEUES.updates, {}, { startAfter: 60 });
 
   log.info("background jobs started");
   return boss;

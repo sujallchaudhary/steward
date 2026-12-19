@@ -325,9 +325,38 @@ export interface ConfigField {
   /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
   choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "youtube" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl";
+export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "youtube" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl" | "updates";
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
+}
+
+/** GET /api/updates (apps/server/src/updates.ts). `notes` is untrusted plain text: render it as text only. */
+export interface AutoUpdateStatus {
+  enabled: boolean;
+  policy: "patch" | "minor" | "all";
+  scheduler: string | null;
+  at: string | null;
+  command: string | null;
+  lastRun: string | null;
+  lastResult: "updated" | "up-to-date" | "skipped" | "failed" | "rolled-back" | "rollback-failed" | "check-failed" | null;
+  message: string | null;
+  from: string | null;
+  to: string | null;
+  backup: string | null;
+}
+export interface UpdatesView {
+  current: string;
+  build: "release" | "dev";
+  latest: string | null;
+  available: boolean;
+  url: string | null;
+  notes: string;
+  publishedAt: string | null;
+  checkedAt: string | null;
+  error: "offline" | "rate-limited" | "no-releases" | "bad-response" | null;
+  checks: "on" | "off";
+  autoUpdate: AutoUpdateStatus | null;
+  how: "installer" | "compose-source" | "unknown";
 }
 
 /** GET /api/setup (apps/server/src/setup.ts): first-run "Get started" progress. */

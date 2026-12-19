@@ -471,6 +471,22 @@ export const SECTIONS = {
       schema: z.number().min(0).max(100),
     },
   ],
+  // ---- Updates (updates.ts): the only call Steward makes to GitHub. ----
+  updates: [
+    {
+      key: "check",
+      label: "Check for new versions",
+      type: "select",
+      env: "STEWARD_UPDATE_CHECK",
+      default: "on",
+      options: [
+        { value: "on", label: "On (once a day)" },
+        { value: "off", label: "Off" },
+      ],
+      help: "Asks GitHub once a day for the latest Steward release, and shows it here and in the sidebar. Nothing about you is sent. Off means no calls at all.",
+      schema: z.enum(["on", "off"]),
+    },
+  ],
 } satisfies Record<string, FieldDef[]>;
 
 export type Section = keyof typeof SECTIONS;
@@ -505,6 +521,7 @@ export interface SectionValues {
   firecrawl: { apiKey?: string; baseUrl: string; pricePerPageUsd: number };
   apps: { maxTools: number; events: "off" | "on" };
   limits: { dailyBudgetUsd: number; proactiveBudgetUsd: number };
+  updates: { check: "on" | "off" };
 }
 
 export type Source = "env" | "dashboard" | "default" | "unset";

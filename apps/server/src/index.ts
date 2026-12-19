@@ -30,6 +30,8 @@ import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./ale
 import { chatModelView } from "./chat-model.ts";
 import { createWebData } from "./integrations/webdata.ts";
 import { createAppsClient } from "./mcp-client.ts";
+import { readFileSync } from "node:fs";
+import { UpdateChecker } from "./updates.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -47,6 +49,14 @@ const store = new IntegrationStore(db, env.APP_SECRET);
 // (env vars, if set, still win). Changes apply live: the listeners below rebuild what changed.
 const config = await RuntimeConfig.load(store);
 const limits = () => config.limits();
+// "Update available" (Settings → Updates): GitHub's latest release, about once a day unless turned off.
+const updates = new UpdateChecker({
+  store,
+  enabled: () => config.get("updates").check !== "off",
+  env: process.env,
+  packageVersion: (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version,
+  log,
+});
 
 let claudeClient: ClaudeClient = unavailableClient("starting");
 let researchClient: ClaudeClient | undefined;
@@ -358,6 +368,7 @@ jobDeps = {
   alerts,
   apps: appsClient,
   web: webData,
+  updates,
 };
 
 config.onChange(async (section) => {
@@ -425,6 +436,7 @@ const app = createHttpApp({
   system,
   alerts,
   apps: appsClient,
+  updates,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 

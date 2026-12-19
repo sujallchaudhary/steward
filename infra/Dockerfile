@@ -29,6 +29,11 @@ COPY apps/server ./apps/server
 COPY --from=web /app/apps/web/dist ./apps/web/dist
 # Apache-2.0 §4: ship the license and attribution notices with the image.
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+# The release this image is (release.yml passes the tag's version); "dev" otherwise. Read by
+# apps/server/src/updates.ts for Settings → Updates. Kept late so it doesn't bust the layer cache.
+ARG STEWARD_VERSION=dev
+ENV STEWARD_BUILD_VERSION=$STEWARD_VERSION
+LABEL org.opencontainers.image.version=$STEWARD_VERSION
 
 USER node
 EXPOSE 8080

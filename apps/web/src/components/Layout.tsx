@@ -55,6 +55,7 @@ import { type Problem, type SettingsResponse, type SetupStatus, api } from "../l
 import { useLiveUpdates } from "../lib/live.ts";
 import { Link, navigate, usePath } from "../lib/router.tsx";
 import { Monogram } from "./ui.tsx";
+import { UpdateAvailableItem } from "./Updates.tsx";
 
 type NavItem = { href: string; label: string; icon: typeof Clock };
 
@@ -320,6 +321,7 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
+          <UpdateAvailableItem />
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

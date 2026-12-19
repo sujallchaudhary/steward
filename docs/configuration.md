@@ -157,6 +157,12 @@ Connections are managed in the dashboard (table `mcp_connections`); secrets are 
 
 You can also change these from chat ("raise my daily cap to $3"); Steward requires your exact words for that.
 
+### Update checks (Settings → Updates)
+
+| Field | Env override | Default | Notes |
+|---|---|---|---|
+| Check for new versions | `STEWARD_UPDATE_CHECK` | on | Once a day, asks `api.github.com/repos/<repo>/releases/latest` for the newest release (no account, nothing about you sent). `off` = no calls to GitHub at all. `STEWARD_UPDATE_REPO` (env only) points forks at their own releases. Automatic updates themselves run on the host: see [install.md → Updates](install.md#updates). |
+
 ### Devices and MCP clients (Connectors → Mac, iPhone, MCP)
 
 These aren't settings but tokens: **Add Mac**, **Add iPhone** and **Add client** create a revocable token (shown once, stored hashed). MCP tokens are read-only or read & write. See [TRACKING.md](TRACKING.md) and [features.md](features.md#mcp-server).

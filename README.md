@@ -28,7 +28,7 @@ git clone https://github.com/sujallchaudhary/steward.git && cd steward && ./scri
 
 Already run Docker Compose, Portainer, Coolify or similar? Use [`deploy/compose.yml`](deploy/compose.yml).
 
-**Next:** open the sign-in link the installer prints and follow **Get started** in the dashboard: your name, an AI model, and Telegram or WhatsApp. Afterwards, `~/steward/steward` handles `update`, `backup`, `restore`, `logs`, `login-link` and `uninstall`. Details: [docs/install.md](docs/install.md) · servers, HTTPS and moving data: [docs/DEPLOY.md](docs/DEPLOY.md).
+**Next:** open the sign-in link the installer prints and follow **Get started** in the dashboard: your name, an AI model, and Telegram or WhatsApp. Afterwards, `~/steward/steward` handles `update`, `backup`, `restore`, `logs`, `login-link` and `uninstall`. New releases install themselves: once a day the server checks, backs up, updates and rolls back if anything looks wrong (`steward auto-update off` to opt out), and the dashboard shows when an update is out. Details: [docs/install.md](docs/install.md) · servers, HTTPS and moving data: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Why it exists
 

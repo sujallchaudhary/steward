@@ -11,6 +11,7 @@ import { ConfigForm, SettingField, SettingsCard } from "../components/ConfigForm
 import { ReflectiveSettings } from "../components/Reflective.tsx";
 import { PeopleSettings } from "../components/PeopleSettings.tsx";
 import { WorkHours } from "../components/WorkHours.tsx";
+import { UpdatesSettings } from "../components/Updates.tsx";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -24,6 +25,7 @@ const SECTIONS = [
   { id: "reflective", label: "Check-ins" },
   { id: "meetings", label: "People & meetings" },
   { id: "limits", label: "Spending limits" },
+  { id: "updates", label: "Updates" },
   { id: "manual", label: "Manual of Me" },
 ] as const;
 
@@ -346,6 +348,8 @@ export function Settings() {
               hint="Saved separately. Applies immediately."
             />
           </div>
+
+          <UpdatesSettings id="updates" />
 
           <SettingsCard
             id="manual"

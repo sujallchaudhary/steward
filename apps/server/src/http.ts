@@ -179,6 +179,7 @@ import type { AppsClient } from "./mcp-client.ts";
 import { PeopleError } from "@steward/core";
 import { mountPeopleRoutes } from "./http-people.ts";
 import { mountSetupRoutes } from "./setup.ts";
+import { type UpdateChecker, mountUpdateRoutes } from "./updates.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
@@ -235,6 +236,8 @@ export interface HttpDeps {
   semanticModel?: () => string | undefined;
   /** Connected apps (Steward as an MCP client): /api/mcp-connections and the /mcp-events webhook. */
   apps?: AppsClient;
+  /** Update checks and the host's auto-update status (Settings → Updates). */
+  updates?: UpdateChecker;
   now?: () => Date;
 }
 
@@ -1241,6 +1244,7 @@ export function createHttpApp(deps: HttpDeps) {
   // ---------- Connectors ----------
   api.get("/connectors", async (c) => c.json(await connectorList(deps, now())));
   mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()) });
+  if (deps.updates) mountUpdateRoutes(api, { updates: deps.updates });
   api.delete("/connectors/:provider", async (c) => {
     const provider = c.req.param("provider");
     if (provider !== "google") throw new HttpError(400, "unknown connector");
