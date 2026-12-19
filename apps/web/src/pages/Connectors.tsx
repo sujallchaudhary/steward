@@ -33,6 +33,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge, Button, ErrorNote, Input, PageHeader, Spinner, StatusDot, type Tone, cn } from "../components/ui.tsx";
 import { ConfigForm, SaveHint, SettingsCard } from "../components/ConfigForm.tsx";
 import { ChatModel } from "../components/ChatModel.tsx";
+import { GoogleClientSettings, GooglePasteBox, GoogleSignInButton, YoutubePlaylist } from "../components/GoogleSignIn.tsx";
 import { type ConfigSection, type Connector, type Device, type WhatsAppStatus, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { useQueryParam } from "../lib/router.tsx";
@@ -459,30 +460,17 @@ export function ClaudeTest() {
 /** Header actions in the connector sheet (sign-in, sync, test). */
 function Actions({ c, onSync }: { c: Connector; onSync: () => void }) {
   const out: ReactNode[] = [];
-  if (c.id === "youtube" && c.status === "needs_reconnect")
-    out.push(
-      <Button key="yt" variant="primary" size="sm" onClick={() => window.location.assign("/connectors/google/start")}>
-        <Calendar className="size-3.5" /> Reconnect Google
-      </Button>,
-    );
+  const sharedGoogle = c.meta?.clientKind === "shared";
+  if (c.id === "youtube" && c.status === "needs_reconnect") out.push(<GoogleSignInButton key="yt" label="Reconnect Google" shared={sharedGoogle} />);
   if (c.id === "google" && (c.status === "disconnected" || c.status === "needs_reconnect"))
-    out.push(
-      <Button key="g" variant="primary" size="sm" onClick={() => window.location.assign("/connectors/google/start")}>
-        <Calendar className="size-3.5" /> {c.status === "needs_reconnect" ? "Reconnect" : "Sign in with Google"}
-      </Button>,
-    );
+    out.push(<GoogleSignInButton key="g" label={c.status === "needs_reconnect" ? "Reconnect" : "Sign in with Google"} shared={sharedGoogle} />);
   if (c.id === "google" && c.status === "connected") {
     out.push(
       <Button key="sync" size="sm" onClick={onSync}>
         <RefreshCw className="size-3.5" /> Sync now
       </Button>,
     );
-    if (!c.meta?.timeBlocking)
-      out.push(
-        <Button key="tb" size="sm" onClick={() => window.location.assign("/connectors/google/start?write=1")} title="Lets Steward add focus blocks, only after you approve each request">
-          Enable time-blocking
-        </Button>,
-      );
+    if (!c.meta?.timeBlocking) out.push(<GoogleSignInButton key="tb" label="Enable time-blocking" write shared={sharedGoogle} variant="secondary" />);
   }
   if (c.id === "claude") out.push(<ClaudeTest key="test" />);
   return out.length ? <div className="flex flex-wrap items-center gap-2">{out}</div> : null;
@@ -547,17 +535,26 @@ function ConnectorSheet({ c }: { c: Connector }) {
 
         {c.id === "telegram" && <TelegramLink c={c} />}
         {c.id === "whatsapp" && c.meta?.whatsapp && <WhatsAppLink initial={c.meta.whatsapp} />}
+        {(c.id === "google" || c.id === "youtube") && <GooglePasteBox />}
         {c.id === "google" && c.status === "connected" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
+        {c.id === "youtube" && <YoutubePlaylist c={c} />}
         {c.id === "claude" && <ChatModel />}
         {deviceKind && <Devices kind={deviceKind} />}
-        {section && (
+        {c.id === "google" && (
+          <GoogleClientSettings
+            c={c}
+            redirectUri={
+              c.meta?.redirectUri && (
+                <div className="px-1 pt-1">
+                  <CopyBlock label="Authorised redirect URI for your OAuth client" value={c.meta.redirectUri} />
+                </div>
+              )
+            }
+          />
+        )}
+        {section && c.id !== "google" && (
           <div className="space-y-2">
             <ConfigForm section={section} title="Configuration" description="Keys and options for this connector. Stored encrypted on your server." />
-            {c.id === "google" && c.meta?.redirectUri && (
-              <div className="px-1 pt-1">
-                <CopyBlock label="Authorised redirect URI for the OAuth client" value={c.meta.redirectUri} />
-              </div>
-            )}
           </div>
         )}
 

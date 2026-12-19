@@ -39,11 +39,10 @@ import { TZDate } from "@date-fns/tz";
 import { PgBoss } from "pg-boss";
 import type { Logger } from "pino";
 import type { Env } from "./env.ts";
-import { type GoogleConfig, googleConfigured, learnLaterVideoIds, syncGoogleCalendar } from "./integrations/google.ts";
-import { captureLink } from "./capture.ts";
+import { type GoogleConfig, googleConfigured, syncGoogleCalendar } from "./integrations/google.ts";
+import { learnLaterSource, syncLearnLater } from "./learn-later.ts";
 import { syncFeeds } from "./integrations/feeds.ts";
-import { learningItems, pruneAppEvents } from "@steward/core";
-import { inArray } from "drizzle-orm";
+import { pruneAppEvents } from "@steward/core";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { type Alerts, budgetProblem, jobProblem, trackFailures } from "./alerts.ts";
 
@@ -276,8 +275,10 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   });
   await boss.schedule(QUEUES.youtube, "*/30 * * * *");
   await work(QUEUES.youtube, async () => {
-    if (!googleConfigured(deps.google) || (await deps.store.get("google"))?.status !== "connected") return;
-    log.info({ added: await syncLearnLater(deps) }, "youtube learn-later sync");
+    if (!(await learnLaterSource(deps.google, deps.store))) return; // neither a playlist link nor a signed-in account
+    const added = await syncLearnLater({ ...deps, dailyBudgetUsd: deps.limits().dailyBudgetUsd });
+    log.info({ added }, "youtube learn-later sync");
+    if (added) deps.onChange?.();
   });
   await work(QUEUES.weekly, async () => log.info({ result: await runWeeklyReview(deps) }, "weekly review"));
   await boss.schedule(QUEUES.embeddings, "*/10 * * * *");
@@ -370,26 +371,6 @@ export async function onWake(deps: JobDeps, now = new Date()): Promise<string> {
   const minute = l.getHours() * 60 + l.getMinutes();
   if (minute < 4 * 60 + 30 || minute >= 12 * 60) return "outside morning window";
   return runRitual(deps, "morning", now);
-}
-
-/** New videos in the user's "Learn Later" YouTube playlist become learning items (max 20 per run). */
-export async function syncLearnLater(deps: JobDeps): Promise<number> {
-  const ids = await learnLaterVideoIds(deps.google, deps.store);
-  if (!ids?.length) return 0;
-  const urls = ids.map((id) => `https://www.youtube.com/watch?v=${id}`);
-  const known = new Set(
-    (await deps.db.select({ url: learningItems.url }).from(learningItems).where(inArray(learningItems.url, urls))).map((r) => r.url),
-  );
-  let added = 0;
-  for (const url of urls.filter((u) => !known.has(u)).slice(0, 20)) {
-    await captureLink(
-      { db: deps.db, client: deps.client, google: deps.google, store: deps.store, log: deps.log, dailyBudgetUsd: deps.limits().dailyBudgetUsd },
-      url,
-      { source: "youtube" },
-    );
-    added++;
-  }
-  return added;
 }
 
 /** Sunday review: summary + accept/change buttons, then each candidate insight and mute suggestion. Once per week. */

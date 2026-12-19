@@ -1,13 +1,28 @@
 /**
- * Google Calendar connector: web OAuth (redirect flow) + windowed polling sync.
+ * Google Calendar connector: OAuth sign-in + windowed polling sync.
+ * Two client types (see google-client.ts): the user's own Web client (redirect to PUBLIC_URL) or the
+ * project's shared Desktop client (Authorization Code + PKCE, loopback redirect).
  * Token refresh / invalid_grant handling follows nspady/google-calendar-mcp (MIT).
  */
 import { calendar_v3, calendar as googleCalendar } from "@googleapis/calendar";
 import { type DB, type CalendarAttendee, type CalendarEventInput, replaceCalendarWindow } from "@steward/core";
-import { OAuth2Client } from "google-auth-library";
+import { CodeChallengeMethod, OAuth2Client } from "google-auth-library";
 import { youtube as googleYoutube, type youtube_v3 } from "@googleapis/youtube";
 import { isoDurationMinutes } from "./web.ts";
-import type { IntegrationStore } from "./store.ts";
+import type { Integration, IntegrationStore } from "./store.ts";
+import {
+  CALLBACK_PATH,
+  type GoogleClientCreds,
+  type GoogleSignIns,
+  type PendingSignIn,
+  RECONNECT_CLIENT_CHANGED,
+  type SelectedGoogleClient,
+  type TokenClient,
+  loopbackRedirect,
+  pkcePair,
+  selectGoogleClient,
+  tokenMatchesClient,
+} from "./google-client.ts";
 
 export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
 /** Opt-in (time-blocking): create/edit events only, no access to calendar settings or sharing. */
@@ -15,56 +30,137 @@ export const CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.ev
 export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.readonly", YOUTUBE_SCOPE];
 
 export interface GoogleConfig {
+  /** The user's own OAuth client (Settings or GOOGLE_CLIENT_ID/SECRET). */
   clientId?: string;
   clientSecret?: string;
+  /** The project's shared Desktop-app client, when this build has one (google-client.ts). */
+  shared?: GoogleClientCreds | null;
   publicUrl: string;
+  /** Steward's own port: the loopback redirect for the shared client when the dashboard is elsewhere. */
+  port?: number;
+  /** A public/unlisted playlist link or id to follow without signing in (config section `youtube`). */
+  learnLaterPlaylist?: string;
 }
 
 interface GoogleCredentials {
   refresh_token: string;
 }
 
-export const googleConfigured = (c: GoogleConfig) => Boolean(c.clientId && c.clientSecret);
-const redirectUri = (c: GoogleConfig) => `${c.publicUrl.replace(/\/$/, "")}/connectors/google/callback`;
+/** The client Steward signs in with now: the user's own wins over the shared one. */
+export const selectedGoogleClient = (c: GoogleConfig): SelectedGoogleClient | null => selectGoogleClient(c, c.shared);
+export const googleConfigured = (c: GoogleConfig) => selectedGoogleClient(c) !== null;
+export const webRedirectUri = (c: GoogleConfig) => `${c.publicUrl.replace(/\/$/, "")}${CALLBACK_PATH}`;
 
-function client(c: GoogleConfig): OAuth2Client {
-  if (!googleConfigured(c)) throw new Error("Google isn't configured: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET");
-  return new OAuth2Client({ clientId: c.clientId, clientSecret: c.clientSecret, redirectUri: redirectUri(c) });
+function oauthFor(sel: SelectedGoogleClient, redirectUri?: string): OAuth2Client {
+  return new OAuth2Client({ clientId: sel.clientId, clientSecret: sel.clientSecret, redirectUri });
 }
 
-export function googleAuthUrl(c: GoogleConfig, state: string, opts: { write?: boolean } = {}): string {
-  return client(c).generateAuthUrl({
-    access_type: "offline",
-    prompt: "consent", // always return a refresh token
-    scope: opts.write ? [...GOOGLE_SCOPES, CALENDAR_WRITE_SCOPE] : GOOGLE_SCOPES,
-    state,
-    include_granted_scopes: true,
-  });
+function requireClient(c: GoogleConfig): SelectedGoogleClient {
+  const sel = selectedGoogleClient(c);
+  if (!sel) throw new Error("Google isn't configured: add your Google OAuth client under Connectors → Google Calendar");
+  return sel;
 }
 
-export async function completeGoogleAuth(c: GoogleConfig, store: IntegrationStore, code: string): Promise<{ email?: string }> {
-  const oauth = client(c);
-  const { tokens } = await oauth.getToken(code);
-  if (!tokens.refresh_token) throw new Error("Google returned no refresh token. Remove Steward's access in your Google account and try again.");
-  let email: string | undefined;
-  if (tokens.access_token) {
-    const info = await oauth.getTokenInfo(tokens.access_token).catch(() => null);
-    email = info?.email;
+/** Is the stored sign-in usable with the client Steward would use now? (Refresh tokens are bound to their client.) */
+export function googleTokenMatches(c: GoogleConfig, integ: Pick<Integration, "meta"> | null | undefined): boolean {
+  return tokenMatchesClient(integ?.meta.client as TokenClient | undefined, selectedGoogleClient(c));
+}
+
+export type SignInMode = "redirect" | "direct" | "paste";
+
+/**
+ * Start a sign-in. Own (Web) client: redirect to PUBLIC_URL's callback. Shared (Desktop) client: PKCE
+ * and a loopback redirect; "direct" when the dashboard runs on this machine (the callback reaches the
+ * server), "paste" otherwise (the user pastes the address the browser ends on).
+ */
+export function beginGoogleSignIn(
+  c: GoogleConfig,
+  signIns: GoogleSignIns,
+  opts: { write?: boolean; requestHost?: string; nowMs: number },
+): { url: string; mode: SignInMode; redirectUri: string; state: string } {
+  const sel = requireClient(c);
+  const write = Boolean(opts.write);
+  const scope = write ? [...GOOGLE_SCOPES, CALENDAR_WRITE_SCOPE] : GOOGLE_SCOPES;
+  const common = { access_type: "offline", prompt: "consent", scope, include_granted_scopes: true } as const; // consent: always a refresh token
+  if (sel.kind === "own") {
+    const redirectUri = webRedirectUri(c);
+    const p = signIns.start({ kind: "own", clientId: sel.clientId, redirectUri, write }, opts.nowMs);
+    return { url: oauthFor(sel, redirectUri).generateAuthUrl({ ...common, state: p.state }), mode: "redirect", redirectUri, state: p.state };
   }
+  const { redirectUri, direct } = loopbackRedirect(opts.requestHost, c.port ?? 8080);
+  const { verifier, challenge } = pkcePair();
+  const p = signIns.start({ kind: "shared", clientId: sel.clientId, redirectUri, verifier, write }, opts.nowMs);
+  const url = oauthFor(sel, redirectUri).generateAuthUrl({
+    ...common,
+    state: p.state,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: CodeChallengeMethod.S256,
+  });
+  return { url, mode: direct ? "direct" : "paste", redirectUri, state: p.state };
+}
+
+/** Swap the code for tokens (a fake in tests). */
+export type TokenExchange = (
+  sel: SelectedGoogleClient,
+  req: { code: string; codeVerifier?: string; redirectUri: string },
+) => Promise<{ refreshToken?: string | null; accessToken?: string | null; scope?: string | null; email?: string }>;
+
+const googleExchange: TokenExchange = async (sel, req) => {
+  const oauth = oauthFor(sel, req.redirectUri);
+  const { tokens } = await oauth.getToken({ code: req.code, codeVerifier: req.codeVerifier, redirect_uri: req.redirectUri });
+  const info = tokens.access_token ? await oauth.getTokenInfo(tokens.access_token).catch(() => null) : null;
+  return { refreshToken: tokens.refresh_token, accessToken: tokens.access_token, scope: tokens.scope, email: info?.email };
+};
+
+/** Finish a sign-in started by `beginGoogleSignIn`. Remembers which client the token belongs to. */
+export async function completeGoogleAuth(
+  c: GoogleConfig,
+  store: IntegrationStore,
+  code: string,
+  pending: Pick<PendingSignIn, "kind" | "clientId" | "redirectUri" | "verifier">,
+  exchange: TokenExchange = googleExchange,
+  now = new Date(),
+): Promise<{ email?: string }> {
+  const sel = requireClient(c);
+  if (sel.kind !== pending.kind || sel.clientId !== pending.clientId) throw new Error("The Google client changed while you were signing in. Start again.");
+  if (!code) throw new Error("Google returned no sign-in code. Start again.");
+  const t = await exchange(sel, { code, codeVerifier: pending.verifier, redirectUri: pending.redirectUri });
+  if (!t.refreshToken) throw new Error("Google returned no refresh token. Remove Steward's access in your Google account and try again.");
   await store.save("google", {
-    credentials: { refresh_token: tokens.refresh_token } satisfies GoogleCredentials,
-    meta: { email, calendars: ["primary"], scopes: tokens.scope?.split(" ") ?? [], connectedAt: new Date().toISOString(), lastError: null },
+    credentials: { refresh_token: t.refreshToken } satisfies GoogleCredentials,
+    meta: {
+      email: t.email,
+      calendars: ((await store.get("google"))?.meta.calendars as string[] | undefined) ?? ["primary"],
+      scopes: t.scope?.split(" ") ?? [],
+      client: { kind: sel.kind, clientId: sel.clientId } satisfies TokenClient,
+      connectedAt: now.toISOString(),
+      lastError: null,
+    },
     status: "connected",
   });
-  return { email };
+  return { email: t.email };
+}
+
+/** An authorised client for the stored sign-in, or null. A token from another client is marked for reconnecting. */
+async function authedOAuth(c: GoogleConfig, store: IntegrationStore, opts: { scope?: string } = {}): Promise<OAuth2Client | null> {
+  const integ = await store.get<GoogleCredentials>("google");
+  if (!integ?.credentials?.refresh_token || integ.status !== "connected") return null;
+  const sel = selectedGoogleClient(c);
+  if (!sel) return null;
+  if (!googleTokenMatches(c, integ)) {
+    await store.save("google", { status: "needs_reconnect", meta: { lastError: RECONNECT_CLIENT_CHANGED } });
+    return null;
+  }
+  if (opts.scope && !((integ.meta.scopes as string[] | undefined) ?? []).includes(opts.scope)) return null;
+  const oauth = oauthFor(sel);
+  oauth.setCredentials({ refresh_token: integ.credentials.refresh_token });
+  return oauth;
 }
 
 async function authedCalendar(c: GoogleConfig, store: IntegrationStore): Promise<calendar_v3.Calendar | null> {
-  const integ = await store.get<GoogleCredentials>("google");
-  if (!integ?.credentials?.refresh_token || integ.status !== "connected") return null;
-  const oauth = client(c);
-  oauth.setCredentials({ refresh_token: integ.credentials.refresh_token });
-  return googleCalendar({ version: "v3", auth: oauth });
+  const oauth = await authedOAuth(c, store);
+  return oauth ? googleCalendar({ version: "v3", auth: oauth }) : null;
 }
 
 export async function listGoogleCalendars(c: GoogleConfig, store: IntegrationStore) {
@@ -162,12 +258,18 @@ export async function syncGoogleCalendar(c: GoogleConfig, store: IntegrationStor
 
 // ---------- YouTube ----------
 async function authedYoutube(c: GoogleConfig, store: IntegrationStore): Promise<youtube_v3.Youtube | null> {
-  const integ = await store.get<GoogleCredentials>("google");
-  const scopes = (integ?.meta.scopes as string[] | undefined) ?? [];
-  if (!integ?.credentials?.refresh_token || integ.status !== "connected" || !scopes.includes(YOUTUBE_SCOPE)) return null;
-  const oauth = client(c);
-  oauth.setCredentials({ refresh_token: integ.credentials.refresh_token });
-  return googleYoutube({ version: "v3", auth: oauth });
+  const oauth = await authedOAuth(c, store, { scope: YOUTUBE_SCOPE });
+  return oauth ? googleYoutube({ version: "v3", auth: oauth }) : null;
+}
+
+/** Signed in with read-only YouTube access, on the client Steward uses now. */
+export function youtubeAccountReady(c: GoogleConfig, integ: Pick<Integration, "status" | "meta"> | null | undefined): boolean {
+  return (
+    googleConfigured(c) &&
+    integ?.status === "connected" &&
+    ((integ.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE) &&
+    googleTokenMatches(c, integ)
+  );
 }
 
 export async function youtubeConnected(c: GoogleConfig, store: IntegrationStore): Promise<boolean> {
@@ -215,7 +317,7 @@ export async function learnLaterVideoIds(c: GoogleConfig, store: IntegrationStor
 // ---------- Time-blocking (writes; only ever called by an approved request) ----------
 export async function canWriteCalendar(c: GoogleConfig, store: IntegrationStore): Promise<boolean> {
   const integ = await store.get("google");
-  return integ?.status === "connected" && ((integ.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE);
+  return integ?.status === "connected" && ((integ.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE) && googleTokenMatches(c, integ);
 }
 
 export const CALENDAR_WRITE_HINT = "Steward can't write to your calendar yet: Connectors → Google Calendar → Enable time-blocking.";
@@ -336,10 +438,10 @@ export async function syncCalendarNow(
   db: DB,
   now = new Date(),
 ): Promise<{ ok: true; events: number } | { ok: false; reason: string }> {
-  if (!googleConfigured(c)) return { ok: false, reason: "Google isn't set up: add the Google client id and secret in Settings, then connect it under Connectors → Google Calendar." };
+  if (!googleConfigured(c)) return { ok: false, reason: "Google isn't set up: add your Google OAuth client under Connectors → Google Calendar, then sign in." };
   const integ = await store.get("google");
   if (!integ?.credentials) return { ok: false, reason: "Google Calendar isn't connected: Connectors → Google Calendar → Sign in with Google." };
-  if (integ.status !== "connected") return { ok: false, reason: "Google needs reconnecting (access was revoked or expired): Connectors → Google Calendar → Reconnect." };
+  if (integ.status !== "connected" || !googleTokenMatches(c, integ)) return { ok: false, reason: "Google needs reconnecting (access was revoked or expired): Connectors → Google Calendar → Reconnect." };
   const events = await syncGoogleCalendar(c, store, db, now);
   const after = await store.get("google");
   if (after?.status !== "connected") return { ok: false, reason: "Google needs reconnecting (access was revoked or expired): Connectors → Google Calendar → Reconnect." };

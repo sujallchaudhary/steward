@@ -61,9 +61,12 @@ For a local install the URL is `http://localhost:8080/mcp`.
 | Learning recommendations say unavailable | They need web search: connect Exa or Firecrawl under Connectors (works with any AI provider). On the Claude API they also work without either, through Claude's web search. |
 | WhatsApp keeps disconnecting or was logged out | WhatsApp may have unlinked the device or banned the number. Re-link from Connectors → WhatsApp; never use your main number. See [privacy-and-security.md](privacy-and-security.md#whatsapp-is-unofficial). |
 | Voice notes are ignored | Turn on Connectors → Voice notes and add a key (Groq needs one; OpenAI can use `OPENAI_API_KEY`). Notes longer than 10 minutes are refused. |
-| Google sign-in fails with a redirect error | Register exactly the redirect URI shown on the Google Calendar card, which follows `PUBLIC_URL`. |
-| Google disconnects after a week | Publish the OAuth consent screen ("In production"); test-mode refresh tokens expire after 7 days. |
-| YouTube shows "needs reconnect" | Reconnect Google so it can grant the read-only YouTube scope. |
+| After Google sign-in the page doesn't load (`127.0.0.1 refused to connect`) | Expected when the dashboard isn't on the same machine: copy that page's whole address into **Paste the address from your browser** on the Google card. |
+| Google says "This app isn't verified" | The built-in client is waiting for Google's verification: choose Advanced → Go to Steward, or use your own Google Cloud client under Advanced on the card. |
+| Google sign-in fails with a redirect error (own client) | Register exactly the redirect URI shown on the Google Calendar card, which follows `PUBLIC_URL`. |
+| Google disconnects after a week (own client) | Publish the OAuth consent screen ("In production"); test-mode refresh tokens expire after 7 days. |
+| Google asks to reconnect after I changed the OAuth client | Sign-ins are tied to the client that made them. Sign in with Google again. |
+| YouTube shows "needs reconnect" | Reconnect Google so it can grant the read-only YouTube scope, or paste a public/unlisted playlist link instead. |
 | Times or rituals are off by hours | Check Settings → Timezone (IANA name). The Today page offers your browser's time zone when they differ. |
 | Mac shows as stale, or Screen Time is missing | See the troubleshooting table in [TRACKING.md](TRACKING.md#troubleshooting). |
 | Rituals didn't happen on my laptop | Jobs only run while the computer is awake and Docker is running. Use a server for always-on. |

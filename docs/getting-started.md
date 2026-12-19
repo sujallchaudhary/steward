@@ -72,8 +72,8 @@ Steward can run as a **linked device** (like WhatsApp Web) on a **second number*
 | Connector | What it adds | Where |
 |---|---|---|
 | Voice notes | Send voice notes on Telegram or WhatsApp | Connectors → Voice notes: OpenAI, Groq, or your own OpenAI-compatible transcription server |
-| Google Calendar | Agenda, free time, approval-gated event changes | Connectors → Google Calendar: paste an OAuth client (Web application) and register the redirect URI shown on the card, then **Sign in with Google**. **Enable time-blocking** grants write access separately |
-| YouTube Learn Later | A playlist named "Learn Later" syncs into your learning backlog | Uses the Google connection (read-only YouTube scope) |
+| Google Calendar | Agenda, free time, approval-gated event changes | Connectors → Google Calendar → **Sign in with Google**. From another device, paste the address Google's last (unloading) page ends on into the card. Builds without the built-in client, or if you prefer: your own OAuth client (Web application) under Advanced. **Enable time-blocking** grants write access separately |
+| YouTube Learn Later | New videos in your playlist land in your learning backlog | A playlist named "Learn Later" in the signed-in Google account, or paste a public/unlisted playlist link on the card (no sign-in) |
 | Semantic memory | Recall by meaning, not just keywords | Connectors → Semantic memory: Amazon Titan (Bedrock) or Voyage AI |
 | Nace | Cheap yes/no screening before background work | Connectors → Nace (only anonymous features are sent) |
 | MCP | Query Steward from Claude Code or Claude Desktop | Connectors → Claude Code & Claude Desktop: create a read-only or read & write token |

@@ -285,6 +285,14 @@ export interface Connector {
     lastError?: string | null;
     timeBlocking?: boolean;
     redirectUri?: string;
+    /** Google: which OAuth client signs in ("shared" = built-in Sign in with Google), null = none yet. */
+    clientKind?: "own" | "shared" | null;
+    sharedAvailable?: boolean;
+    ownLockedByEnv?: boolean;
+    /** YouTube: sign-in possible / signed in, and the followed playlist (no sign-in needed). */
+    googleSignIn?: boolean;
+    googleConnected?: boolean;
+    playlistId?: string | null;
     chatLinked?: boolean;
     chatLockedByEnv?: boolean;
     botState?: "off" | "starting" | "running" | "error";
@@ -317,7 +325,7 @@ export interface ConfigField {
   /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
   choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl";
+export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "youtube" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl";
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }

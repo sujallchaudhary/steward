@@ -8,7 +8,8 @@ import pino from "pino";
 import { createBot } from "./bot.ts";
 import { loadEnv } from "./env.ts";
 import { type SystemControl, connectorList, createHttpApp, createLoginLink } from "./http.ts";
-import { type GoogleConfig, canWriteCalendar, stewardEventInfo, syncCalendarNow } from "./integrations/google.ts";
+import { type GoogleConfig, canWriteCalendar, googleTokenMatches, stewardEventInfo, syncCalendarNow } from "./integrations/google.ts";
+import { RECONNECT_CLIENT_CHANGED, sharedGoogleClient } from "./integrations/google-client.ts";
 import { IntegrationStore } from "./integrations/store.ts";
 import { type JobDeps, onWake, runDigest, runRitual, runWeeklyReview, startJobs } from "./jobs.ts";
 import { createNotifier } from "./notifier.ts";
@@ -123,7 +124,14 @@ const google: GoogleConfig = {
   get clientSecret() {
     return config.get("google").clientSecret;
   },
+  get shared() {
+    return sharedGoogleClient();
+  },
+  get learnLaterPlaylist() {
+    return config.get("youtube").playlist;
+  },
   publicUrl: env.PUBLIC_URL,
+  port: env.PORT,
 };
 
 /** Google Calendar access for the chat's calendar tools (writes still go through approvals). */
@@ -320,7 +328,10 @@ const checkProblems = async () => {
         whatsapp: () => (config.get("whatsapp").enabled === "on" ? whatsapp.status() : undefined),
         google: async () => {
           const g = await store.get("google");
-          return g ? { status: g.status, lastError: (g.meta.lastError as string | null | undefined) ?? null } : null;
+          if (!g) return null;
+          // A sign-in from another client (own ↔ shared) can't be refreshed: ask to reconnect.
+          if (g.status === "connected" && g.credentials && !googleTokenMatches(google, g)) return { status: "needs_reconnect", lastError: RECONNECT_CLIENT_CHANGED };
+          return { status: g.status, lastError: (g.meta.lastError as string | null | undefined) ?? null };
         },
         dailyBudgetUsd: () => limits().dailyBudgetUsd,
       },

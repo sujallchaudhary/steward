@@ -11,6 +11,7 @@
  */
 import { z } from "zod";
 import type { IntegrationStore, Provider } from "./integrations/store.ts";
+import { playlistIdFrom } from "./integrations/youtube-feed.ts";
 
 export type FieldType = "text" | "secret" | "select" | "number";
 export type FieldValue = string | number;
@@ -232,10 +233,31 @@ export const SECTIONS = {
       type: "text",
       env: "GOOGLE_CLIENT_ID",
       placeholder: "…apps.googleusercontent.com",
-      help: "Google Cloud console → Credentials → OAuth client (Web application).",
+      help: "Optional when this build has built-in Google sign-in. Google Cloud console → Credentials → OAuth client (Web application).",
       schema: z.string().trim().regex(/\.apps\.googleusercontent\.com$/, "expected an ID ending in .apps.googleusercontent.com"),
     },
     { key: "clientSecret", label: "OAuth client secret", type: "secret", env: "GOOGLE_CLIENT_SECRET", schema: str(200) },
+  ],
+  youtube: [
+    {
+      key: "playlist",
+      label: "Playlist link",
+      type: "text",
+      env: "STEWARD_YOUTUBE_PLAYLIST",
+      placeholder: "https://www.youtube.com/playlist?list=PL…",
+      help: "A public or unlisted playlist. No Google sign-in needed; Steward reads its feed every 30 minutes.",
+      schema: z
+        .string()
+        .trim()
+        .max(400)
+        .superRefine((v, ctx) => {
+          try {
+            playlistIdFrom(v);
+          } catch (err) {
+            ctx.addIssue({ code: "custom", message: err instanceof Error ? err.message : "not a YouTube playlist link" });
+          }
+        }),
+    },
   ],
   whatsapp: [
     {
@@ -475,6 +497,7 @@ export interface SectionValues {
   chat: { model: string; deferTools: "off" | "on" };
   embeddings: { provider: "auto" | "bedrock" | "voyage" | "off"; voyageApiKey?: string };
   google: { clientId?: string; clientSecret?: string };
+  youtube: { playlist?: string };
   whatsapp: { enabled: "off" | "on"; ownerNumber?: string; proactiveChannel: "auto" | "whatsapp" | "telegram" | "both" };
   voice: { provider: "off" | "openai" | "groq" | "openai-compatible"; apiKey?: string; baseUrl?: string; model?: string; language?: string; pricePerMinute: number };
   nace: { apiKey?: string };

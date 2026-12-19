@@ -201,7 +201,7 @@ describe("connectors", () => {
     expect(list.find((c) => c.id === "google")?.status).toBe("disconnected");
   });
 
-  it("starts Google OAuth with a signed state and the right redirect URI", async () => {
+  it("starts Google OAuth (own client) with a single-use state and the right redirect URI", async () => {
     const cookie = await login();
     const res = await app.request("/connectors/google/start", { headers: { cookie } });
     expect(res.status).toBe(302);
@@ -209,10 +209,15 @@ describe("connectors", () => {
     expect(url.hostname).toBe("accounts.google.com");
     expect(url.searchParams.get("redirect_uri")).toBe("https://steward.example.com/connectors/google/callback");
     expect(url.searchParams.get("access_type")).toBe("offline");
-    expect(verify(SECRET, url.searchParams.get("state")!, NOW.getTime())).toBe("google");
+    const state = url.searchParams.get("state")!;
+    expect(state.length).toBeGreaterThanOrEqual(32);
 
     const forged = await app.request("/connectors/google/callback?code=x&state=forged.state", { headers: { cookie } });
     expect(forged.status).toBe(400);
+    // Google said no: the state is used up either way.
+    const denied = await app.request(`/connectors/google/callback?error=access_denied&state=${state}`, { headers: { cookie } });
+    expect(denied.headers.get("location")).toBe("/connectors?error=access_denied");
+    expect((await app.request(`/connectors/google/callback?code=x&state=${state}`, { headers: { cookie } })).status).toBe(400);
   });
 });
 

@@ -51,8 +51,8 @@ messages, so no ports need opening. For the *dashboard* (and the Mac agent or iP
 - anywhere, privately: a private network such as Tailscale, with `PUBLIC_URL` set to the address it gives your computer.
 
 **Things to know when running on a laptop.** Rituals and nudges only happen while it's awake and
-Docker is running (Docker Desktop can start at login). Google sign-in works with `http://localhost`
-redirect URIs. Register the URI shown on the Google Calendar card.
+Docker is running (Docker Desktop can start at login). **Sign in with Google** comes straight back to
+the dashboard on `http://localhost`. (Using your own Google client? Register the URI shown on the card.)
 
 ## 2. On a server (any provider)
 
@@ -68,8 +68,9 @@ home server. Size: 2 GB RAM or more. ARM or x86.
    Caddy gets and renews the HTTPS certificate. The server and Postgres are only reachable through it.
    For a server, pin a release: add `--version v0.2.0`, or use the installer attached to a release
    (`https://github.com/sujallchaudhary/steward/releases/latest/download/install.sh`), which pins its own version.
-4. Open the sign-in link it prints and follow Get started, as above. In Google Cloud, set the OAuth
-   redirect URI to `https://steward.your-domain.com/connectors/google/callback`.
+4. Open the sign-in link it prints and follow Get started, as above. For Google, **Sign in with Google**
+   ends on a `127.0.0.1` page that doesn't load: paste its address into the Google card. With your own
+   Google client instead, set its redirect URI to `https://steward.your-domain.com/connectors/google/callback`.
 
 On AWS with Amazon Bedrock, you can attach an IAM role to the instance (Bedrock invoke permissions)
 and leave the AWS keys empty in the AI model settings.

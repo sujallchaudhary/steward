@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy · Steward</title>
+  <meta name="description" content="Steward is self-hosted: your data, including anything it reads from Google, stays on the server you run it on.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="canonical" href="https://sujallchaudhary.github.io/steward/privacy.html">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .policy { max-width: 720px; margin-inline: auto; padding: 64px var(--gutter, 20px) 96px; }
+    .policy h1 { font-size: clamp(28px, 4vw, 36px); letter-spacing: -0.02em; }
+    .policy h2 { font-size: 18px; margin-top: 36px; }
+    .policy p, .policy li { margin-top: 12px; line-height: 1.65; color: var(--muted-fg); }
+    .policy strong { color: var(--fg); font-weight: 600; }
+    .policy ul { padding-left: 1.25rem; list-style: disc; }
+    .policy a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+    .policy .updated { font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main class="policy">
+    <p><a href="./">← Steward</a></p>
+    <h1>Privacy policy</h1>
+    <p class="updated">Last updated: 20 December 2026</p>
+
+    <p>Steward is open-source software that you install and run yourself, on your own computer or a server you control. There is no Steward cloud service. The Steward project does not operate servers that receive, store or process your data, and it has no telemetry.</p>
+
+    <h2>Google data</h2>
+    <p>When you choose <strong>Sign in with Google</strong> in your Steward dashboard, Google gives <strong>your own Steward server</strong> access to the following, and nothing else:</p>
+    <ul>
+      <li><strong>Your email address</strong> (openid, email), to show which account is connected.</li>
+      <li><strong>Read-only access to your calendars</strong> (calendar.readonly), so Steward can plan your day around your events.</li>
+      <li><strong>Read-only access to YouTube</strong> (youtube.readonly), only to find your playlist named “Learn Later” and read the titles and lengths of the videos in it.</li>
+      <li><strong>Only if you turn on time-blocking:</strong> permission to create and change calendar events (calendar.events). Steward proposes each change and makes it only after you approve it, and it only moves or removes events it created itself.</li>
+    </ul>
+    <p>The sign-in token and the data Steward reads are stored encrypted in the database on your server. They are never sent to the Steward project or its maintainers. Steward does not sell Google data, use it for advertising, or transfer it to anyone, and it does not use it to train AI models.</p>
+    <p>To answer you, Steward sends the information needed for a request (for example today’s events when it plans your day) to the AI provider <strong>you</strong> configure, such as Anthropic, Amazon Bedrock, OpenAI or a local model. That provider’s own terms apply.</p>
+    <p>Steward’s use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+    <h2>Removing access</h2>
+    <p>Disconnect Google in Steward (Connectors → Google Calendar → Disconnect) to delete the stored token, and revoke Steward’s access at any time in your Google Account under <a href="https://myaccount.google.com/permissions">Third-party apps &amp; services</a>. Uninstalling Steward or deleting its database removes everything it stored.</p>
+
+    <h2>Everything else</h2>
+    <p>What Steward stores, and what it sends to which service you connect, is described in <a href="https://github.com/sujallchaudhary/steward/blob/main/docs/privacy-and-security.md">Privacy and security</a>.</p>
+
+    <h2>Contact</h2>
+    <p>Questions about this policy: open an issue at <a href="https://github.com/sujallchaudhary/steward/issues">github.com/sujallchaudhary/steward/issues</a>.</p>
+  </main>
+</body>
+</html>

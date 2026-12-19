@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Google: **Sign in with Google** without creating a Google Cloud project, through a built-in Desktop-app client (PKCE, loopback redirect). On the server's own machine the sign-in comes straight back; from another device you paste the address Google's last page ends on. Your own OAuth client stays available under "Advanced" (and still wins when set). Maintainers: see `docs/google-oauth-setup.md`; the client id/secret are empty until filled in.
+- YouTube Learn Later without signing in: paste a public or unlisted playlist link; Steward reads its RSS feed every 30 minutes (titles from the feed, lengths from the YouTube API when signed in). The card is no longer "Not configured" without a Google client.
+- A privacy policy page on the website (`site/public/privacy.html`).
+
 ### Changed
+- Google sign-in `state` is now random and single use (15 minutes) instead of a signed token, and a sign-in remembers which OAuth client made it: switching between the built-in and your own client asks you to sign in again instead of failing later.
 - Learning recommendations work with any AI provider: with Exa (or else Firecrawl) connected, Steward searches from the track and its next milestone and your model picks up to 3 resources from the results; a Claude API key is no longer needed for them. Claude's web search remains the fallback when neither is connected (Claude API only). Each search counts toward the daily cap; links are still limited to what the search returned and saved as suggestions for your OK.
 
 ## [0.2.0] - 2026-12-19

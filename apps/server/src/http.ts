@@ -151,14 +151,19 @@ import { randomToken, sha256, sign, verify } from "./crypto.ts";
 import type { Env } from "./env.ts";
 import {
   type GoogleConfig,
+  beginGoogleSignIn,
   completeGoogleAuth,
-  googleAuthUrl,
-  googleConfigured,
+  googleTokenMatches,
+  selectedGoogleClient,
+  webRedirectUri,
+  youtubeAccountReady,
   YOUTUBE_SCOPE,
   CALENDAR_WRITE_SCOPE,
   listGoogleCalendars,
   syncGoogleCalendar,
 } from "./integrations/google.ts";
+import { GoogleSignIns, PastedUrlError, RECONNECT_CLIENT_CHANGED, parsePastedCallback } from "./integrations/google-client.ts";
+import { playlistIdFrom } from "./integrations/youtube-feed.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { ConfigError, type RuntimeConfig, SECTION_IDS, type Section } from "./config.ts";
 import { WebDataError, isFirecrawlCloud } from "./integrations/webdata.ts";
@@ -237,6 +242,12 @@ const SESSION = "steward_session";
 const SESSION_TTL = 30 * 86_400_000;
 const LOGIN_TTL = 10 * 60_000;
 
+/** Where the shared-client sign-in lands when the browser reaches Steward without the dashboard session. */
+const PASTE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Finish Google sign-in</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.25rem;color:#18181b}code{background:#f4f4f5;padding:.1rem .3rem;border-radius:.25rem}</style></head>
+<body><h1 style="font-size:1.25rem">Almost done</h1><p>Copy this page's whole address from the address bar, then paste it into Steward under <b>Connectors → Google Calendar → Paste the address</b>.</p>
+<p style="color:#71717a;font-size:13px">This window isn't signed in to Steward, so it can't finish the sign-in by itself.</p></body></html>`;
+
 /** Create a one-time login link (sent via Telegram /login, or printed by the login-link command). */
 export async function createLoginLink(db: DB, publicUrl: string, now = new Date(), ttlMs = LOGIN_TTL): Promise<string> {
   const token = randomToken();
@@ -247,6 +258,18 @@ export async function createLoginLink(db: DB, publicUrl: string, now = new Date(
 /** Status of every connector, as shown on the Connectors page (and told by Steward when asked). */
 export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system">, at: Date) {
   const google = await deps.store.get("google");
+  const gClient = selectedGoogleClient(deps.google);
+  // Refresh tokens are bound to the client that issued them: after switching own ↔ shared, sign in again.
+  const gMismatch = Boolean(gClient && google?.status === "connected" && google.credentials && !googleTokenMatches(deps.google, google));
+  const ytScope = ((google?.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE);
+  let playlistId: string | null = null;
+  let playlistError: string | null = null;
+  try {
+    playlistId = deps.google.learnLaterPlaylist ? playlistIdFrom(deps.google.learnLaterPlaylist) : null;
+  } catch (err) {
+    playlistError = err instanceof Error ? err.message : String(err);
+  }
+  const ytAccount = youtubeAccountReady(deps.google, google);
   const sys = deps.system?.status();
   const tg = sys?.telegram;
   const claude = sys?.claude;
@@ -288,21 +311,26 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
     {
       id: "google",
       name: "Google Calendar",
-      status: !googleConfigured(deps.google) ? "unavailable" : (google?.status ?? "disconnected"),
-      detail: !googleConfigured(deps.google)
+      status: !gClient ? "unavailable" : gMismatch ? "needs_reconnect" : (google?.status ?? "disconnected"),
+      detail: !gClient
         ? "Add your Google OAuth client below to connect your calendar."
-        : google?.meta.email
-          ? `Signed in as ${String(google.meta.email)}`
-          : "Read-only access to your calendar",
-      meta: google
-        ? {
-            calendars: google.meta.calendars ?? ["primary"],
-            lastSyncAt: google.lastSyncAt,
-            lastError: google.meta.lastError ?? null,
-            timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
-            redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback`,
-          }
-        : { redirectUri: `${deps.env.PUBLIC_URL.replace(/\/$/, "")}/connectors/google/callback` },
+        : gMismatch
+          ? RECONNECT_CLIENT_CHANGED
+          : google?.meta.email
+            ? `Signed in as ${String(google.meta.email)}`
+            : "Sign in with Google for read-only access to your calendar.",
+      meta: {
+        ...(google && {
+          calendars: google.meta.calendars ?? ["primary"],
+          lastSyncAt: google.lastSyncAt,
+          lastError: gMismatch ? null : (google.meta.lastError ?? null),
+          timeBlocking: ((google.meta.scopes as string[] | undefined) ?? []).includes(CALENDAR_WRITE_SCOPE),
+        }),
+        clientKind: gClient?.kind ?? null,
+        sharedAvailable: Boolean(deps.google.shared),
+        ownLockedByEnv: Boolean(deps.config && (deps.config.isEnvLocked("google", "clientId") || deps.config.isEnvLocked("google", "clientSecret"))),
+        redirectUri: webRedirectUri(deps.google),
+      },
     },
     {
       id: "memory",
@@ -413,17 +441,27 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
     {
       id: "youtube",
       name: "YouTube Learn Later",
-      status: !googleConfigured(deps.google)
-        ? "unavailable"
-        : google?.status !== "connected"
-          ? "disconnected"
-          : ((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
-            ? "connected"
-            : "needs_reconnect",
-      detail:
-        google?.status === "connected" && !((google.meta.scopes as string[] | undefined) ?? []).includes(YOUTUBE_SCOPE)
-          ? "Reconnect Google to grant read-only YouTube access."
-          : 'Make a playlist named "Learn Later" on YouTube; new videos land in your learning backlog with their length.',
+      status: playlistId || ytAccount
+        ? "connected"
+        : playlistError
+          ? "needs_setup"
+          : gMismatch || (gClient && google?.status === "connected" && !ytScope) || (gClient && google?.status === "needs_reconnect")
+            ? "needs_reconnect"
+            : "disconnected",
+      detail: playlistId
+        ? `Following your playlist link. New videos land in your learning backlog${ytAccount ? " with their length" : "; lengths are estimated (sign in with Google for exact ones)"}.`
+        : playlistError
+          ? `Playlist link: ${playlistError}`
+          : ytAccount
+            ? 'Watching the playlist named "Learn Later" in your YouTube account. New videos land in your learning backlog with their length.'
+            : gMismatch || (gClient && google?.status === "needs_reconnect")
+              ? "Sign in with Google again, or paste a public or unlisted playlist link instead."
+              : gClient && google?.status === "connected"
+                ? "Reconnect Google to grant read-only YouTube access, or paste a public or unlisted playlist link instead."
+                : gClient
+                  ? 'Sign in with Google and make a playlist named "Learn Later", or paste a public or unlisted playlist link (no sign-in). New videos land in your learning backlog.'
+                  : "Paste the link of a public or unlisted YouTube playlist (no sign-in needed). New videos land in your learning backlog.",
+      meta: { googleSignIn: Boolean(gClient), googleConnected: google?.status === "connected" && !gMismatch, clientKind: gClient?.kind ?? null, playlistId },
     },
   ];
 }
@@ -434,6 +472,7 @@ export function createHttpApp(deps: HttpDeps) {
   const secure = deps.env.PUBLIC_URL.startsWith("https://");
   const secret = deps.env.APP_SECRET;
   const limits = () => deps.config?.limits() ?? { dailyBudgetUsd: 2, proactiveBudgetUsd: 0.5 };
+  const googleSignIns = new GoogleSignIns();
   const LOGIN_HINT = "Send /login to your Steward bot, or run `steward login-link` (installer) or `npm run login-link` (source) on the server, for a sign-in link.";
 
   const authed = (c: Context) => {
@@ -1276,6 +1315,33 @@ export function createHttpApp(deps: HttpDeps) {
     await deps.store.save("google", { meta: { calendars: ids } });
     return c.json({ ok: true, events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) });
   });
+  api.post("/connectors/google/sign-in", async (c) => {
+    const { write } = await body(c, z.object({ write: z.boolean().optional() }));
+    try {
+      const s = beginGoogleSignIn(deps.google, googleSignIns, { write, requestHost: c.req.header("host"), nowMs: now().getTime() });
+      return c.json({ url: s.url, mode: s.mode });
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  });
+  api.post("/connectors/google/finish", async (c) => {
+    const { url } = await body(c, z.object({ url: z.string().min(1).max(4000) }));
+    let parsed;
+    try {
+      parsed = parsePastedCallback(url, googleSignIns, now().getTime());
+    } catch (err) {
+      if (err instanceof PastedUrlError) throw new HttpError(400, err.message);
+      throw err;
+    }
+    try {
+      const { email } = await completeGoogleAuth(deps.google, deps.store, parsed.code, parsed.pending);
+      await syncGoogleCalendar(deps.google, deps.store, deps.db, now()).catch((err) => deps.log.warn({ err }, "initial calendar sync failed"));
+      return c.json({ ok: true, email: email ?? null });
+    } catch (err) {
+      deps.log.warn({ err: err instanceof Error ? err.message : String(err) }, "google sign-in failed");
+      throw new HttpError(400, err instanceof Error ? err.message.slice(0, 300) : "Google sign-in failed");
+    }
+  });
   api.post("/connectors/google/sync", async (c) =>
     c.json({ events: await syncGoogleCalendar(deps.google, deps.store, deps.db, now()) }),
   );
@@ -1304,16 +1370,42 @@ export function createHttpApp(deps: HttpDeps) {
   );
   app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake, onChange: () => deps.bus?.emit("activity") }));
 
-  // Google OAuth redirect flow (browser navigation, so cookies authenticate it).
-  app.get("/connectors/google/start", requireAuth, (c) =>
-    c.redirect(googleAuthUrl(deps.google, sign(secret, "google", LOGIN_TTL, now().getTime()), { write: c.req.query("write") === "1" })),
-  );
-  app.get("/connectors/google/callback", requireAuth, async (c) => {
-    if (verify(secret, c.req.query("state") ?? "", now().getTime()) !== "google") return c.text("Invalid or expired sign-in state.", 400);
+  // Google sign-in. Own (Web) client: redirect to PUBLIC_URL's callback. Shared (Desktop) client: PKCE +
+  // loopback redirect, landing here directly when the dashboard runs on this machine, otherwise pasted
+  // back into the dashboard (POST /api/connectors/google/finish). Every `state` is single use, 15 min.
+  app.get("/connectors/google/start", requireAuth, (c) => {
+    try {
+      const s = beginGoogleSignIn(deps.google, googleSignIns, { write: c.req.query("write") === "1", requestHost: c.req.header("host"), nowMs: now().getTime() });
+      // The paste flow needs the dashboard open: start it from the Google card there.
+      return c.redirect(s.mode === "paste" ? "/connectors?open=google" : s.url);
+    } catch (err) {
+      return c.redirect(`/connectors?error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`);
+    }
+  });
+  app.get("/connectors/google/callback", async (c) => {
+    const state = c.req.query("state") ?? "";
+    if (!authed(c)) {
+      // Reached Steward but without the dashboard session (e.g. it's open under another address): paste instead.
+      if (googleSignIns.has(state, now().getTime())) return c.html(PASTE_PAGE, 401);
+      return c.json({ error: "unauthorized", hint: LOGIN_HINT }, 401);
+    }
+    const pending = googleSignIns.take(state, now().getTime());
+    if (!pending) {
+      return c.text(
+        "Invalid or expired sign-in state. Start again from Connectors → Google Calendar. (Started from a Steward on another machine? Paste this page's address into that dashboard instead.)",
+        400,
+      );
+    }
     const error = c.req.query("error");
     if (error) return c.redirect(`/connectors?error=${encodeURIComponent(error)}`);
-    await completeGoogleAuth(deps.google, deps.store, c.req.query("code") ?? "");
+    try {
+      await completeGoogleAuth(deps.google, deps.store, c.req.query("code") ?? "", pending);
+    } catch (err) {
+      deps.log.warn({ err: err instanceof Error ? err.message : String(err) }, "google sign-in failed");
+      return c.redirect(`/connectors?error=${encodeURIComponent(err instanceof Error ? err.message.slice(0, 200) : "sign-in failed")}`);
+    }
     await syncGoogleCalendar(deps.google, deps.store, deps.db, now()).catch((err) => deps.log.warn({ err }, "initial calendar sync failed"));
+    deps.bus?.emit("all");
     return c.redirect("/connectors?connected=google");
   });
 

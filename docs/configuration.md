@@ -72,12 +72,26 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 
 ### Google Calendar (Connectors → Google Calendar)
 
+Releases with the built-in Google client need nothing here: press **Sign in with Google**. If the dashboard is open on the same machine as Steward (`http://localhost:…`), Google sends you straight back. From another device or a domain, Google's last page (`http://127.0.0.1:…/connectors/google/callback?…`) won't load: that's expected. Copy its whole address into the **Paste the address from your browser** box on the card. The sign-in uses PKCE and a single-use state that expires after 15 minutes.
+
+Optional, under **Advanced: use your own Google Cloud client** (required when the build has no built-in client):
+
 | Field | Env override | Notes |
 |---|---|---|
 | OAuth client ID | `GOOGLE_CLIENT_ID` | Google Cloud console → Credentials → OAuth client (Web application). Ends in `.apps.googleusercontent.com`. |
 | OAuth client secret | `GOOGLE_CLIENT_SECRET` | Secret. |
 
-Register the redirect URI shown on the card (`<PUBLIC_URL>/connectors/google/callback`). Calendar sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. Publish the OAuth consent screen ("In production") or Google expires refresh tokens after 7 days. After connecting, **Choose calendars** picks which calendars count.
+With your own client, register the redirect URI shown on the card (`<PUBLIC_URL>/connectors/google/callback`) and publish the OAuth consent screen ("In production"), or Google expires refresh tokens after 7 days. Your own client wins over the built-in one; a sign-in is tied to the client that made it, so switching between them asks you to sign in again. Sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. After connecting, **Choose calendars** picks which calendars count.
+
+`STEWARD_GOOGLE_SHARED_CLIENT_ID` / `STEWARD_GOOGLE_SHARED_CLIENT_SECRET` override the built-in client (for maintainers testing a build; see [google-oauth-setup.md](google-oauth-setup.md)).
+
+### YouTube Learn Later (Connectors → YouTube Learn Later)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Playlist link | `STEWARD_YOUTUBE_PLAYLIST` | Optional. A public or unlisted playlist link (or id). Read from YouTube's RSS feed every 30 minutes with no sign-in; the feed lists the newest 15 videos. Watch Later and Liked videos are private and can't be used. |
+
+Without a link, Steward uses the playlist named "Learn Later" in the signed-in Google account (it can be private). Up to 20 new videos are added per check. Lengths come from the YouTube API when you're signed in with Google; otherwise they're unknown until estimated.
 
 ### WhatsApp (Connectors → WhatsApp)
 

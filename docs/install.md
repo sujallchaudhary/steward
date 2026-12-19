@@ -38,6 +38,16 @@ Pass them after `sh -s --`.
 | `--version <tag>` | The image to run, e.g. `v0.2.0` (default `latest`, which follows `main`; release copies of the installer default to their own tag). |
 | `--no-start` | Write the files without starting anything. |
 
+### Google sign-in
+
+Connectors → Google Calendar → **Sign in with Google**; no Google Cloud project needed. On this
+computer (`http://localhost:8080`) Google sends you straight back. On a server, Google's last page
+(`http://127.0.0.1:8080/connectors/google/callback?…`) won't load on your device: copy its address into
+the **Paste the address from your browser** box on the card. You can use your own Google OAuth client
+instead (Advanced on the card, or `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.env`); then register
+`<PUBLIC_URL>/connectors/google/callback` as its redirect URI. YouTube Learn Later also works without
+signing in: paste a public or unlisted playlist link on its card.
+
 ## The `steward` helper
 
 ```sh
