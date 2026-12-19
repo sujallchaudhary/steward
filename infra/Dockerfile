@@ -1,5 +1,5 @@
 # ---- Stage 1: build the dashboard ----
-FROM node:24-slim AS web
+FROM node:25-slim AS web
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/core/package.json packages/core/
@@ -12,7 +12,7 @@ COPY apps/web ./apps/web
 RUN npm run build -w @steward/web
 
 # ---- Stage 2: server (runs TypeScript directly with tsx) ----
-FROM node:24-slim
+FROM node:25-slim
 # Pick up Debian security fixes newer than the base image (the release scan fails on fixed HIGH CVEs).
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
