@@ -52,7 +52,7 @@ export function ChatOptions() {
       footer={
         <>
           <SaveHint saved={save.isSuccess && !pending} savedText="Saved. Applies from the next message.">
-            Compare pass rate and cost per message on Usage before keeping it.
+            {data.deferAvailable ? "Compare pass rate and cost per message on Usage before keeping it." : "Off: your chat model isn't on the Claude API."}
           </SaveHint>
           <Button size="sm" variant="primary" disabled={!pending} loading={save.isPending} onClick={() => save.mutate(defer)}>
             Save
@@ -60,7 +60,7 @@ export function ChatOptions() {
         </>
       }
     >
-      <div className={cn("flex items-start justify-between gap-6", !enabled && "opacity-60")}>
+      <div className="flex items-start justify-between gap-6">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Label htmlFor="chat-defer-tools" className="text-[13px]">
@@ -70,13 +70,16 @@ export function ChatOptions() {
             {data.deferLocked && <EnvLock name={data.env.deferTools} />}
           </div>
           <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-muted-foreground">
-            {data.deferAvailable ? (
-              <>
-                About 25 everyday tools stay loaded; Claude searches for the rest when needed. Keep it only if{" "}
-                <code className="rounded border bg-muted px-1 py-px font-mono text-[11px]">npm run eval -- --defer-tools</code> holds the pass rate.
-              </>
-            ) : (
-              "Claude API only."
+            Steward has about 60 tools, and every message normally sends all of their descriptions (about 10k tokens). With this on, about
+            25 everyday tools stay loaded and Claude looks up the rest only when a request needs one, which cuts the cost of each message.
+            Experimental because a looked-up tool can be missed: keep it only if{" "}
+            <code className="rounded border bg-muted px-1 py-px font-mono text-[11px]">npm run eval -- --defer-tools</code> holds the pass rate.
+            {!data.deferAvailable && (
+              <span className="mt-1.5 block text-foreground">
+                {data.provider === "none"
+                  ? "Available once your chat model runs on an Anthropic (Claude API) connection."
+                  : "Available only when your chat model runs on an Anthropic (Claude API) connection: this lookup is a Claude API feature that other providers (and Bedrock, for now) don't offer."}
+              </span>
             )}
           </p>
           {data.deferAvailable && current && (
