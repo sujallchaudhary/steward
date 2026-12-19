@@ -48,7 +48,14 @@ async function collect(cfg: AgentConfig, from: Date, to: Date) {
         : { status: "missing", detail: "Install the aw-watcher-web browser extension to see which sites you use." };
     }
   } catch (err) {
-    health.activitywatch = { status: "error", detail: `ActivityWatch unreachable (${(err as Error).message}). Is it running?` };
+    const msg = (err as Error).message;
+    // "fetch failed" = nothing listening on the port: ActivityWatch isn't installed or isn't open.
+    health.activitywatch = {
+      status: "error",
+      detail: /fetch failed|ECONNREFUSED/i.test(msg)
+        ? `ActivityWatch isn't running at ${cfg.activityWatchUrl.replace(/\/api\/0\/?$/, "")}. Install it with "brew install --cask activitywatch", open it and allow it to start at login (see docs/TRACKING.md).`
+        : `ActivityWatch unreachable (${msg}). Is it running?`,
+    };
   }
 
   // --- iPhone Screen Time (via the screentime tool's SQLite) ---
@@ -62,7 +69,13 @@ async function collect(cfg: AgentConfig, from: Date, to: Date) {
       ? { status: "stale", detail: "No iPhone data for 36h+. Check Screen Time → Share Across Devices, and Full Disk Access for the screentime tool.", lastEventAt: latest }
       : { status: "ok", lastEventAt: latest };
   } catch (err) {
-    health.screentime = { status: "missing", detail: `iPhone Screen Time not available (${(err as Error).message}). See docs/TRACKING.md.` };
+    const msg = (err as Error).message;
+    health.screentime = {
+      status: "missing",
+      detail: msg.startsWith("not found:")
+        ? "iPhone Screen Time is optional and not set up: install the screentime tool (uv tool install …, then screentime setup) and turn on Share Across Devices on the iPhone. Steps in docs/TRACKING.md."
+        : `iPhone Screen Time not available (${msg}). See docs/TRACKING.md.`,
+    };
   }
   return { blocks, health };
 }
