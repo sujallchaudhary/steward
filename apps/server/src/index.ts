@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ChatImage, type ClaudeClient, type OpsContext, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -77,7 +77,8 @@ function buildClaude() {
     claudeError = err instanceof Error ? err.message : String(err);
     claudeClient = unavailableClient(claudeError);
   }
-  // Bedrock has no web_search server tool: learning recommendations may use the Claude API for that one step.
+  // Learning recommendations search with Exa or Firecrawl when connected; otherwise they fall back to Claude's
+  // web_search, which Bedrock and other providers lack: a saved Claude API key is used for that one step.
   researchClient = c.provider !== "anthropic" && c.anthropicApiKey ? createClaudeClient({ kind: "anthropic", anthropicApiKey: c.anthropicApiKey }) : undefined;
   log.info({ provider: providerOf(claudeClient).label, research: researchClient ? "Claude API" : providerOf(claudeClient).webSearch ? "same" : "unavailable", problem: claudeError }, "claude provider");
 }
@@ -168,7 +169,17 @@ const capture = (url: string, opts: { note?: string | null; trackId?: string | n
   captureLink(captureDeps, url, { note: opts.note, trackId: opts.trackId, source: opts.source ?? "chat" });
 /** Cheap structured calls from button presses (learning session goals). */
 const sessionLlm = () => ({ db, client, dailyBudgetUsd: limits().dailyBudgetUsd });
-const recommendDeps = () => ({ db, client, researchClient, dailyBudgetUsd: limits().dailyBudgetUsd });
+/**
+ * Search for learning recommendations, decided per call: Exa, else Firecrawl search. Each search checks
+ * the daily cap and records its cost (route "web"); without either, Claude's web_search is the fallback.
+ */
+const researchSearch = (): ResearchSearch | undefined => {
+  const a = webData.available();
+  if (a.search) return { source: "Exa", search: (q, o) => webData.search(q, { numResults: o.numResults }) };
+  if (a.read) return { source: "Firecrawl", search: (q, o) => webData.searchFirecrawl(q, { numResults: o.numResults }) };
+  return undefined;
+};
+const recommendDeps = () => ({ db, client, researchSearch: researchSearch(), researchClient, dailyBudgetUsd: limits().dailyBudgetUsd });
 const recommend = async (trackId: string) => {
   const items = await recommendNext(recommendDeps(), trackId);
   return items.length
@@ -353,7 +364,7 @@ config.onChange(async (section) => {
 /** Controls behind the dashboard's settings forms. */
 const system: SystemControl = {
   status: () => ({
-    claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchClient) || providerOf(claudeClient).webSearch },
+    claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchSearch()) || Boolean(researchClient) || providerOf(claudeClient).webSearch },
     embeddings: { model: embedder?.model ?? null, error: embeddingsError },
     telegram: telegram.status(),
     whatsapp: whatsapp.status(),

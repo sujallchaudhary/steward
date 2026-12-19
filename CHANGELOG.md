@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- Learning recommendations work with any AI provider: with Exa (or else Firecrawl) connected, Steward searches from the track and its next milestone and your model picks up to 3 resources from the results; a Claude API key is no longer needed for them. Claude's web search remains the fallback when neither is connected (Claude API only). Each search counts toward the daily cap; links are still limited to what the search returned and saved as suggestions for your OK.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

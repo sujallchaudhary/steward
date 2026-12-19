@@ -137,7 +137,7 @@ import { chatModelView } from "./chat-model.ts";
 import { deadlineRisks, getOutlook } from "@steward/core";
 import { HabitError, WEEKDAY_CODES, addHabit, archiveHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
-import { type ChatImage, ImageError } from "@steward/brain";
+import { type ChatImage, FeatureUnavailableError, ImageError } from "@steward/brain";
 import { bodyLimit } from "hono/body-limit";
 import { CHAT_BODY_LIMIT, readChatRequest } from "./integrations/images.ts";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
@@ -161,7 +161,7 @@ import {
 } from "./integrations/google.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { ConfigError, type RuntimeConfig, SECTION_IDS, type Section } from "./config.ts";
-import { isFirecrawlCloud } from "./integrations/webdata.ts";
+import { WebDataError, isFirecrawlCloud } from "./integrations/webdata.ts";
 import type { TelegramStatus } from "./telegram.ts";
 import type { WhatsAppStatus } from "./whatsapp.ts";
 import { createIngestApp } from "./ingest.ts";
@@ -280,10 +280,10 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
         : !claude.ready
           ? (claude.error ?? "Add a Claude API key, or switch to Amazon Bedrock.")
           : claude.label.startsWith("Amazon Bedrock")
-            ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search, which Bedrock lacks: add a Claude API key for that step."}`
+            ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`
             : claude.label.startsWith("Claude API")
               ? "Ready."
-              : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need Claude's web search: add a Claude API key for that step."}`,
+              : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`,
     },
     {
       id: "google",
@@ -370,13 +370,13 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       id: "exa",
       name: "Exa (web search)",
       status: exaSet ? "connected" : "disconnected",
-      detail: "Optional. Lets chat search the web (\"look up…\"). Results are treated as untrusted text; each search counts toward the daily cap.",
+      detail: "Optional. Lets chat search the web (\"look up…\") and finds learning recommendations, with any AI provider. Results are treated as untrusted text; each search counts toward the daily cap.",
     },
     {
       id: "firecrawl",
       name: fc && !isFirecrawlCloud(fc.baseUrl) ? "Firecrawl (reading links, self-hosted)" : "Firecrawl (reading links)",
       status: firecrawlSet ? "connected" : "disconnected",
-      detail: "Optional. Lets chat read a page you share (\"summarise this link\"). Public pages only; the text is treated as untrusted.",
+      detail: "Optional. Lets chat read a page you share (\"summarise this link\"), and searches for learning recommendations when Exa isn't connected. Public pages only; the text is treated as untrusted.",
     },
     {
       id: "nace",
@@ -454,6 +454,8 @@ export function createHttpApp(deps: HttpDeps) {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
     if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof ImageError || err instanceof RoutineError || err instanceof PeopleError) return c.json({ error: err.message }, 400);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
+    // Something the user can fix in Connectors (e.g. recommendations without a web search connected).
+    if (err instanceof FeatureUnavailableError || err instanceof WebDataError) return c.json({ error: err.message }, 409);
     deps.log.error({ err }, "http error");
     return c.json({ error: err.message || "internal error" }, 500);
   });

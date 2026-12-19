@@ -55,7 +55,7 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 | Base URL | `STEWARD_PROVIDER_BASE_URL` | Ollama, OpenAI-compatible | e.g. `http://localhost:11434/v1`; from Docker, `http://host.docker.internal:11434/v1`. Required for OpenAI-compatible. |
 | Input price (USD / million tokens) | `STEWARD_INPUT_PRICE_PER_M` | non-Claude | Default 0. Needed for the spending cap to mean anything. |
 | Output price (USD / million tokens) | `STEWARD_OUTPUT_PRICE_PER_M` | non-Claude | Default 0. |
-| Claude API key | `ANTHROPIC_API_KEY` | all | Secret, `sk-ant-…`. With other providers it's optional and used only for learning recommendations (web search). Locally, `ant auth login` also works. |
+| Claude API key | `ANTHROPIC_API_KEY` | all | Secret, `sk-ant-…`. Needed for the Claude API provider (locally, `ant auth login` also works). With other providers leave it empty: learning recommendations search with Exa or Firecrawl, and use this key (Claude's web search) only when neither is connected. |
 | AWS region | `AWS_REGION` (or `AWS_DEFAULT_REGION`) | Bedrock | Required for Bedrock. |
 | Bedrock API key | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock | Secret. Or use an access key pair, or leave everything empty to use the server's AWS profile or instance role. |
 | AWS access key ID | `AWS_ACCESS_KEY_ID` | Bedrock | Must be set together with the secret. |
@@ -108,14 +108,14 @@ The linked spare number itself is set by the **Link spare number** flow, not a f
 
 ### Exa and Firecrawl (Connectors → Exa / Firecrawl)
 
-Optional web data for chat: `web_search` (Exa) and `read_link` (Firecrawl).
+Optional web data for chat: `web_search` (Exa) and `read_link` (Firecrawl). Learning recommendations search with Exa, or with Firecrawl's search when Exa isn't connected, on any AI provider.
 
 | Field | Env override | Notes |
 |---|---|---|
 | Exa API key | `EXA_API_KEY` | Secret. From dashboard.exa.ai/api-keys. Each search is about $0.008 (Exa's reported cost is recorded). |
 | Firecrawl API key | `FIRECRAWL_API_KEY` | Secret, `fc-…` for Firecrawl's cloud (firecrawl.dev/app/api-keys). A self-hosted Firecrawl may not need one. |
 | Firecrawl server | `FIRECRAWL_API_URL` | Default `https://api.firecrawl.dev`; point it at your self-hosted Firecrawl to keep page reads on your own infrastructure. |
-| Estimated cost per page (USD) | `FIRECRAWL_PRICE_PER_PAGE_USD` | Default 0.002 (one page = one credit). Set 0 for a self-hosted server. |
+| Estimated cost per page (USD) | `FIRECRAWL_PRICE_PER_PAGE_USD` | Default 0.002 (one page = one credit; a search is billed at Firecrawl's reported credits, else 2 per 10 results). Set 0 for a self-hosted server. |
 
 Both count toward the daily AI spend cap (usage route `web`), and both stop for the day once it's reached.
 

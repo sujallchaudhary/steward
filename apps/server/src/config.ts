@@ -156,7 +156,7 @@ export const SECTIONS = {
       type: "secret",
       env: "ANTHROPIC_API_KEY",
       placeholder: "sk-ant-…",
-      help: "From the Claude Console. With any other provider it's optional: only learning recommendations use it (web search).",
+      help: "From the Claude Console, for the Claude API provider. With any other provider you can leave it empty: learning recommendations search with Exa or Firecrawl, and use this key (Claude's web search) only when neither is connected.",
       schema: z.string().trim().regex(/^sk-ant-[A-Za-z0-9_-]{20,}$/, "expected a key starting with sk-ant-"),
     },
     {

@@ -58,7 +58,7 @@ const GROUPS: Array<{ title: string; description: string; ids: string[] }> = [
   { title: "Messaging", description: "Where Steward talks to you.", ids: ["telegram", "whatsapp"] },
   { title: "AI", description: "Models for chat, memory, voice notes and quick decisions.", ids: ["claude", "memory", "voice", "nace"] },
   { title: "Calendar & learning", description: "Your schedule and what you save to learn later.", ids: ["google", "youtube"] },
-  { title: "Web research", description: "Search the web and read links from chat.", ids: ["exa", "firecrawl"] },
+  { title: "Web research", description: "Search the web and read links from chat, and find learning recommendations.", ids: ["exa", "firecrawl"] },
   { title: "Devices & clients", description: "Activity tracking and apps that use Steward's tools.", ids: ["mac", "iphone", "mcp"] },
 ];
 

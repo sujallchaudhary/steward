@@ -15,7 +15,7 @@ No. You can use WhatsApp, or only the dashboard's conversation panel. Telegram i
 Yes, with Node 24 and Postgres 16 with the pgvector extension: see [development.md](development.md#setup). Docker is the supported path for everyday use.
 
 **Can I use a local model?**
-Yes: choose Ollama (or another OpenAI-compatible server such as LM Studio or vLLM) under Connectors → AI model. Pick a model with reliable tool calling; quality depends heavily on it. Learning recommendations need Claude's web search and won't be available unless you also save a Claude API key. For voice notes, point Voice notes at a local transcription server so audio stays on your machines.
+Yes: choose Ollama (or another OpenAI-compatible server such as LM Studio or vLLM) under Connectors → AI model. Pick a model with reliable tool calling; quality depends heavily on it. Learning recommendations work once you connect Exa or Firecrawl (Connectors → Web research). For voice notes, point Voice notes at a local transcription server so audio stays on your machines.
 
 **Why only 3 learning tracks and 5 queued items?**
 On purpose. A bigger queue becomes another feed to scroll. Everything else waits in the backlog and is promoted automatically as you finish things.
@@ -58,7 +58,7 @@ For a local install the URL is `http://localhost:8080/mcp`.
 | The bot doesn't answer in Telegram | Check Connectors → Telegram: the bot must be running and the chat linked. Only the linked chat gets answers. Make sure no second Steward (e.g. your laptop copy) uses the same bot token. |
 | Replies say smart replies are paused | Today's AI spend cap is reached. Raise it under Settings → AI spending limits or wait until tomorrow; shortcuts still work. |
 | "Test connection" fails | Check the key, region or base URL. For Ollama from Docker, use `http://host.docker.internal:11434/v1`, not `localhost`. |
-| Learning recommendations say unavailable | Web research needs the Claude API. On Bedrock or another provider, also save a Claude API key. |
+| Learning recommendations say unavailable | They need web search: connect Exa or Firecrawl under Connectors (works with any AI provider). On the Claude API they also work without either, through Claude's web search. |
 | WhatsApp keeps disconnecting or was logged out | WhatsApp may have unlinked the device or banned the number. Re-link from Connectors → WhatsApp; never use your main number. See [privacy-and-security.md](privacy-and-security.md#whatsapp-is-unofficial). |
 | Voice notes are ignored | Turn on Connectors → Voice notes and add a key (Groq needs one; OpenAI can use `OPENAI_API_KEY`). Notes longer than 10 minutes are refused. |
 | Google sign-in fails with a redirect error | Register exactly the redirect URI shown on the Google Calendar card, which follows `PUBLIC_URL`. |

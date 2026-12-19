@@ -114,3 +114,33 @@ describe("Firecrawl read", () => {
     await expect(assertPublicUrl("https://example.com/x", publicDns)).resolves.toBeInstanceOf(URL);
   });
 });
+
+describe("Firecrawl search (learning recommendations without Exa)", () => {
+  it("searches the web source only, maps v2 results, and records the reported credits", async () => {
+    const { f, calls } = fakeFetch(() => ({
+      json: {
+        success: true,
+        data: { web: [{ title: " Rust traits ", url: "https://doc.rust-lang.org/book/ch10-02-traits.html", description: " Traits define shared behaviour " }, { title: "no url" }] },
+        creditsUsed: 2,
+      },
+    }));
+    const r = await make({ fcKey: "fc-test-key-1", f }).searchFirecrawl("rust traits tutorial", { numResults: 4 });
+    expect(r).toEqual([{ title: "Rust traits", url: "https://doc.rust-lang.org/book/ch10-02-traits.html", highlights: ["Traits define shared behaviour"] }]);
+    expect(calls[0]!.url).toBe("https://api.firecrawl.dev/v2/search");
+    expect(calls[0]!.headers.authorization).toBe("Bearer fc-test-key-1");
+    expect(calls[0]!.body).toMatchObject({ query: "rust traits tutorial", limit: 4, sources: ["web"] });
+    expect(await webSpend()).toEqual([["firecrawl", 0.004]]);
+  });
+
+  it("accepts the older array shape from self-hosted servers, needs a key on the cloud, and respects the cap", async () => {
+    const { f, calls } = fakeFetch(() => ({ json: { success: true, data: [{ url: "https://example.com/a", title: "A" }] } }));
+    expect(await make({ base: "http://firecrawl.lan:3002", f }).searchFirecrawl("x")).toEqual([{ title: "A", url: "https://example.com/a", highlights: [] }]);
+    expect(calls[0]!.url).toBe("http://firecrawl.lan:3002/v2/search");
+    expect(await webSpend()).toEqual([["firecrawl", 0.004]]); // no creditsUsed: 2 credits per 10 results
+    await expect(make({ f }).searchFirecrawl("x")).rejects.toThrow(/Connectors → Firecrawl/);
+    await recordUsage(db, { route: "chat", model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 3, at: now });
+    await expect(make({ fcKey: "fc-test-key-1", f }).searchFirecrawl("x")).rejects.toThrow(/budget is used up/);
+    expect(calls).toHaveLength(1);
+    await expect(make({ fcKey: "fc-test-key-1", budget: 10, f: fakeFetch(() => ({ status: 401, json: {} })).f }).searchFirecrawl("x")).rejects.toThrow(/Web search failed: the Firecrawl key was refused/);
+  });
+});

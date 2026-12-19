@@ -245,7 +245,7 @@ function ChatStep() {
 const EXTRAS: Array<{ id: SetupStatus["extras"][number]["id"]; title: string; detail: string; icon: typeof Calendar }> = [
   { id: "google", title: "Google Calendar", detail: "Plans your day around your meetings. Read-only unless you allow time-blocking.", icon: Calendar },
   { id: "voice", title: "Voice notes", detail: "Send voice notes on Telegram or WhatsApp; transcribed by OpenAI, Groq or your own server.", icon: Mic },
-  { id: "exa", title: "Web search", detail: "Lets chat look things up (Exa). Reading links you share uses Firecrawl.", icon: Globe },
+  { id: "exa", title: "Web search", detail: "Lets chat look things up and finds learning recommendations, with any AI model (Exa, or Firecrawl). Firecrawl also reads links you share.", icon: Globe },
 ];
 
 function ExtrasStep({ status }: { status: SetupStatus }) {
