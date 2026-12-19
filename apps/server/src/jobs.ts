@@ -93,6 +93,8 @@ export interface JobDeps {
   onChange?: () => void;
   /** Semantic memory embedder (absent = off). */
   embedder?: Embedder;
+  /** Budget-checked indexing (ai-models.ts); without it the job indexes directly. */
+  semanticIndexer?: { batch(): Promise<number | "budget" | "off"> };
   /** Failure alerts (tell the user once per 24h when a job keeps failing). */
   alerts?: Pick<Alerts, "raise" | "resolve">;
   /** Connected apps (mcp-client.ts): daily tool-list refresh. */
@@ -289,8 +291,9 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
   await work(QUEUES.embeddings, async () => {
     const embedder = deps.embedder; // read live: semantic memory can be switched on in the dashboard
     if (!embedder) return;
-    const n = await indexMemory(deps.db, embedder);
-    if (n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
+    // The indexer checks the background allowance and daily cap before each batch.
+    const n = deps.semanticIndexer ? await deps.semanticIndexer.batch() : await indexMemory(deps.db, embedder);
+    if (typeof n === "number" && n) log.info({ indexed: n, model: embedder.model }, "semantic memory indexed");
   });
   await boss.schedule(QUEUES.reflect, "41 */3 * * *");
   await work(QUEUES.reflect, async () => {

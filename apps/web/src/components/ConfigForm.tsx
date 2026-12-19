@@ -128,8 +128,11 @@ export function ConfigForm({
   description,
   hint = "Encrypted on your server. Applies without a restart.",
   className,
+  omit,
 }: {
   section: ConfigSection;
+  /** Fields edited elsewhere (e.g. provider and model by a catalog picker): not shown or sent here. */
+  omit?: string[];
   submitLabel?: string;
   onSaved?: () => void;
   title?: ReactNode;
@@ -160,7 +163,7 @@ export function ConfigForm({
   if (error) return <ErrorNote error={error} />;
   if (!fields.length) return null;
 
-  const visible = (f: ConfigField) => !f.showIf || f.showIf.in.includes(values[f.showIf.key] ?? "");
+  const visible = (f: ConfigField) => !omit?.includes(f.key) && (!f.showIf || f.showIf.in.includes(values[f.showIf.key] ?? ""));
   const changes = () => {
     const patch: Record<string, string | number | null> = {};
     for (const f of fields) {
@@ -174,6 +177,7 @@ export function ConfigForm({
     }
     return patch;
   };
+  if (!fields.some(visible)) return null;
   const pending = Object.keys(changes()).length > 0;
   const set = (key: string, v: string) => setValues({ ...values, [key]: v });
 

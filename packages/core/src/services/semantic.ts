@@ -1,7 +1,9 @@
 /**
  * Semantic memory: find notes, takeaways and past messages by meaning, not just keywords.
- * Vectors live in our own Postgres (pgvector). The embedder is pluggable (Bedrock Titan, Voyage);
- * each vector records its model, so switching models never mixes incompatible vectors.
+ * Vectors live in our own Postgres (pgvector). The embedder is pluggable (any provider in the
+ * embedding catalog, apps/server/src/integrations/embeddings.ts); each vector records its model, so
+ * switching models never mixes incompatible vectors. 512-dim vectors go in `embedding`, any other
+ * size in `embedding_any`; every query filters by model first.
  */
 import { createHash } from "node:crypto";
 import { and, cosineDistance, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
@@ -9,8 +11,10 @@ import type { DB } from "../db/client.ts";
 import { EMBEDDING_DIMS, embeddings, learningItems, messages, notes } from "../db/schema.ts";
 
 export interface Embedder {
-  /** Model id stored with each vector, e.g. "bedrock:amazon.titan-embed-text-v2:0". */
+  /** Model id stored with each vector, e.g. "bedrock:amazon.titan-embed-text-v2:0:512". */
   model: string;
+  /** Expected vector size. Omitted = whatever the model returns (an OpenAI-compatible server's model). */
+  dims?: number;
   embed(texts: string[], purpose: "document" | "query"): Promise<number[][]>;
 }
 
@@ -23,13 +27,8 @@ interface Doc {
   text: string;
 }
 
-/** What should be embedded right now (new or changed since its last vector for this model). */
-async function pendingDocs(db: DB, model: string, limit: number): Promise<Doc[]> {
-  const existing = new Map(
-    (await db.select({ kind: embeddings.kind, refId: embeddings.refId, h: embeddings.contentHash }).from(embeddings).where(eq(embeddings.model, model))).map(
-      (e) => [`${e.kind}:${e.refId}`, e.h],
-    ),
-  );
+/** Everything semantic memory covers: live notes, learning takeaways, recent longer user messages. */
+async function memoryDocs(db: DB): Promise<Doc[]> {
   const docs: Doc[] = [];
   for (const n of await db.select().from(notes).where(eq(notes.archived, false))) {
     docs.push({ kind: "note", refId: n.id, text: [n.title, n.body, n.rationale ? `Why: ${n.rationale}` : "", n.tags.join(" ")].filter(Boolean).join("\n") });
@@ -41,7 +40,29 @@ async function pendingDocs(db: DB, model: string, limit: number): Promise<Doc[]>
   for (const m of await db.select().from(messages).where(and(eq(messages.role, "user"), gt(messages.createdAt, since))).orderBy(desc(messages.id)).limit(500)) {
     if (m.content.length >= 40) docs.push({ kind: "message", refId: String(m.id), text: m.content });
   }
-  return docs.filter((d) => existing.get(`${d.kind}:${d.refId}`) !== hash(d.text)).slice(0, limit);
+  return docs;
+}
+
+async function storedHashes(db: DB, model: string): Promise<Map<string, string>> {
+  const rows = await db.select({ kind: embeddings.kind, refId: embeddings.refId, h: embeddings.contentHash }).from(embeddings).where(eq(embeddings.model, model));
+  return new Map(rows.map((e) => [`${e.kind}:${e.refId}`, e.h]));
+}
+
+/** What should be embedded right now (new or changed since its last vector for this model). */
+async function pendingDocs(db: DB, model: string, limit: number): Promise<Doc[]> {
+  const existing = await storedHashes(db, model);
+  return (await memoryDocs(db)).filter((d) => existing.get(`${d.kind}:${d.refId}`) !== hash(d.text)).slice(0, limit);
+}
+
+/** How far indexing is for a model: up-to-date vectors out of everything memory covers. */
+export async function indexProgress(db: DB, model: string): Promise<{ indexed: number; total: number }> {
+  const [existing, docs] = await Promise.all([storedHashes(db, model), memoryDocs(db)]);
+  return { indexed: docs.filter((d) => existing.get(`${d.kind}:${d.refId}`) === hash(d.text)).length, total: docs.length };
+}
+
+/** Rough token count of what `indexMemory` would send next (for budget checks before a batch). */
+export async function pendingIndexChars(db: DB, model: string, limit = 64): Promise<number> {
+  return (await pendingDocs(db, model, limit)).reduce((n, d) => n + Math.min(d.text.length, 8000), 0);
 }
 
 /** Embed up to `limit` new/changed docs. Returns how many were (re)indexed. */
@@ -54,14 +75,29 @@ export async function indexMemory(db: DB, embedder: Embedder, limit = 64): Promi
   );
   for (const [i, d] of docs.entries()) {
     const v = vectors[i];
-    if (!v || v.length !== EMBEDDING_DIMS) throw new Error(`embedder returned ${v?.length ?? 0} dims, expected ${EMBEDDING_DIMS}`);
-    const values = { kind: d.kind, refId: d.refId, model: embedder.model, contentHash: hash(d.text), embedding: v };
+    if (!v?.length || (embedder.dims !== undefined && v.length !== embedder.dims)) {
+      throw new Error(`embedder returned ${v?.length ?? 0} dims, expected ${embedder.dims ?? "a vector"}`);
+    }
+    const vec = v.length === EMBEDDING_DIMS ? { embedding: v, embeddingAny: null } : { embedding: null, embeddingAny: v };
+    const values = { kind: d.kind, refId: d.refId, model: embedder.model, contentHash: hash(d.text), ...vec };
     await db
       .insert(embeddings)
       .values(values)
-      .onConflictDoUpdate({ target: [embeddings.kind, embeddings.refId, embeddings.model], set: { contentHash: values.contentHash, embedding: v } });
+      .onConflictDoUpdate({ target: [embeddings.kind, embeddings.refId, embeddings.model], set: { contentHash: values.contentHash, ...vec } });
   }
   return docs.length;
+}
+
+/** The stored vector, whichever column holds it (one model never uses both). */
+const vectorCol = sql`coalesce(${embeddings.embedding}, ${embeddings.embeddingAny})`;
+const distanceTo = (v: number[]) => sql<number>`${cosineDistance(vectorCol, v)}`;
+
+async function storedVector(db: DB, kind: IndexedKind, refId: string, model: string): Promise<number[] | undefined> {
+  const [self] = await db
+    .select({ e: embeddings.embedding, any: embeddings.embeddingAny })
+    .from(embeddings)
+    .where(and(eq(embeddings.kind, kind), eq(embeddings.refId, refId), eq(embeddings.model, model)));
+  return self ? (self.e ?? self.any ?? undefined) : undefined;
 }
 
 export interface MemoryHit {
@@ -106,7 +142,7 @@ export async function semanticSearch(
 ): Promise<MemoryHit[]> {
   const [q] = await embedder.embed([query], "query");
   if (!q) return [];
-  const distance = sql<number>`${cosineDistance(embeddings.embedding, q)}`;
+  const distance = distanceTo(q);
   const conds = [eq(embeddings.model, embedder.model)];
   if (opts.kinds?.length) conds.push(inArray(embeddings.kind, opts.kinds));
   const rows = await db
@@ -120,12 +156,9 @@ export async function semanticSearch(
 
 /** Memories related to an existing note (uses its stored vector: no embedding call). */
 export async function relatedToNote(db: DB, model: string, noteId: string, limit = 6): Promise<MemoryHit[]> {
-  const [self] = await db
-    .select({ e: embeddings.embedding })
-    .from(embeddings)
-    .where(and(eq(embeddings.kind, "note"), eq(embeddings.refId, noteId), eq(embeddings.model, model)));
+  const self = await storedVector(db, "note", noteId, model);
   if (!self) return [];
-  const distance = sql<number>`${cosineDistance(embeddings.embedding, self.e)}`;
+  const distance = distanceTo(self);
   const rows = await db
     .select({ kind: embeddings.kind, refId: embeddings.refId, distance })
     .from(embeddings)
@@ -140,12 +173,9 @@ export async function relatedToNote(db: DB, model: string, noteId: string, limit
  * Empty until the item has been indexed for this model.
  */
 export async function relatedToItem(db: DB, model: string, itemId: string, limit = 1): Promise<MemoryHit[]> {
-  const [self] = await db
-    .select({ e: embeddings.embedding })
-    .from(embeddings)
-    .where(and(eq(embeddings.kind, "learning"), eq(embeddings.refId, itemId), eq(embeddings.model, model)));
+  const self = await storedVector(db, "learning", itemId, model);
   if (!self) return [];
-  const distance = sql<number>`${cosineDistance(embeddings.embedding, self.e)}`;
+  const distance = distanceTo(self);
   const rows = await db
     .select({ kind: embeddings.kind, refId: embeddings.refId, distance })
     .from(embeddings)

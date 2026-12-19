@@ -1073,3 +1073,75 @@ export interface ChatSession {
   startedAt: string | null;
   lastAt: string | null;
 }
+
+// ---- Embedding and transcription model catalogs (server: apps/server/src/ai-models.ts, packages/brain/src/catalog) ----
+export type KeyFrom = "own" | "connection" | "none";
+export interface EmbeddingProviderInfo {
+  id: string;
+  label: string;
+  privacy: string;
+  needsKey: boolean;
+  keyUrl?: string;
+  defaultModel: string;
+  needsBaseUrl?: boolean;
+  defaultBaseUrl?: string;
+  openModelList?: boolean;
+  freeTier?: string;
+}
+export interface EmbeddingModelInfo {
+  provider: string;
+  id: string;
+  label: string;
+  pricePerMTokens: number;
+  nativeDims: number;
+  dims: number;
+  dimsVia: "param" | "native" | "truncate";
+  maxInputTokens: number;
+  recommended?: boolean;
+  legacy?: boolean;
+  notes?: string;
+}
+export interface EmbeddingsCatalog {
+  storeDims: number;
+  providers: EmbeddingProviderInfo[];
+  models: EmbeddingModelInfo[];
+  current: {
+    provider: string;
+    setting: string;
+    modelId?: string;
+    model?: string;
+    label?: string;
+    dims?: number;
+    pricePerMTokens?: number;
+    keyFrom?: KeyFrom;
+    ready: boolean;
+    error?: string;
+    progress?: { indexed: number; total: number; running: boolean; paused?: "budget"; error?: string };
+  } | null;
+}
+export interface TranscriptionProviderInfo {
+  id: string;
+  label: string;
+  privacy: string;
+  needsKey: boolean;
+  keyUrl?: string;
+  defaultModel: string;
+  needsBaseUrl?: boolean;
+  openModelList?: boolean;
+  freeTier?: string;
+}
+export interface TranscriptionModelInfo {
+  provider: string;
+  id: string;
+  label: string;
+  pricePerMinute: number;
+  minBilledSeconds?: number;
+  recommended?: boolean;
+  deprecated?: string;
+  notes?: string;
+}
+export interface VoiceCatalog {
+  providers: TranscriptionProviderInfo[];
+  models: TranscriptionModelInfo[];
+  current: { provider: string; modelId?: string; label?: string; pricePerMinute?: number; keyFrom?: KeyFrom; ready: boolean; error?: string } | null;
+}

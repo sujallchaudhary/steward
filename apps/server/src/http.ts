@@ -137,7 +137,7 @@ import { chatModelView } from "./chat-model.ts";
 import { deadlineRisks, getOutlook } from "@steward/core";
 import { HabitError, WEEKDAY_CODES, addHabit, archiveHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
-import { type ChatImage, FeatureUnavailableError, ImageError } from "@steward/brain";
+import { type ChatImage, FeatureUnavailableError, ImageError, transcriptionProvider } from "@steward/brain";
 import { bodyLimit } from "hono/body-limit";
 import { CHAT_BODY_LIMIT, readChatRequest } from "./integrations/images.ts";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
@@ -180,11 +180,14 @@ import { PeopleError } from "@steward/core";
 import { mountPeopleRoutes } from "./http-people.ts";
 import { mountSetupRoutes } from "./setup.ts";
 import { type UpdateChecker, mountUpdateRoutes } from "./updates.ts";
+import { type SemanticIndexer, describeVoice, mountAiModelRoutes } from "./ai-models.ts";
+import type { KeySource } from "./integrations/key-source.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
   claude: { label: string; ready: boolean; error?: string; research: boolean };
-  embeddings: { model: string | null; error?: string };
+  /** `label`: provider · model, e.g. "OpenAI · text-embedding-3-small". */
+  embeddings: { model: string | null; label?: string; error?: string };
   telegram: TelegramStatus;
   whatsapp?: WhatsAppStatus;
 }
@@ -238,6 +241,10 @@ export interface HttpDeps {
   apps?: AppsClient;
   /** Update checks and the host's auto-update status (Settings → Updates). */
   updates?: UpdateChecker;
+  /** Keys of model connections, reused by embeddings and voice when their own key is empty. */
+  keySource?: KeySource;
+  /** Semantic-memory indexing (progress and "re-index now" on the Connectors page). */
+  semanticIndexer?: SemanticIndexer;
   now?: () => Date;
 }
 
@@ -259,7 +266,7 @@ export async function createLoginLink(db: DB, publicUrl: string, now = new Date(
 }
 
 /** Status of every connector, as shown on the Connectors page (and told by Steward when asked). */
-export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system">, at: Date) {
+export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system" | "keySource">, at: Date) {
   const google = await deps.store.get("google");
   const gClient = selectedGoogleClient(deps.google);
   // Refresh tokens are bound to the client that issued them: after switching own ↔ shared, sign in again.
@@ -342,8 +349,8 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       detail: emb?.error
         ? emb.error
         : emb?.model
-          ? `Finds related ideas by meaning (${emb.model.startsWith("bedrock") ? "Amazon Titan embeddings in your AWS account" : "Voyage AI embeddings"}). Vectors are stored in your own database.`
-          : "Off: recall uses keywords only. Choose Amazon Titan (your AWS account) or Voyage AI below.",
+          ? `Finds related ideas by meaning (${emb.label ?? emb.model}${emb.model.startsWith("bedrock") ? ", in your AWS account" : ""}). Vectors are stored in your own database.`
+          : "Off: recall uses keywords only. Pick an embedding model below: Voyage, OpenAI, Gemini, Mistral, Cohere, Jina, Bedrock, Fireworks, or Ollama on your own computer.",
     },
     ...(sys?.whatsapp
       ? [
@@ -374,25 +381,20 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
       : []),
     ...(deps.config
       ? [
-          (() => {
-            const v = deps.config.get("voice");
-            const name = { off: "", openai: "OpenAI", groq: "Groq", "openai-compatible": "your own server" }[v.provider];
+          await (async () => {
+            const v = await describeVoice({ config: deps.config!, keySource: deps.keySource });
+            const name = v.provider === "off" ? "" : v.provider === "openai-compatible" ? "your own server" : (transcriptionProvider(v.provider)?.label ?? v.provider);
+            const via = v.keyFrom === "connection" ? `, using your ${name} connection's key` : "";
             return {
               id: "voice",
               name: "Voice notes",
-              // OpenAI's client also reads OPENAI_API_KEY from the server environment; Groq needs a key here.
-              ...(() => {
-                const missingKey = (v.provider === "groq" && !v.apiKey) || (v.provider === "openai" && !v.apiKey && !process.env.OPENAI_API_KEY);
-                return {
-                  status: v.provider === "off" ? "disconnected" : missingKey ? "needs_setup" : "connected",
-                  detail:
-                    v.provider === "off"
-                      ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq or a local server."
-                      : missingKey
-                        ? `Add your ${name} API key to start transcribing.`
-                        : `Transcribed by ${name}${v.model ? ` (${v.model})` : ""}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
-                };
-              })(),
+              status: v.provider === "off" ? "disconnected" : v.ready ? "connected" : "needs_setup",
+              detail:
+                v.provider === "off"
+                  ? "Send voice notes on Telegram or WhatsApp; Steward transcribes them and answers. Choose OpenAI, Groq, Deepgram, ElevenLabs, Mistral, Gemini, AssemblyAI or a local server."
+                  : !v.ready
+                    ? (v.error ?? `Finish setting up ${name}.`)
+                    : `Transcribed by ${name}${v.modelId ? ` (${v.modelId})` : ""}${via}${v.provider === "openai-compatible" ? ", audio stays on your machines" : ""}. The audio is discarded after transcription.`,
             };
           })(),
         ]
@@ -799,6 +801,8 @@ export function createHttpApp(deps: HttpDeps) {
 
   // People (light CRM) and upcoming meeting briefs: http-people.ts.
   mountPeopleRoutes(api, { db: deps.db, now, body });
+  // Embedding and transcription model catalogs, current choice and indexing progress: ai-models.ts.
+  mountAiModelRoutes(api, { db: deps.db, config: deps.config, keySource: deps.keySource, indexer: deps.semanticIndexer });
 
   api.get("/usage", async (c) => {
     const days = Math.min(Number(c.req.query("days")) || 14, 90);

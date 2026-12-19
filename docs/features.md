@@ -108,7 +108,7 @@ The scheduler has a property-based test suite over 10,000 seeded random days (`p
 
 **Manual of Me:** longer prose about how you work, mostly from onboarding, editable in Settings. A rewrite can't silently remove more than half of it.
 
-**Second brain:** ideas, thoughts, decisions (with their reasons), questions and references, saved with your words. A changed decision archives the old one. **Recall** searches notes and every past conversation with Postgres full-text search and, if embeddings are on, by meaning (pgvector, Amazon Titan v2 or Voyage, indexed in the background by content hash). With embeddings off, recall falls back to keywords.
+**Second brain:** ideas, thoughts, decisions (with their reasons), questions and references, saved with your words. A changed decision archives the old one. **Recall** searches notes and every past conversation with Postgres full-text search and, if embeddings are on, by meaning (pgvector; pick any model from the catalog on Connectors → Semantic memory: Voyage, OpenAI, Gemini, Mistral, Cohere, Jina, Amazon Bedrock, Fireworks, Ollama or your own OpenAI-compatible server, each with its price; indexed in the background by content hash, re-indexed with progress when you switch models). With embeddings off, recall falls back to keywords.
 
 ## Time tracking
 
@@ -171,7 +171,7 @@ Send a photo with or without a caption ("what do I owe here?", "add these to my 
 
 ## Voice notes
 
-`apps/server/src/integrations/voice.ts`. Send a voice note on Telegram or WhatsApp and Steward transcribes it (OpenAI, Groq, or your own OpenAI-compatible server such as Speaches or whisper.cpp) and answers like a typed message. The transcript enters the conversation as `[voice note] …`, and the reply opens with what it heard, so you can catch mishearings. Up to 10 minutes per note. The audio is never stored, and the cost (at the price per minute you enter) counts toward the daily cap.
+`apps/server/src/integrations/voice.ts`. Send a voice note on Telegram or WhatsApp and Steward transcribes it and answers like a typed message. Pick the transcription model from the catalog on Connectors → Voice notes: OpenAI, Groq, Deepgram, ElevenLabs, Mistral (Voxtral), Gemini, AssemblyAI, or your own OpenAI-compatible server such as Speaches or LocalAI, each with its price per minute. A provider's key can be left empty to reuse the key of your model connection for it. The transcript enters the conversation as `[voice note] …`, and the reply opens with what it heard, so you can catch mishearings. Up to 10 minutes per note. The audio is never stored, and the cost (at the catalog price, or your override) counts toward the daily cap.
 
 ## Calendar
 

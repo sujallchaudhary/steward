@@ -24,7 +24,7 @@ const schema = z.object({
   STEWARD_PROVIDER: z.enum(["anthropic", "bedrock", "openai", "google", "openrouter", "ollama", "openai-compatible"]).optional(),
   AWS_REGION: z.string().optional(),
   AWS_PROFILE: z.string().optional(),
-  EMBEDDINGS_PROVIDER: z.enum(["auto", "bedrock", "voyage", "off"]).optional(),
+  EMBEDDINGS_PROVIDER: z.enum(["auto", "bedrock", "voyage", "openai", "google", "mistral", "cohere", "jina", "fireworks", "ollama", "openai-compatible", "off"]).optional(),
   VOYAGE_API_KEY: z.string().optional(),
   NACE_API_KEY: z.string().optional(),
 });

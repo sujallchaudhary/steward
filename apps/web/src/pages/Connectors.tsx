@@ -32,6 +32,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge, Button, ErrorNote, Input, PageHeader, Spinner, StatusDot, type Tone, cn } from "../components/ui.tsx";
 import { ConfigForm, SaveHint, SettingsCard } from "../components/ConfigForm.tsx";
+import { EmbeddingModelPicker, VoiceModelPicker } from "../components/AiModelCatalog.tsx";
 import { ChatModel } from "../components/ChatModel.tsx";
 import { GoogleClientSettings, GooglePasteBox, GoogleSignInButton, YoutubePlaylist } from "../components/GoogleSignIn.tsx";
 import { type ConfigSection, type Connector, type Device, type WhatsAppStatus, api } from "../lib/api.ts";
@@ -308,6 +309,9 @@ function Devices({ kind }: { kind: "mac" | "ios" | "mcp" }) {
   );
 }
 
+/** Fields the catalog pickers (AiModelCatalog.tsx) edit, so the Configuration form leaves them out. */
+const CATALOG_PICKED: Record<string, string[]> = { memory: ["provider", "model"], voice: ["provider", "model"] };
+
 /** Which settings section each connector edits. */
 const SECTION: Record<string, ConfigSection> = { telegram: "telegram", claude: "claude", memory: "embeddings", google: "google", nace: "nace", whatsapp: "whatsapp", voice: "voice", exa: "exa", firecrawl: "firecrawl" };
 
@@ -539,6 +543,8 @@ function ConnectorSheet({ c }: { c: Connector }) {
         {c.id === "google" && c.status === "connected" && <GoogleCalendars selected={c.meta?.calendars ?? ["primary"]} />}
         {c.id === "youtube" && <YoutubePlaylist c={c} />}
         {c.id === "claude" && <ChatModel />}
+        {c.id === "memory" && <EmbeddingModelPicker />}
+        {c.id === "voice" && <VoiceModelPicker />}
         {deviceKind && <Devices kind={deviceKind} />}
         {c.id === "google" && (
           <GoogleClientSettings
@@ -554,7 +560,7 @@ function ConnectorSheet({ c }: { c: Connector }) {
         )}
         {section && c.id !== "google" && (
           <div className="space-y-2">
-            <ConfigForm section={section} title="Configuration" description="Keys and options for this connector. Stored encrypted on your server." />
+            <ConfigForm section={section} title="Configuration" description="Keys and options for this connector. Stored encrypted on your server." omit={CATALOG_PICKED[c.id]} />
           </div>
         )}
 

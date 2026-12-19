@@ -65,10 +65,20 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 
 ### Semantic memory (Connectors → Semantic memory)
 
+The **Embedding model** card lists every provider and model Steward knows (catalog: `packages/brain/src/catalog/embeddings.ts`, prices checked 2026-12-20) with its price per million tokens, vector size and notes. Pick one and Save; keys go in **Configuration** below it. A key field left empty uses the key of your model connection for that provider (for example your OpenAI connection), when there is one.
+
 | Field | Env override | Notes |
 |---|---|---|
-| Embeddings | `EMBEDDINGS_PROVIDER` | `auto` (default: Bedrock when running on Bedrock, Voyage if a key is set), `bedrock` (Amazon Titan), `voyage`, `off` (keyword search only). |
+| Embeddings | `EMBEDDINGS_PROVIDER` | `auto` (default: Titan when the chat runs on Bedrock, Voyage if a Voyage key is set, else off), `voyage`, `openai`, `google` (Gemini), `mistral`, `cohere`, `jina`, `bedrock` (Titan v2 or Cohere on Bedrock), `fireworks`, `ollama`, `openai-compatible` (your own server: LM Studio, vLLM, LocalAI, TEI…), `off` (keyword search only). |
+| Embedding model | `EMBEDDINGS_MODEL` | A catalog model id; empty = the provider's default (`voyage-3.5-lite`, `text-embedding-3-small`, `gemini-embedding-001`, `codestral-embed`, `embed-v4.0`, `jina-embeddings-v5-text-nano`, `amazon.titan-embed-text-v2:0`, `nomic-ai/nomic-embed-text-v1.5`, `nomic-embed-text`). Any id for Ollama / your own server. |
 | Voyage API key | `VOYAGE_API_KEY` | Secret. |
+| OpenAI / Gemini / Mistral / Cohere / Jina / Fireworks API key | `EMBEDDINGS_OPENAI_API_KEY`, `EMBEDDINGS_GOOGLE_API_KEY`, `EMBEDDINGS_MISTRAL_API_KEY`, `EMBEDDINGS_COHERE_API_KEY`, `EMBEDDINGS_JINA_API_KEY`, `EMBEDDINGS_FIREWORKS_API_KEY` | Secrets. Empty = the matching model connection's key. |
+| API key (your own server) | `EMBEDDINGS_API_KEY` | Optional. |
+| Server URL | `EMBEDDINGS_BASE_URL` | Ollama / your own server; must serve `/embeddings`. Ollama: `http://localhost:11434/v1` (from Docker `http://host.docker.internal:11434/v1`). |
+| AWS region | `EMBEDDINGS_AWS_REGION` | Bedrock; defaults to the AI model's region. Credentials come from Connectors → AI model, or the server's AWS profile / instance role. |
+| Price override (USD / million tokens) | `EMBEDDINGS_PRICE_PER_M` | Empty = catalog price. Set it for a model outside the catalog. |
+
+Vectors: models that can output 512 dimensions (a size parameter, or Matryoshka truncation for Ollama models such as `nomic-embed-text`) store 512; fixed-size models (`mistral-embed`, `bge-m3`, Cohere v3…) keep their own size in a separate column. Each vector records its model, so switching never mixes them: the new model re-indexes in the background (progress on the card) and search uses keywords plus whatever is indexed until it's done. Indexing counts against the background allowance (usage route `embeddings`); searches count toward the daily cap (`embeddings_query`), and past it recall uses keywords only.
 
 ### Google Calendar (Connectors → Google Calendar)
 
@@ -105,14 +115,17 @@ The linked spare number itself is set by the **Link spare number** flow, not a f
 
 ### Voice notes (Connectors → Voice notes)
 
+The **Transcription model** card lists every provider and model (catalog: `packages/brain/src/catalog/transcription.ts`, prices per audio minute checked 2026-12-20). Pick one and Save; keys go in **Configuration**. A key left empty uses the matching model connection's key.
+
 | Field | Env override | Notes |
 |---|---|---|
-| Voice notes | `STEWARD_VOICE_PROVIDER` | `off` (default), `openai`, `groq`, `openai-compatible` (your own server, e.g. Speaches or whisper.cpp). |
-| API key | `STEWARD_VOICE_API_KEY` | Secret. Required for Groq; OpenAI falls back to `OPENAI_API_KEY`; local servers usually need none. |
-| Server URL | `STEWARD_VOICE_BASE_URL` | OpenAI-compatible only; must serve `/audio/transcriptions`. From Docker, e.g. `http://host.docker.internal:8000/v1`. |
-| Transcription model | `STEWARD_VOICE_MODEL` | Defaults: `whisper-1` (OpenAI), `whisper-large-v3-turbo` (Groq). |
+| Voice notes | `STEWARD_VOICE_PROVIDER` | `off` (default), `openai`, `groq`, `deepgram`, `elevenlabs`, `mistral` (Voxtral), `google` (Gemini), `assemblyai`, `openai-compatible` (your own server, e.g. Speaches or LocalAI). |
+| API key | `STEWARD_VOICE_API_KEY` | Secret, for OpenAI, Groq or your own server. OpenAI also falls back to `OPENAI_API_KEY`; local servers usually need none. |
+| Deepgram / ElevenLabs / Mistral / Gemini / AssemblyAI API key | `STEWARD_VOICE_DEEPGRAM_API_KEY`, `STEWARD_VOICE_ELEVENLABS_API_KEY`, `STEWARD_VOICE_MISTRAL_API_KEY`, `STEWARD_VOICE_GOOGLE_API_KEY`, `STEWARD_VOICE_ASSEMBLYAI_API_KEY` | Secrets. |
+| Server URL | `STEWARD_VOICE_BASE_URL` | Your own server only; must serve `/audio/transcriptions`. From Docker, e.g. `http://host.docker.internal:8000/v1`. |
+| Transcription model | `STEWARD_VOICE_MODEL` | Defaults: `gpt-transcribe` (OpenAI; `whisper-1` and `gpt-4o-*-transcribe` shut down 2027-02-26), `whisper-large-v3-turbo` (Groq), `nova-3`, `scribe_v3`, `voxtral-mini-transcribe-3`, `gemini-3.5-flash-lite`, `universal-2`. |
 | Language | `STEWARD_VOICE_LANGUAGE` | Optional 2–3 letter code (`en`, `hi`); auto-detect if empty. |
-| Price (USD per audio minute) | `STEWARD_VOICE_PRICE_PER_MIN` | Default 0. Counts voice toward the daily cap. |
+| Price override (USD per audio minute) | `STEWARD_VOICE_PRICE_PER_MIN` | Empty = catalog price (Groq bills at least 10 s). 0 for your own server. |
 
 ### Nace (Connectors → Nace)
 

@@ -28,6 +28,12 @@ import {
 
 /** Postgres full-text search vector (generated columns only). */
 const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
+/** A pgvector column without a fixed size (for embedding models that can't output EMBEDDING_DIMS). */
+const anyVector = customType<{ data: number[]; driverData: string }>({
+  dataType: () => "vector",
+  toDriver: (v) => `[${v.join(",")}]`,
+  fromDriver: (v) => (typeof v === "string" ? v.slice(1, -1).split(",").map(Number) : (v as unknown as number[])),
+});
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 const createdAt = () => ts("created_at").notNull().defaultNow();
@@ -947,7 +953,10 @@ export const approvals = pgTable(
 
 // ---------- Semantic memory (pgvector) ----------
 export const EMBEDDING_DIMS = 512;
-/** One vector per piece of memory, tagged with the model that made it (switching models is safe). */
+/**
+ * One vector per piece of memory, tagged with the model that made it (switching models is safe).
+ * Exactly one of `embedding` / `embedding_any` is set; queries always filter by model, so sizes never mix.
+ */
 export const embeddings = pgTable(
   "embeddings",
   {
@@ -956,7 +965,10 @@ export const embeddings = pgTable(
     refId: text("ref_id").notNull(),
     model: text("model").notNull(),
     contentHash: text("content_hash").notNull(),
-    embedding: vector("embedding", { dimensions: EMBEDDING_DIMS }).notNull(),
+    /** 512-dim vectors (every model that can output 512). Null when the model's vectors are another size. */
+    embedding: vector("embedding", { dimensions: EMBEDDING_DIMS }),
+    /** Vectors of any other size (fixed-size models such as mistral-embed or bge-m3). */
+    embeddingAny: anyVector("embedding_any"),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("embeddings_ref_uq").on(t.kind, t.refId, t.model)],

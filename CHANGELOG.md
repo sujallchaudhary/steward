@@ -12,12 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A privacy policy page on the website (`site/public/privacy.html`).
 - Updates: the dashboard checks GitHub for a new release once a day and shows **Update available** in the sidebar, with the release notes and how to update under **Settings → Updates** (turn the check off there or with `STEWARD_UPDATE_CHECK=off`; it's the only call Steward makes to GitHub).
 - Automatic updates for installer installs, on by default: `~/steward/steward auto-update on | off | status | run`. Once a day (systemd timer, launchd on macOS, or cron) it backs up, moves to the newest release your policy allows (`STEWARD_AUTO_UPDATE_POLICY`: `patch`, `minor` (default: never a new major version) or `all`), waits for the health check and rolls back to the previous version if it doesn't pass. Logged in `~/steward/logs/update.log`; the last result shows in Settings → Updates. Install without it: `STEWARD_AUTO_UPDATE=off`.
+- Semantic memory: choose any embedding model from a built-in catalog with prices (Voyage 4 / 3.5, OpenAI text-embedding-3, Gemini Embedding, Mistral Codestral Embed / Mistral Embed, Cohere Embed v4, Jina v3–v5, Amazon Titan v2 and Cohere on Bedrock, Fireworks, Ollama models such as nomic-embed-text, or your own OpenAI-compatible server). Fixed-size models (1024-dim and others) are supported alongside 512-dim ones. Switching model re-indexes in the background with progress on the card; embedding spend is recorded and counts toward the background allowance.
+- Voice notes: more transcription providers with catalog prices per minute: Deepgram Nova-3, ElevenLabs Scribe, Mistral Voxtral, Gemini and AssemblyAI, alongside OpenAI, Groq and your own server.
+- Embeddings and voice can reuse the API key of a model connection for the same provider; your own key still wins.
 
 ### Changed
 - Google sign-in `state` is now random and single use (15 minutes) instead of a signed token, and a sign-in remembers which OAuth client made it: switching between the built-in and your own client asks you to sign in again instead of failing later.
 - Learning recommendations work with any AI provider: with Exa (or else Firecrawl) connected, Steward searches from the track and its next milestone and your model picks up to 3 resources from the results; a Claude API key is no longer needed for them. Claude's web search remains the fallback when neither is connected (Claude API only). Each search counts toward the daily cap; links are still limited to what the search returned and saved as suggestions for your OK.
 - The installer pins the newest release (`STEWARD_VERSION=vX.Y.Z`) instead of `latest`, and re-running it or `steward update` with no version moves to the newest release (`steward update` now rolls back if the new version isn't healthy).
 - Release images know their version (`STEWARD_BUILD_VERSION`, from the tag).
+- Voice notes: OpenAI's default transcription model is now `gpt-transcribe` (OpenAI retires `whisper-1` and `gpt-4o-*-transcribe` on 2027-02-26). A saved model keeps working. The price per minute now defaults to the catalog price (a price you saved still applies).
 
 ## [0.2.0] - 2026-12-19
 

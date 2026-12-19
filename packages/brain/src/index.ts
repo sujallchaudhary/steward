@@ -34,3 +34,5 @@ export * from "./tools-apps.ts";
 export * from "./app-trust.ts";
 export * from "./people.ts";
 export * from "./tools-people.ts";
+export * from "./catalog/embeddings.ts";
+export * from "./catalog/transcription.ts";

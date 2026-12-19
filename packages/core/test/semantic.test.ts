@@ -1,21 +1,23 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type DB, type Embedder, createNote, embeddings, indexMemory, relatedToNote, semanticSearch, updateNote, updateProfile } from "../src/index.ts";
+import { eq } from "drizzle-orm";
+import { type DB, type Embedder, createNote, embeddings, indexMemory, indexProgress, relatedToNote, semanticSearch, updateNote, updateProfile } from "../src/index.ts";
 import { createTestDb } from "../src/testing.ts";
 
 /** Deterministic fake: words → concept buckets (a tiny "synonym" table makes meaning-ish matches testable). */
 const CONCEPTS: Record<string, string> = { tutor: "teach", teaching: "teach", teach: "teach", lessons: "teach", maths: "math", math: "math", arithmetic: "math", kids: "child", children: "child", child: "child", postgres: "db", database: "db", mongo: "db" };
-function fakeEmbedder(model = "fake:v1"): Embedder & { calls: number } {
+function fakeEmbedder(model = "fake:v1", size = 512): Embedder & { calls: number } {
   const e = {
     model,
+    dims: size,
     calls: 0,
     async embed(texts: string[]) {
       e.calls++;
       return texts.map((t) => {
-        const v = new Array<number>(512).fill(0);
+        const v = new Array<number>(size).fill(0);
         for (const w of t.toLowerCase().match(/[a-z]+/g) ?? []) {
           const c = CONCEPTS[w] ?? w;
           let h = 0;
-          for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) % 512;
+          for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) % size;
           v[h]! += 1;
         }
         const n = Math.hypot(...v) || 1;
@@ -59,5 +61,39 @@ describe("semantic memory", () => {
     const related = await relatedToNote(db, e.model, cross.id);
     expect(related[0]?.title).toBe("idea: AI tutor for kids");
     expect(related.some((r) => r.title.includes("Postgres"))).toBe(false); // unrelated stays out
+  });
+
+  it("stores other vector sizes apart (fixed 1024-dim models) and searches them the same way", async () => {
+    const wide = fakeEmbedder("fake:wide:1024", 1024);
+    const before = await indexProgress(db, wide.model);
+    expect(before.indexed).toBe(0);
+    expect(before.total).toBeGreaterThan(0);
+    const n = await indexMemory(db, wide);
+    expect(n).toBe(before.total);
+    expect(await indexProgress(db, wide.model)).toEqual({ indexed: before.total, total: before.total });
+    const rows = await db.select().from(embeddings).where(eq(embeddings.model, wide.model));
+    expect(rows.every((r) => r.embedding === null && r.embeddingAny?.length === 1024)).toBe(true);
+    // 512-dim models keep using the original column.
+    const narrow = await db.select().from(embeddings).where(eq(embeddings.model, "fake:v1"));
+    expect(narrow.every((r) => r.embedding?.length === 512 && r.embeddingAny === null)).toBe(true);
+
+    const hits = await semanticSearch(db, wide, "lessons in arithmetic for children");
+    expect(hits[0]?.title).toBe("idea: AI tutor for kids");
+    const tutor = hits[0]!.refId;
+    expect((await relatedToNote(db, wide.model, tutor))[0]?.title).toBe("idea: Math games app");
+  });
+
+  it("a model switch leaves everything pending for the new model; progress counts up as it indexes", async () => {
+    const next = fakeEmbedder("fake:v3");
+    const { total } = await indexProgress(db, next.model);
+    expect(await indexMemory(db, next, 2)).toBe(2);
+    expect(await indexProgress(db, next.model)).toEqual({ indexed: 2, total });
+    while ((await indexMemory(db, next, 2)) > 0);
+    expect(await indexProgress(db, next.model)).toEqual({ indexed: total, total });
+  });
+
+  it("rejects vectors of the wrong size for a model with a known size", async () => {
+    const liar: Embedder = { model: "fake:liar:512", dims: 512, embed: async (texts) => texts.map(() => new Array<number>(384).fill(0.1)) };
+    await expect(indexMemory(db, liar)).rejects.toThrow(/384 dims, expected 512/);
   });
 });

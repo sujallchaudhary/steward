@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, createClaudeClient, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, createClaudeClient, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -15,8 +15,10 @@ import { type JobDeps, onWake, runDigest, runRitual, runWeeklyReview, startJobs 
 import { createNotifier } from "./notifier.ts";
 import { EventBus, recordingNotifier } from "./events.ts";
 import { decide, sendApprovalRequest } from "./approvals.ts";
-import { createEmbedder } from "./integrations/embeddings.ts";
-import { type Embedder, relatedToNote, semanticSearch } from "@steward/core";
+import { type BuiltEmbedder, createEmbedder } from "./integrations/embeddings.ts";
+import { relatedToNote, semanticSearch } from "@steward/core";
+import { createSemanticIndexer, embedderConfigFrom, embeddingUsageRecorder, voiceConfigFrom } from "./ai-models.ts";
+import { type KeySource, noKeySource } from "./integrations/key-source.ts";
 import { RuntimeConfig } from "./config.ts";
 import { TelegramRuntime, validateBotToken } from "./telegram.ts";
 import { WhatsAppRuntime } from "./whatsapp.ts";
@@ -97,31 +99,36 @@ buildClaude();
 /** Stable handle for everything that calls Claude; its target swaps when settings change. */
 const client = swappableClient(() => claudeClient);
 
-let embedder: Embedder | null = null;
+/**
+ * Keys of model connections, reused by embeddings and voice notes when their own key field is empty
+ * ("uses the key from your OpenAI connection"). Wiring point for the multi-provider model connections:
+ * replace with `(p) => connectionKeyFor(db, p)`.
+ */
+const keySource: KeySource = noKeySource;
+
+let embedder: BuiltEmbedder | null = null;
 let embeddingsError: string | undefined;
-function buildEmbedder() {
-  const e = config.get("embeddings");
-  const c = config.get("claude");
+async function buildEmbedder() {
+  const before = embedder?.model;
   try {
-    embedder = createEmbedder({
-      provider: e.provider,
-      claudeProvider: c.provider,
-      voyageApiKey: e.voyageApiKey,
-      aws: { region: c.awsRegion, profile: c.awsProfile, apiKey: c.bedrockApiKey, accessKeyId: c.awsAccessKeyId, secretAccessKey: c.awsSecretAccessKey },
-    });
-    embeddingsError = undefined;
+    embedder = createEmbedder({ ...embedderConfigFrom(config), keySource, onUsage: embeddingUsageRecorder(db) });
+    const p = embedder ? embeddingProvider(embedder.provider) : undefined;
+    embeddingsError = embedder && p?.needsKey && !(await embedder.auth()).apiKey ? `Add a ${p.label} API key for embeddings, or connect ${p.label} as a model provider` : undefined;
   } catch (err) {
     embedder = null;
     embeddingsError = err instanceof Error ? err.message : String(err);
   }
   log.info({ embeddings: embedder?.model ?? "off", problem: embeddingsError }, "semantic memory");
+  // A new model starts indexing at once (search falls back to keywords until it's done).
+  if (embedder && !embeddingsError && embedder.model !== before) void semanticIndexer.run();
 }
-buildEmbedder();
+const semanticIndexer = createSemanticIndexer({ db, embedder: () => (embeddingsError ? null : embedder), limits, log, onProgress: () => bus.emit("all") });
+await buildEmbedder();
 const semantic = () => {
-  const e = embedder;
+  const e = embeddingsError ? null : embedder;
   return e
     ? {
-        search: (q: string, kinds?: Array<"note" | "learning" | "message">) => semanticSearch(db, e, q, { kinds }),
+        search: async (q: string, kinds?: Array<"note" | "learning" | "message">) => (await semanticIndexer.assertQueryBudget(), semanticSearch(db, e, q, { kinds })),
         relatedToNote: (id: string) => relatedToNote(db, e.model, id),
       }
     : undefined;
@@ -260,7 +267,7 @@ const ritual = (kind: "morning" | "evening" | "weekly" | "digest") =>
 const transcribeNote = async (audio: Uint8Array, seconds: number) => {
   let transcriber;
   try {
-    transcriber = createTranscriber(config.get("voice"));
+    transcriber = await createTranscriber(voiceConfigFrom(config), { keySource });
   } catch (err) {
     throw new VoiceError(`Voice notes aren't set up correctly: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -364,6 +371,7 @@ jobDeps = {
   get embedder() {
     return embedder ?? undefined;
   },
+  semanticIndexer,
   onChange: () => bus.emit("all"),
   alerts,
   apps: appsClient,
@@ -374,9 +382,9 @@ jobDeps = {
 config.onChange(async (section) => {
   if (section === "claude") {
     buildClaude();
-    buildEmbedder();
+    await buildEmbedder();
   }
-  if (section === "embeddings") buildEmbedder();
+  if (section === "embeddings") await buildEmbedder();
   if (section === "telegram") await telegram.apply();
   if (section === "whatsapp") await whatsapp.apply();
   void checkProblems();
@@ -387,7 +395,7 @@ config.onChange(async (section) => {
 const system: SystemControl = {
   status: () => ({
     claude: { label: providerOf(claudeClient).label, ready: !claudeError, error: claudeError, research: Boolean(researchSearch()) || Boolean(researchClient) || providerOf(claudeClient).webSearch },
-    embeddings: { model: embedder?.model ?? null, error: embeddingsError },
+    embeddings: { model: embedder?.model ?? null, label: embedder?.label, error: embeddingsError },
     telegram: telegram.status(),
     whatsapp: whatsapp.status(),
   }),
@@ -406,7 +414,7 @@ const ops: OpsContext = {
   decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d),
   limits,
   setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
-  connections: () => connectorList({ db, env, store, google, config, system }, new Date()),
+  connections: () => connectorList({ db, env, store, google, config, system, keySource }, new Date()),
   loginLink: () => createLoginLink(db, env.PUBLIC_URL),
   chatModel: () => {
     const v = chatModelView(config);
@@ -437,6 +445,8 @@ const app = createHttpApp({
   alerts,
   apps: appsClient,
   updates,
+  keySource,
+  semanticIndexer,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
 
