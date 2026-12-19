@@ -47,7 +47,7 @@ export function DecisionModel({ view, providers }: { view: ModelsView; providers
   const chosen = findModel(conn, draft.model);
   const sel = view.selection;
   const selConn = sel ? view.connections.find((c) => c.id === sel.connectionId) : undefined;
-  const fastName = sel && selConn ? modelName(selConn, sel.fastModel) : "your quick-work model";
+  const fastName = sel && selConn ? modelName(selConn, sel.fastModel) : null;
   const pending = draft.source !== d.source || (draft.source === "model" && (draft.connectionId !== d.connectionId || draft.model !== d.model));
   const incomplete = draft.source === "model" && !(draft.connectionId && draft.model);
 
@@ -68,7 +68,7 @@ export function DecisionModel({ view, providers }: { view: ModelsView; providers
       }
     >
       <RadioGroup value={draft.source} onValueChange={(v) => setDraft((x) => ({ ...x, source: v as Draft["source"] }))} className="gap-2">
-        <Option value="auto" title="Automatic" hint={d.naceConfigured ? "Nace Drex, since its key is set. Falls back to your quick-work model." : `Your quick-work model (${fastName}), or Nace once you add its key.`} />
+        <Option value="auto" title="Automatic" hint={d.naceConfigured ? "Nace Drex, since its key is set. Falls back to your quick-work model." : fastName ? `Your quick-work model (${fastName}), or Nace once you add its key.` : "Your quick-work model once you connect one, or Nace once you add its key."} />
         <Option
           value="nace"
           title="Nace Drex"

@@ -64,6 +64,7 @@ import { createHttpApp, createLoginLink } from "../apps/server/src/http.ts";
 import { IntegrationStore } from "../apps/server/src/integrations/store.ts";
 import { STATUS_FILE, UpdateChecker } from "../apps/server/src/updates.ts";
 import { RuntimeConfig } from "../apps/server/src/config.ts";
+import { ModelsManager } from "../apps/server/src/model-connections.ts";
 import { type JobDeps, runDigest, runRitual, runWeeklyReview } from "../apps/server/src/jobs.ts";
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -336,11 +337,23 @@ const updates = new UpdateChecker({
 });
 await updates.check();
 
+// Model connections: the real manager, but no provider env keys and no network (adding a key shows the provider error path).
+const models = await ModelsManager.load({
+  db,
+  secret: SECRET,
+  config,
+  store,
+  log,
+  env: {},
+  fetch: async () => new Response(JSON.stringify({ error: { message: "the preview doesn't call model providers" } }), { status: 503, headers: { "content-type": "application/json" } }),
+});
+
 const app = createHttpApp({
   db,
   env,
   store,
   updates,
+  models,
   google: { publicUrl: PUBLIC_URL },
   log,
   bus,
