@@ -20,7 +20,7 @@ npm run db:up                 # just Postgres (pgvector/pgvector:pg16) in Docker
 npm run web:build && npm run dev   # server with file watching, loads .env
 ```
 
-The server migrates the database on start and prints a one-time sign-in link on first run (or run `npm run login-link`). To work on the dashboard with hot reload, set `PUBLIC_URL=http://localhost:5173` in `.env` and run `npm run web:dev` next to `npm run dev`.
+The server migrates the database on start and prints a one-time sign-in link on first run (or run `npm run login-link`). To work on the dashboard with hot reload, run `npm run web:dev` next to `npm run dev` and open `http://localhost:5173` (Steward detects that address; `PUBLIC_URL=http://localhost:5173` in `.env` makes the first sign-in link point there too).
 
 ## Commands
 

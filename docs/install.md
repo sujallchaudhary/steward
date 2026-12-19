@@ -34,7 +34,7 @@ Pass them after `sh -s --`.
 | Option | What it does |
 |---|---|
 | `--domain <name>` | HTTPS at `https://<name>` with Caddy (ports 80 and 443). The DNS A record must point at the server. |
-| `--url <url>` | You run your own reverse proxy: the address the dashboard is reached at (sets `PUBLIC_URL`, no Caddy). |
+| `--url <url>` | Optional with your own reverse proxy: fix the address the dashboard is reached at (sets `PUBLIC_URL`, no Caddy). Not needed: Steward detects the address you open it at. |
 | `--port <n>` | The dashboard's local port (default 8080). |
 | `--dir <path>` | Where to install (default `~/steward`). |
 | `--version <tag>` | The image to run, e.g. `v0.2.0` (default: the newest release; release copies of the installer default to their own tag; `latest` follows `main`). |
@@ -49,7 +49,7 @@ computer (`http://localhost:8080`) Google sends you straight back. On a server, 
 (`http://127.0.0.1:8080/connectors/google/callback?…`) won't load on your device: copy its address into
 the **Paste the address from your browser** box on the card. You can use your own Google OAuth client
 instead (Advanced on the card, or `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.env`); then register
-`<PUBLIC_URL>/connectors/google/callback` as its redirect URI. YouTube Learn Later also works without
+`<the address you open Steward at>/connectors/google/callback` as its redirect URI (the card shows it). YouTube Learn Later also works without
 signing in: paste a public or unlisted playlist link on its card.
 
 ## The `steward` helper
@@ -125,14 +125,40 @@ With `deploy/compose.yml` or a PaaS, change `STEWARD_VERSION` and redeploy; from
 ## Any Docker host or PaaS
 
 [`deploy/compose.yml`](../deploy/compose.yml) is a self-contained Compose file for Portainer, Coolify,
-Dokploy, CapRover, Unraid or plain `docker compose`. Set the three required variables, `docker compose up -d`,
+Dokploy, CapRover, Unraid or plain `docker compose`. Set the two required variables, `docker compose up -d`,
 then get a sign-in link with:
 
 ```sh
 docker compose exec server node --import tsx apps/server/src/cli/login-link.ts
 ```
 
-Put your platform's proxy (or Caddy, Traefik, nginx) in front of port 8080 for HTTPS, and set `PUBLIC_URL` to that address.
+Put your platform's proxy (or Caddy, Traefik, nginx) in front of port 8080 for HTTPS. There's nothing
+to set: Steward uses the address you open it at.
+
+### Behind your own reverse proxy (nginx, Caddy, Traefik…)
+
+Installed on your computer or a server and put your own proxy with a domain in front? Nothing to
+change. Steward reads the address from the browser (the `Origin` header, or `X-Forwarded-Proto` /
+`X-Forwarded-Host` / `Host` from the proxy), so sign-in links, Google and connected-app sign-ins use
+your domain. For nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;          # live updates (server-sent events on /api/events)
+    proxy_read_timeout 1h;
+    client_max_body_size 30m;     # photos in chat
+}
+```
+
+With your own Google OAuth client, register `https://<your domain>/connectors/google/callback`. To
+fix one address for everything, set Settings → General → Public address (or `PUBLIC_URL`). More in
+[DEPLOY.md](DEPLOY.md#behind-your-own-reverse-proxy-nginx-caddy-traefik).
 
 ## Environment
 
@@ -143,7 +169,7 @@ locked by an environment variable of the same name; see [configuration.md](confi
 |---|---|---|
 | `APP_SECRET` | generated | Encrypts saved credentials and signs sessions. **Required. Back it up; never change it** on an existing install. |
 | `POSTGRES_PASSWORD` | generated | Database password (letters and digits; it's used in a URL). **Required.** |
-| `PUBLIC_URL` | `http://localhost:8080` | Where you open the dashboard: sign-in links and OAuth redirects use it. |
+| `PUBLIC_URL` | unset (detected) | Optional. Leave it out: Steward uses the address you open it at (localhost, your network, a domain behind your proxy). Set it to fix one address for sign-in links and OAuth redirects. A `localhost` value only serves as a fallback. |
 | `STEWARD_VERSION` | newest release | Image tag: a release such as `v0.2.0` (what the installer and automatic updates write), `0.2` (newest 0.2.x), or `latest` (follows `main`). |
 | `STEWARD_AUTO_UPDATE` | `on` | Daily automatic updates (`./steward auto-update on/off` changes it and the timer together). |
 | `STEWARD_AUTO_UPDATE_POLICY` | `minor` | `patch`, `minor` or `all`: which releases automatic updates take. |

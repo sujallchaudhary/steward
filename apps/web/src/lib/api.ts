@@ -295,7 +295,10 @@ export interface Connector {
     lastSyncAt?: string | null;
     lastError?: string | null;
     timeBlocking?: boolean;
+    /** Google: the redirect URI this browser's sign-in uses (own client). */
     redirectUri?: string;
+    /** Google: an explicit address (PUBLIC_URL or Settings → General) that decides the redirect; null = the browser's address. */
+    publicUrl?: { url: string; source: "env" | "dashboard" } | null;
     /** Google: which OAuth client signs in ("shared" = built-in Sign in with Google), null = none yet. */
     clientKind?: "own" | "shared" | null;
     sharedAvailable?: boolean;
@@ -336,7 +339,20 @@ export interface ConfigField {
   /** Suggested values depending on another field (e.g. models per provider); "Other…" allows any. */
   choices?: { key: string; byValue: Record<string, Array<{ value: string; label: string }>> };
 }
-export type ConfigSection = "telegram" | "claude" | "chat" | "embeddings" | "google" | "youtube" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl" | "updates";
+export type ConfigSection = "server" | "telegram" | "claude" | "chat" | "embeddings" | "google" | "youtube" | "nace" | "limits" | "whatsapp" | "voice" | "exa" | "firecrawl" | "updates";
+/** GET /api/public-url: Steward's address (Settings → General → Public address). */
+export interface PublicUrlView {
+  explicit: string | null;
+  source: "env" | "dashboard" | null;
+  /** The address this browser is using now. */
+  detected: string | null;
+  lastSeen: { origin: string; at: string | null } | null;
+  /** What sign-ins from this browser use. */
+  effective: string;
+  /** What links sent in chat use. */
+  background: string;
+}
+
 export interface ConfigResponse {
   sections: Partial<Record<ConfigSection, ConfigField[]>>;
 }

@@ -84,7 +84,7 @@ Ids: the model sees 8-character short ids; services resolve prefixes via `resolv
 
 ## Runtime configuration
 
-Only `DATABASE_URL`, `APP_SECRET`, `PUBLIC_URL` and `PORT` (plus `LOG_LEVEL`) come from the environment. Everything else is a field in `SECTIONS` (`apps/server/src/config.ts`), stored AES-256-GCM-encrypted in `integrations`; an environment variable with the field's name overrides and locks it. Code reads values at use time via `config.get()` / `config.limits()`, and `config.onChange` listeners in `index.ts` rebuild clients (the Telegram bot, the AI client, WhatsApp) without a restart. See [configuration.md](configuration.md).
+Only `DATABASE_URL`, `APP_SECRET` and `PORT` (plus `LOG_LEVEL`, and the optional `PUBLIC_URL`) come from the environment. Steward's public address is detected per request (`apps/server/src/public-url.ts`: explicit `PUBLIC_URL` or Settings → General override, else the browser's origin, else the one last used by the owner, else localhost). Everything else is a field in `SECTIONS` (`apps/server/src/config.ts`), stored AES-256-GCM-encrypted in `integrations`; an environment variable with the field's name overrides and locks it. Code reads values at use time via `config.get()` / `config.limits()`, and `config.onChange` listeners in `index.ts` rebuild clients (the Telegram bot, the AI client, WhatsApp) without a restart. See [configuration.md](configuration.md).
 
 ## Data model overview
 

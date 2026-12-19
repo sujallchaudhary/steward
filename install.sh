@@ -8,7 +8,8 @@
 #
 # Options (after `sh -s --`):
 #   --domain <name>   serve https://<name> with an automatic certificate (Caddy on ports 80/443)
-#   --url <url>       you run your own reverse proxy: the address the dashboard is reached at
+#   --url <url>       optional with your own reverse proxy: fix the address the dashboard is reached at
+#                     (not needed: Steward detects the address you open it at)
 #   --port <n>        local port for the dashboard (default 8080)
 #   --dir <path>      where to install (default ~/steward)
 #   --version <tag>   image version to run, e.g. v0.2.0 (default: the newest release)
@@ -178,7 +179,8 @@ if [ ! -f "$ENV_FILE" ]; then
 # it and can't be decrypted without it. Never change it on an existing install.
 APP_SECRET=$(random_secret)
 POSTGRES_PASSWORD=$(random_hex)
-PUBLIC_URL=http://localhost:8080
+# PUBLIC_URL isn't needed: Steward uses the address you open it at (this computer, your network, or a
+# domain behind your own reverse proxy). Set it only to fix one address, e.g. PUBLIC_URL=https://steward.example.com
 
 # Which image runs: a release tag (e.g. v0.2.0, recommended) or latest (follows main).
 # Change it with: ./steward update [version]
@@ -229,9 +231,10 @@ elif [ -n "$URL" ]; then
   env_set COMPOSE_PROFILES ""
   env_set PUBLIC_URL "${URL%/}"
 elif [ -z "$(env_get DOMAIN)" ]; then
-  # Local: keep PUBLIC_URL in step with the port unless it was pointed somewhere else.
+  # Local: no PUBLIC_URL needed (the server detects its address). An older install's localhost value
+  # is only a fallback for the server; keep it in step with the port, but don't add one.
   case "$(env_get PUBLIC_URL)" in
-    "" | http://localhost:*) env_set PUBLIC_URL "http://localhost:$(env_get STEWARD_PORT)" ;;
+    http://localhost:*) env_set PUBLIC_URL "http://localhost:$(env_get STEWARD_PORT)" ;;
   esac
 fi
 PROJECT="$(env_get COMPOSE_PROJECT_NAME)"
@@ -353,7 +356,8 @@ env_set() {
   fi
 }
 dc() { docker compose "$@"; }
-url() { env_get PUBLIC_URL; }
+# Where to open the dashboard: PUBLIC_URL when set (--domain/--url), else this computer on the port.
+url() { u="$(env_get PUBLIC_URL)"; [ -n "$u" ] || u="http://localhost:$(env_get STEWARD_PORT)"; printf '%s\n' "$u"; }
 
 healthy() { dc exec -T server node -e "fetch('http://localhost:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" </dev/null >/dev/null 2>&1; }
 wait_healthy() {
@@ -1096,7 +1100,9 @@ STEWARD_QUIET=1 ./steward start
 
 LINK="$(./steward login-link | tail -n 1)"
 say ""
-say "Steward is running at $(env_get PUBLIC_URL)"
+OPEN_URL="$(env_get PUBLIC_URL)"
+[ -n "$OPEN_URL" ] || OPEN_URL="http://localhost:$(env_get STEWARD_PORT)"
+say "Steward is running at $OPEN_URL"
 if [ -n "$(env_get DOMAIN)" ]; then
   say "(HTTPS: the DNS for $(env_get DOMAIN) must point at this server and ports 80 and 443 must be open. The certificate can take a minute.)"
 fi

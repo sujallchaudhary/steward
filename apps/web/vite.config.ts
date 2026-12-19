@@ -3,7 +3,8 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
-// Dev: the API runs on :8080; set PUBLIC_URL=http://localhost:5173 in .env so login links land here.
+// Dev: the API runs on :8080. Host is passed through (changeOrigin: false), so Steward detects
+// http://localhost:5173 as its address; PUBLIC_URL=http://localhost:5173 makes the first login link land here too.
 const api = { target: "http://localhost:8080", changeOrigin: false };
 export default defineConfig({
   plugins: [react(), tailwindcss()],

@@ -47,8 +47,10 @@ Step-by-step instructions for each: [getting-started.md](getting-started.md). Ev
 
 **Reaching it from your phone.** Telegram and WhatsApp work from anywhere: Steward fetches its own
 messages, so no ports need opening. For the *dashboard* (and the Mac agent or iPhone Shortcuts from other devices):
-- same Wi-Fi: in `~/steward/.env` set `STEWARD_BIND=0.0.0.0` and `PUBLIC_URL=http://<your-computer's-LAN-IP>:8080`, then `./steward start`;
-- anywhere, privately: a private network such as Tailscale, with `PUBLIC_URL` set to the address it gives your computer.
+- same Wi-Fi: in `~/steward/.env` set `STEWARD_BIND=0.0.0.0`, then `./steward start` and open `http://<your-computer's-LAN-IP>:8080`;
+- anywhere, privately: a private network such as Tailscale, and open the address it gives your computer.
+
+Steward uses whatever address you open it at for sign-ins and links, so there's nothing else to set.
 
 **Things to know when running on a laptop.** Rituals and nudges only happen while it's awake and
 Docker is running (Docker Desktop can start at login). **Sign in with Google** comes straight back to
@@ -85,17 +87,37 @@ and leave the AWS keys empty in the AI model settings.
 
 Outbound: your AI provider, Telegram, WhatsApp, Google and any other service you connect, over HTTPS.
 
-### Behind an existing reverse proxy
+### Behind your own reverse proxy (nginx, Caddy, Traefik…)
 
-Already run Caddy, Traefik, nginx or a platform router? Skip `--domain` and tell Steward its public address:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh -s -- --url https://steward.example.com
-```
+Already run Caddy, Traefik, nginx or a platform router? Install normally (the plain local install
+is fine, or skip `--domain` on a server) and point the proxy at Steward. **Nothing to set:** Steward
+works out its address from the browser, so sign-in links, Google and connected-app sign-ins use the
+domain you open it at. This also works if you added the proxy after installing.
 
 Point the proxy at `http://127.0.0.1:8080` (if the proxy runs in Docker or on another machine, set
-`STEWARD_BIND=0.0.0.0` in `.env` and firewall the port). Keep streaming responses unbuffered: the
-dashboard's live updates use server-sent events on `/api/events`.
+`STEWARD_BIND=0.0.0.0` in `.env` and firewall the port). Forward the host and scheme, and keep
+streaming responses unbuffered: the dashboard's live updates use server-sent events on `/api/events`
+(no WebSockets).
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name steward.example.com;
+    # ssl_certificate / ssl_certificate_key as usual
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;          # live updates (server-sent events)
+        proxy_read_timeout 1h;
+        client_max_body_size 30m;     # photos in chat (up to 4 × 5 MB)
+    }
+}
+```
 
 ```caddy
 steward.example.com {
@@ -103,16 +125,17 @@ steward.example.com {
 }
 ```
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_buffering off;          # live updates (server-sent events)
-    proxy_read_timeout 1h;
-    client_max_body_size 30m;     # photos in chat (up to 4 × 5 MB)
-}
-```
+Caddy and Traefik forward the host and scheme by default.
+
+- **Your own Google client:** register `https://steward.example.com/connectors/google/callback` (your
+  address + `/connectors/google/callback`) as its redirect URI. The Google card shows the exact URI
+  for the address you have open. The built-in **Sign in with Google** needs nothing: through a domain
+  it ends on a `127.0.0.1` page whose address you paste into the card.
+- **Sign-in links in Telegram/WhatsApp** use the address you last opened the dashboard at. The very
+  first link (printed at install) points at `http://localhost:8080`; on another machine, replace that
+  part with your address.
+- **Fixing one address** (optional): Settings → General → Public address, or `PUBLIC_URL=https://steward.example.com`
+  in `.env` (`--url` with the installer). Then every link and sign-in uses it, wherever you open Steward.
 
 ## Updating
 
@@ -197,7 +220,7 @@ uses its own database volume, so the two never mix. Once you're happy, the old d
 
 [`deploy/compose.yml`](../deploy/compose.yml) is a self-contained Compose file (no build, no
 checkout) for Portainer, Coolify, Dokploy, CapRover, Unraid or plain `docker compose`. Set
-`APP_SECRET`, `POSTGRES_PASSWORD` and `PUBLIC_URL` (reference: [install.md](install.md#environment)),
+`APP_SECRET` and `POSTGRES_PASSWORD` (`PUBLIC_URL` is optional; reference: [install.md](install.md#environment)),
 start it, and get a sign-in link with
 `docker compose exec server node --import tsx apps/server/src/cli/login-link.ts`. Put your proxy in
 front of port 8080 for HTTPS. Images are `ghcr.io/sujallchaudhary/steward:<tag>` for linux/amd64 and linux/arm64.

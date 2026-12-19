@@ -33,7 +33,8 @@ afterAll(() => close());
 
 async function login(): Promise<string> {
   const link = await createLoginLink(db, "https://steward.example.com", NOW);
-  const res = await app.request(link.replace("https://steward.example.com", ""));
+  // Behind a TLS-terminating proxy: the cookie is Secure because the browser used https.
+  const res = await app.request(link.replace("https://steward.example.com", ""), { headers: { host: "steward.example.com", "x-forwarded-proto": "https" } });
   expect(res.status).toBe(302);
   const cookie = res.headers.get("set-cookie") ?? "";
   expect(cookie).toMatch(/HttpOnly/i);

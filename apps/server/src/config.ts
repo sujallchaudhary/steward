@@ -1,7 +1,8 @@
 /**
  * Runtime configuration managed from the dashboard.
  *
- * Only bootstrap settings stay in the environment (DATABASE_URL, APP_SECRET, PUBLIC_URL, PORT).
+ * Only bootstrap settings stay in the environment (DATABASE_URL, APP_SECRET, PORT; PUBLIC_URL is
+ * optional and doubles as the `server.publicUrl` override, see public-url.ts).
  * Everything else (Telegram, Claude provider and keys, embeddings, Google OAuth client, Nace,
  * spending caps) lives here: encrypted in the `integrations` table with APP_SECRET and applied
  * without a restart (listeners rebuild the affected client).
@@ -22,6 +23,7 @@ import {
 import { z } from "zod";
 import type { IntegrationStore, Provider } from "./integrations/store.ts";
 import { playlistIdFrom } from "./integrations/youtube-feed.ts";
+import { isLoopbackUrl, parseOrigin } from "./public-url.ts";
 
 export type FieldType = "text" | "secret" | "select" | "number";
 export type FieldValue = string | number;
@@ -34,6 +36,8 @@ export interface FieldDef {
   env: string;
   /** Extra environment variables read as fallbacks (not shown). */
   envAliases?: string[];
+  /** Environment values that don't count (don't override or lock), e.g. the installer's old localhost PUBLIC_URL. */
+  envIgnore?: (raw: string) => boolean;
   default?: FieldValue;
   options?: Array<{ value: string; label: string }>;
   placeholder?: string;
@@ -118,6 +122,24 @@ const voiceKeyFields: FieldDef[] = Object.entries(VOICE_KEY_FIELD).map(([id, key
 });
 
 export const SECTIONS = {
+  // ---- Where Steward is reached (public-url.ts). Empty = worked out from the browser's address. ----
+  server: [
+    {
+      key: "publicUrl",
+      label: "Public address (optional)",
+      type: "text",
+      env: "PUBLIC_URL",
+      envIgnore: isLoopbackUrl,
+      placeholder: "https://steward.example.com",
+      help: "Leave empty: Steward uses the address you open it at, including a domain behind your own reverse proxy. Set it only if sign-in links sent in chat or OAuth redirects should always use one address.",
+      schema: z
+        .string()
+        .trim()
+        .max(300)
+        .refine((v) => parseOrigin(v) !== null, "enter just the address, like https://steward.example.com (http or https, no path)")
+        .transform((v) => parseOrigin(v)!),
+    },
+  ],
   telegram: [
     {
       key: "botToken",
@@ -574,6 +596,7 @@ export type Section = keyof typeof SECTIONS;
 export const SECTION_IDS = Object.keys(SECTIONS) as Section[];
 
 export interface SectionValues {
+  server: { publicUrl?: string };
   telegram: { botToken?: string; chatId?: number };
   claude: {
     provider: "anthropic" | "bedrock" | "openai" | "google" | "openrouter" | "ollama" | "openai-compatible";
@@ -680,7 +703,7 @@ export class RuntimeConfig {
   }
 
   private fromEnv(d: FieldDef): FieldValue | undefined {
-    const raw = [d.env, ...(d.envAliases ?? [])].map((k) => this.env[k]).find((v) => v !== undefined);
+    const raw = [d.env, ...(d.envAliases ?? [])].map((k) => this.env[k]).find((v) => v !== undefined && !d.envIgnore?.(v));
     if (raw === undefined) return undefined;
     if (d.type !== "number") return raw;
     const n = Number(raw);

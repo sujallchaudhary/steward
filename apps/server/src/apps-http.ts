@@ -38,7 +38,8 @@ export interface AppsHttpDeps {
   db: DB;
   apps: AppsClient;
   config?: RuntimeConfig;
-  publicUrl: string;
+  /** Steward's address for this request (publicUrl.forRequest): webhook URLs and OAuth redirects. */
+  publicUrl: (c: Context) => string;
   now: () => Date;
   onChange?: () => void;
 }
@@ -109,7 +110,7 @@ export function appsApi(deps: AppsHttpDeps) {
     const direct = directNames(rows).size;
     return { reachable, direct, viaSearch: reachable - direct };
   };
-  const view = async (c: McpConnection) => connectionView(c, deps.publicUrl, directNames(await listAppConnections(deps.db)));
+  const view = async (c: McpConnection, ctx: Context) => connectionView(c, deps.publicUrl(ctx), directNames(await listAppConnections(deps.db)));
 
   app.onError((err, c) => {
     if (err instanceof BadRequest || err instanceof AppsError) return c.json({ error: err.message }, 400);
@@ -132,7 +133,7 @@ export function appsApi(deps: AppsHttpDeps) {
     const rows = await listAppConnections(deps.db);
     const direct = directNames(rows);
     const r = reach(rows);
-    return c.json({ connections: rows.map((row) => connectionView(row, deps.publicUrl, direct)), settings: settings(), exposedTools: r.reachable, reach: r });
+    return c.json({ connections: rows.map((row) => connectionView(row, deps.publicUrl(c), direct)), settings: settings(), exposedTools: r.reachable, reach: r });
   });
 
   app.put("/settings", async (c) => {
@@ -174,9 +175,9 @@ export function appsApi(deps: AppsHttpDeps) {
       deps.now(),
     );
     // OAuth apps need a sign-in before anything can be listed: the dashboard starts it next.
-    if (row.authKind === "oauth") return c.json(changed(await view(row)), 201);
+    if (row.authKind === "oauth") return c.json(changed(await view(row, c)), 201);
     // First discovery right away; a failure is stored on the row, not an error for the request.
-    return c.json(changed(await view(await deps.apps.discover(row.id))), 201);
+    return c.json(changed(await view(await deps.apps.discover(row.id), c)), 201);
   });
 
   app.patch("/:id", async (c) => {
@@ -227,7 +228,7 @@ export function appsApi(deps: AppsHttpDeps) {
       }
     }
     if (authKind === "header" && !(b.authHeader !== undefined ? b.authHeader : cur.authHeader)) throw new BadRequest("Enter the header name.");
-    return c.json(changed(await view(await updateAppConnection(deps.db, cur.id, patch, deps.now()))));
+    return c.json(changed(await view(await updateAppConnection(deps.db, cur.id, patch, deps.now()), c)));
   });
 
   app.delete("/:id", async (c) => {
@@ -238,19 +239,20 @@ export function appsApi(deps: AppsHttpDeps) {
 
   const discover = async (c: Context) => {
     const cur = await getAppConnection(deps.db, c.req.param("id")!);
-    return c.json(changed(await view(await deps.apps.discover(cur.id))));
+    return c.json(changed(await view(await deps.apps.discover(cur.id), c)));
   };
   app.post("/:id/test", discover);
   app.post("/:id/refresh", discover);
 
   app.post("/:id/oauth/start", async (c) => {
     const cur = await getAppConnection(deps.db, c.req.param("id"));
-    const r = await deps.apps.startSignIn(cur.id);
-    return c.json(r.url ? { url: r.url, redirectUri: deps.apps.oauthRedirectUrl() } : changed({ connected: true, connection: await view(r.connection) }));
+    const redirectUri = deps.apps.oauthRedirectUrl(deps.publicUrl(c));
+    const r = await deps.apps.startSignIn(cur.id, redirectUri);
+    return c.json(r.url ? { url: r.url, redirectUri } : changed({ connected: true, connection: await view(r.connection, c) }));
   });
   app.post("/:id/oauth/sign-out", async (c) => {
     const cur = await getAppConnection(deps.db, c.req.param("id"));
-    return c.json(changed(await view(await deps.apps.signOut(cur.id))));
+    return c.json(changed(await view(await deps.apps.signOut(cur.id), c)));
   });
   return app;
 }

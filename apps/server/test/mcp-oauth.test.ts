@@ -250,3 +250,64 @@ describe("connected apps: OAuth sign-in", () => {
     expect(changed.oauth).toMatchObject({ signedIn: false, clientId: "other-client" });
   });
 });
+
+describe("connected apps: OAuth redirect follows the address the dashboard is open at", () => {
+  const LOCAL = "http://localhost:8080";
+  const DOMAIN = "https://steward.sujal.info";
+  let detectApp: ReturnType<typeof createHttpApp>;
+  let detectCookie: string;
+  beforeAll(async () => {
+    const store = new IntegrationStore(db, SECRET);
+    // A local install (PUBLIC_URL left at localhost) behind the user's own nginx with a domain.
+    const detectApps = createAppsClient({ db, secret: SECRET, maxTools: () => 30, fetch: fakeFetch, resolve, now: () => now, publicUrl: LOCAL });
+    detectApp = createHttpApp({
+      db,
+      env: { APP_SECRET: SECRET, PUBLIC_URL: LOCAL },
+      config: await RuntimeConfig.load(store, { PUBLIC_URL: LOCAL }),
+      store,
+      google: { publicUrl: LOCAL },
+      log: pino({ level: "silent" }),
+      apps: detectApps,
+      now: () => now,
+    });
+    const link = await createLoginLink(db, LOCAL, now);
+    detectCookie = ((await detectApp.request(link.replace(LOCAL, ""))).headers.get("set-cookie") ?? "").split(";")[0]!;
+  });
+  const req = (method: string, path: string, origin: string, body?: unknown) =>
+    detectApp.request(path, {
+      method,
+      headers: { cookie: detectCookie, origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+  it("signs in with the domain's callback and repeats it in the token exchange; re-registers for another address", async () => {
+    const created = (await (await req("POST", "/api/mcp-connections", DOMAIN, { name: "Docs", url: MCP_URL, authKind: "oauth" })).json()) as View & {
+      events: { webhookUrl: string | null };
+    };
+    expect(created.events.webhookUrl).toBe(`${DOMAIN}/mcp-events/${created.id}`);
+    const regsBefore = oauth.registrations;
+
+    const started = (await (await req("POST", `/api/mcp-connections/${created.id}/oauth/start`, DOMAIN)).json()) as { url: string; redirectUri: string };
+    const start = new URL(started.url);
+    expect(started.redirectUri).toBe(`${DOMAIN}/connectors/mcp/callback`);
+    expect(start.searchParams.get("redirect_uri")).toBe(`${DOMAIN}/connectors/mcp/callback`);
+    expect(oauth.registrations).toBe(regsBefore + 1);
+    oauth.challenge = start.searchParams.get("code_challenge") ?? "";
+    // The app sends the browser back (cross-site navigation: no Origin, Host as nginx forwards it).
+    const back = await detectApp.request(`/connectors/mcp/callback?code=good-code&state=${encodeURIComponent(start.searchParams.get("state")!)}`, {
+      headers: { cookie: detectCookie, host: "steward.sujal.info", "x-forwarded-proto": "https" },
+    });
+    expect(back.headers.get("location")).toBe("/connectors?app_connected=Docs");
+    expect(oauth.lastTokenRequest?.get("redirect_uri")).toBe(`${DOMAIN}/connectors/mcp/callback`);
+
+    // Same address again: the registration and the tokens are reused.
+    expect(await (await req("POST", `/api/mcp-connections/${created.id}/oauth/start`, DOMAIN)).json()).toMatchObject({ connected: true });
+    expect(oauth.registrations).toBe(regsBefore + 1);
+
+    // Opened at localhost instead: the client registered for the domain can't use this redirect.
+    const local = (await (await req("POST", `/api/mcp-connections/${created.id}/oauth/start`, LOCAL)).json()) as { url: string; redirectUri: string };
+    expect(local.redirectUri).toBe(`${LOCAL}/connectors/mcp/callback`);
+    expect(new URL(local.url).searchParams.get("redirect_uri")).toBe(`${LOCAL}/connectors/mcp/callback`);
+    expect(oauth.registrations).toBe(regsBefore + 2);
+  });
+});

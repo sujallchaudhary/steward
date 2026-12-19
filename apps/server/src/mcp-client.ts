@@ -75,8 +75,11 @@ export interface AppsClientDeps {
   maxTools: () => number;
   /** Webhook receiver switch (config apps.events), read at use time. */
   eventsEnabled?: () => boolean;
-  /** PUBLIC_URL: OAuth sign-ins come back to `${publicUrl}/connectors/mcp/callback`. */
-  publicUrl?: string;
+  /**
+   * Steward's address without a request (publicUrl.forBackground). Sign-ins started from the dashboard
+   * pass the address of that request instead; either way they come back to `<address>/connectors/mcp/callback`.
+   */
+  publicUrl?: string | (() => string);
   /** Tests: the HTTP layer (defaults to a public-only fetch, or plain fetch for local-network connections). */
   fetch?: FetchLike;
   /** Tests: DNS lookup. */
@@ -259,7 +262,7 @@ export function oauthFriendly(err: unknown): string {
   }
   if (/invalid_grant/i.test(msg)) return "The app refused the sign-in code (it may have expired). Try signing in again.";
   if (/invalid_client|unauthorized_client/i.test(msg)) return "The app refused Steward's client. Check the client ID and secret, or remove them to use automatic registration.";
-  if (/redirect_uri/i.test(msg)) return `The app refused the return address. Allow ${OAUTH_CALLBACK_PATH} on your PUBLIC_URL in the app's OAuth settings.`;
+  if (/redirect_uri/i.test(msg)) return `The app refused the return address. Allow ${OAUTH_CALLBACK_PATH} on the address you open Steward at in the app's OAuth settings.`;
   if (/metadata|well-known|404/i.test(msg)) return "Couldn't find this app's sign-in server. It may not support OAuth for MCP; try a token instead.";
   if (/EBLOCKED|private address/i.test(msg)) return "Blocked: the sign-in server resolves to a private network address.";
   return `Sign-in failed: ${msg.slice(0, 240)}`;
@@ -279,8 +282,19 @@ export function createAppsClient(deps: AppsClientDeps) {
   }
 
   const fetchFor = (c: McpConnection): FetchLike | undefined => deps.fetch ?? (c.allowLocalNetwork ? undefined : publicOnlyFetch);
-  const redirectUrl = () => `${(deps.publicUrl ?? "http://localhost:8080").replace(/\/$/, "")}${OAUTH_CALLBACK_PATH}`;
-  const oauthProvider = (c: McpConnection) => new ConnectionOAuthProvider(deps.db, deps.secret, c, redirectUrl(), now);
+  const background = () => (typeof deps.publicUrl === "function" ? deps.publicUrl() : deps.publicUrl) ?? "http://localhost:8080";
+  /** The OAuth redirect for `base` (the address of the request that starts the sign-in), else the background address. */
+  const redirectUrl = (base?: string) => `${(base ?? background()).replace(/\/$/, "")}${OAUTH_CALLBACK_PATH}`;
+  /** Provider for a connection: `redirect` for a new sign-in, else the redirect of its latest sign-in (the exchange must repeat it). */
+  const oauthProvider = (c: McpConnection, redirect?: string) => {
+    let last: string | undefined;
+    try {
+      last = readOAuthState(deps.secret, c).redirect;
+    } catch {
+      /* undecryptable state: start fresh */
+    }
+    return new ConnectionOAuthProvider(deps.db, deps.secret, c, redirect ?? last ?? redirectUrl(), now);
+  };
   const signInAgain = (c: McpConnection) => new AppsError(`Sign in to ${c.name} again: Connectors → Connected apps → Sign in.`);
 
   /** Connections that only answered the legacy HTTP+SSE transport last time (tried first next time). */
@@ -499,12 +513,14 @@ export function createAppsClient(deps: AppsClientDeps) {
   /**
    * Start an OAuth sign-in: discovery, client registration if needed, PKCE. Returns the app's sign-in
    * URL for the browser, or `null` when stored tokens already work (then the tools are refreshed).
+   * `redirect`: the callback on the address the owner is using (oauthRedirectUrl(publicUrl.forRequest(c))).
    */
-  async function startSignIn(id: string): Promise<{ url: string | null; connection: McpConnection }> {
+  async function startSignIn(id: string, redirect: string = redirectUrl()): Promise<{ url: string | null; connection: McpConnection }> {
     const c = await getAppConnection(deps.db, id);
     if (c.authKind !== "oauth") throw new AppsError(`${c.name} doesn't use OAuth sign-in.`);
     const url = await assertAppUrl(c.url, c.allowLocalNetwork, resolve);
-    const provider = oauthProvider(c);
+    const provider = oauthProvider(c, redirect);
+    await provider.forgetClientForOtherRedirect();
     let result: Awaited<ReturnType<typeof auth>>;
     try {
       result = await auth(provider, { serverUrl: url, ...(c.oauthScope && { scope: c.oauthScope }), fetchFn: fetchFor(c) });

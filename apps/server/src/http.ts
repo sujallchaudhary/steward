@@ -184,6 +184,7 @@ import { type SemanticIndexer, describeVoice, mountAiModelRoutes } from "./ai-mo
 import type { KeySource } from "./integrations/key-source.ts";
 import { ModelsError, type ModelsManager } from "./model-connections.ts";
 import { modelsApi } from "./models-http.ts";
+import { PublicUrl, type RequestLike, explicitAddress, requestOrigin } from "./public-url.ts";
 
 /** Live state of the parts the dashboard can reconfigure. */
 export interface SystemStatus {
@@ -249,6 +250,8 @@ export interface HttpDeps {
   semanticIndexer?: SemanticIndexer;
   /** Model connections, selection and decision model (/api/models). */
   models?: ModelsManager;
+  /** Steward's public address (public-url.ts). Absent: built from config / PUBLIC_URL, memory only. */
+  publicUrl?: PublicUrl;
   now?: () => Date;
 }
 
@@ -269,8 +272,18 @@ export async function createLoginLink(db: DB, publicUrl: string, now = new Date(
   return `${publicUrl.replace(/\/$/, "")}/auth/callback?token=${token}`;
 }
 
-/** Status of every connector, as shown on the Connectors page (and told by Steward when asked). */
-export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system" | "keySource">, at: Date) {
+/**
+ * Status of every connector, as shown on the Connectors page (and told by Steward when asked).
+ * `request`: the dashboard request being answered, so the Google redirect URI shown is the one this
+ * browser's sign-in will use; without it (chat tools, MCP), the background address.
+ */
+export async function connectorList(
+  deps: Pick<HttpDeps, "db" | "env" | "store" | "google" | "config" | "system" | "keySource" | "publicUrl">,
+  at: Date,
+  opts: { request?: RequestLike } = {},
+) {
+  const explicitUrl = deps.publicUrl?.explicit() ?? null;
+  const origin = opts.request ? (deps.publicUrl?.forRequest(opts.request) ?? requestOrigin(opts.request) ?? undefined) : undefined;
   const google = await deps.store.get("google");
   const gClient = selectedGoogleClient(deps.google);
   // Refresh tokens are bound to the client that issued them: after switching own ↔ shared, sign in again.
@@ -343,7 +356,9 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
         clientKind: gClient?.kind ?? null,
         sharedAvailable: Boolean(deps.google.shared),
         ownLockedByEnv: Boolean(deps.config && (deps.config.isEnvLocked("google", "clientId") || deps.config.isEnvLocked("google", "clientSecret"))),
-        redirectUri: webRedirectUri(deps.google),
+        redirectUri: webRedirectUri(deps.google, origin),
+        /** Set when an explicit address (PUBLIC_URL or Settings → General) decides the redirect, not the browser's address. */
+        publicUrl: explicitUrl ? { url: explicitUrl.url, source: explicitUrl.source } : null,
       },
     },
     {
@@ -478,7 +493,8 @@ export async function connectorList(deps: Pick<HttpDeps, "db" | "env" | "store" 
 export function createHttpApp(deps: HttpDeps) {
   const app = new Hono();
   const now = deps.now ?? (() => new Date());
-  const secure = deps.env.PUBLIC_URL.startsWith("https://");
+  const publicUrl = deps.publicUrl ?? new PublicUrl({ explicit: explicitAddress(deps.config, deps.env.PUBLIC_URL), fallback: deps.env.PUBLIC_URL });
+  const listDeps = { ...deps, publicUrl };
   const secret = deps.env.APP_SECRET;
   const limits = () => deps.config?.limits() ?? { dailyBudgetUsd: 2, proactiveBudgetUsd: 0.5 };
   const googleSignIns = new GoogleSignIns();
@@ -490,7 +506,14 @@ export function createHttpApp(deps: HttpDeps) {
   };
   const requireAuth: MiddlewareHandler = async (c, next) => {
     if (!authed(c)) return c.json({ error: "unauthorized", hint: LOGIN_HINT }, 401);
+    // Only the owner's own requests teach Steward its address (never unauthenticated ones: Host poisoning).
+    void publicUrl.observe(c);
     await next();
+  };
+  /** Where a Google sign-in started from this (owner) request goes back to: own client → `origin`, shared client → direct when `requestHost` is localhost. */
+  const signInPlace = (c: Context) => {
+    const seen = requestOrigin(c);
+    return { origin: publicUrl.forRequest(c), requestHost: seen ? new URL(seen).host : c.req.header("host") };
   };
   const body = async <S extends z.ZodType>(c: Context, schema: S): Promise<z.infer<S>> => {
     const parsed = schema.safeParse(await c.req.json().catch(() => ({})));
@@ -531,7 +554,7 @@ export function createHttpApp(deps: HttpDeps) {
     setCookie(c, SESSION, sign(secret, "owner", SESSION_TTL, at.getTime()), {
       httpOnly: true,
       sameSite: "Lax",
-      secure,
+      secure: publicUrl.secure(c),
       path: "/",
       maxAge: SESSION_TTL / 1000,
     });
@@ -925,7 +948,7 @@ export function createHttpApp(deps: HttpDeps) {
       z.object({ name: z.string().min(1).max(60), kind: z.enum(["mac", "ios", "mcp"]), scope: z.enum(["read", "full"]).default("full") }),
     );
     const { device, token } = await createDevice(deps.db, name, kind, kind === "mcp" ? scope : "full");
-    const base = deps.env.PUBLIC_URL.replace(/\/$/, "");
+    const base = publicUrl.forRequest(c);
     return c.json(
       {
         id: device.id,
@@ -1251,8 +1274,20 @@ export function createHttpApp(deps: HttpDeps) {
   });
 
   // ---------- Connectors ----------
-  api.get("/connectors", async (c) => c.json(await connectorList(deps, now())));
-  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(deps, now()), ...(deps.models && { aiReady: () => deps.models!.ready() }) });
+  api.get("/connectors", async (c) => c.json(await connectorList(listDeps, now(), { request: c })));
+  // Settings → General → Public address: what's detected for this browser and what was used last.
+  api.get("/public-url", (c) => {
+    const explicit = publicUrl.explicit();
+    return c.json({
+      explicit: explicit?.url ?? null,
+      source: explicit?.source ?? null,
+      detected: requestOrigin(c),
+      lastSeen: publicUrl.lastSeen(),
+      effective: publicUrl.forRequest(c),
+      background: publicUrl.forBackground(),
+    });
+  });
+  mountSetupRoutes(api, { db: deps.db, now, connectors: () => connectorList(listDeps, now()), ...(deps.models && { aiReady: () => deps.models!.ready() }) });
   if (deps.updates) mountUpdateRoutes(api, { updates: deps.updates });
   if (deps.models) {
     const models = deps.models;
@@ -1347,7 +1382,7 @@ export function createHttpApp(deps: HttpDeps) {
   api.post("/connectors/google/sign-in", async (c) => {
     const { write } = await body(c, z.object({ write: z.boolean().optional() }));
     try {
-      const s = beginGoogleSignIn(deps.google, googleSignIns, { write, requestHost: c.req.header("host"), nowMs: now().getTime() });
+      const s = beginGoogleSignIn(deps.google, googleSignIns, { write, ...signInPlace(c), nowMs: now().getTime() });
       return c.json({ url: s.url, mode: s.mode });
     } catch (err) {
       throw new HttpError(400, err instanceof Error ? err.message : String(err));
@@ -1376,7 +1411,7 @@ export function createHttpApp(deps: HttpDeps) {
   );
 
   if (deps.apps) {
-    const appsDeps = { db: deps.db, apps: deps.apps, config: deps.config, publicUrl: deps.env.PUBLIC_URL, now, onChange: () => deps.bus?.emit("all") };
+    const appsDeps = { db: deps.db, apps: deps.apps, config: deps.config, publicUrl: (c: RequestLike) => publicUrl.forRequest(c), now, onChange: () => deps.bus?.emit("all") };
     api.route("/mcp-connections", appsApi({ ...appsDeps, onChange: undefined })); // the api middleware already emits
     app.route("/mcp-events", appEventsWebhook(appsDeps));
   }
@@ -1393,18 +1428,19 @@ export function createHttpApp(deps: HttpDeps) {
             return `${r.duplicate ? "Already saved" : "Saved"}: "${r.item.title ?? url}" → ${r.item.status ?? "saved"}`;
           }
         : undefined,
-      ops: { limits: deps.config ? () => deps.config!.limits() : undefined, connections: () => connectorList(deps, now()) },
+      ops: { limits: deps.config ? () => deps.config!.limits() : undefined, connections: () => connectorList(listDeps, now()) },
       onChange: () => deps.bus?.emit("all"),
     }),
   );
   app.route("/ingest", createIngestApp({ db: deps.db, log: deps.log, now, onWake: deps.onWake, onChange: () => deps.bus?.emit("activity") }));
 
-  // Google sign-in. Own (Web) client: redirect to PUBLIC_URL's callback. Shared (Desktop) client: PKCE +
+  // Google sign-in. Own (Web) client: redirect to the callback on the address the owner is using
+  // (publicUrl.forRequest; the exact redirect is kept with the state). Shared (Desktop) client: PKCE +
   // loopback redirect, landing here directly when the dashboard runs on this machine, otherwise pasted
   // back into the dashboard (POST /api/connectors/google/finish). Every `state` is single use, 15 min.
   app.get("/connectors/google/start", requireAuth, (c) => {
     try {
-      const s = beginGoogleSignIn(deps.google, googleSignIns, { write: c.req.query("write") === "1", requestHost: c.req.header("host"), nowMs: now().getTime() });
+      const s = beginGoogleSignIn(deps.google, googleSignIns, { write: c.req.query("write") === "1", ...signInPlace(c), nowMs: now().getTime() });
       // The paste flow needs the dashboard open: start it from the Google card there.
       return c.redirect(s.mode === "paste" ? "/connectors?open=google" : s.url);
     } catch (err) {

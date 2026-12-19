@@ -12,6 +12,7 @@ import { ReflectiveSettings } from "../components/Reflective.tsx";
 import { PeopleSettings } from "../components/PeopleSettings.tsx";
 import { WorkHours } from "../components/WorkHours.tsx";
 import { UpdatesSettings } from "../components/Updates.tsx";
+import { PublicAddressSettings } from "../components/PublicAddress.tsx";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -192,6 +193,8 @@ export function Settings() {
               </SettingField>
             </Grid>
           </SettingsCard>
+
+          <PublicAddressSettings id="address" />
 
           <SettingsCard id="rhythm" title="Daily rhythm" description="When your day starts and ends, and when Steward sends its morning brief and evening check-out." footer="Ritual times take effect within 15 minutes of saving.">
             <Grid>

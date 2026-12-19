@@ -47,7 +47,7 @@ if [ ! -f .env ]; then
 # Back up APP_SECRET: saved credentials can't be decrypted without it.
 APP_SECRET=$(random_b64)
 POSTGRES_PASSWORD=$PG
-PUBLIC_URL=http://localhost:8080
+# PUBLIC_URL isn't needed: Steward uses the address you open it at. Set it only to fix one address.
 # For running the server outside Docker (npm run dev) against the Docker Postgres:
 DATABASE_URL=postgres://steward:$PG@localhost:5432/steward
 STEWARD_MODE=local
@@ -78,7 +78,8 @@ until ./scripts/compose.sh exec -T server node -e "fetch('http://localhost:8080/
 done
 printf ' ok\n'
 
-URL="$(grep '^PUBLIC_URL=' .env | cut -d= -f2-)"
+URL="$(grep '^PUBLIC_URL=' .env | cut -d= -f2- || true)"
+[ -n "$URL" ] || URL=http://localhost:8080
 LINK="$(./scripts/compose.sh exec -T server node --import tsx apps/server/src/cli/login-link.ts </dev/null | tail -n 1)"
 say ""
 say "Steward is running at $URL"

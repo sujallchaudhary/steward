@@ -1,6 +1,7 @@
 /**
  * Google Calendar connector: OAuth sign-in + windowed polling sync.
- * Two client types (see google-client.ts): the user's own Web client (redirect to PUBLIC_URL) or the
+ * Two client types (see google-client.ts): the user's own Web client (redirect to Steward's public
+ * address, public-url.ts) or the
  * project's shared Desktop client (Authorization Code + PKCE, loopback redirect).
  * Token refresh / invalid_grant handling follows nspady/google-calendar-mcp (MIT).
  */
@@ -35,6 +36,7 @@ export interface GoogleConfig {
   clientSecret?: string;
   /** The project's shared Desktop-app client, when this build has one (google-client.ts). */
   shared?: GoogleClientCreds | null;
+  /** Steward's address when there's no request (public-url.ts `forBackground`); requests pass their own. */
   publicUrl: string;
   /** Steward's own port: the loopback redirect for the shared client when the dashboard is elsewhere. */
   port?: number;
@@ -49,7 +51,8 @@ interface GoogleCredentials {
 /** The client Steward signs in with now: the user's own wins over the shared one. */
 export const selectedGoogleClient = (c: GoogleConfig): SelectedGoogleClient | null => selectGoogleClient(c, c.shared);
 export const googleConfigured = (c: GoogleConfig) => selectedGoogleClient(c) !== null;
-export const webRedirectUri = (c: GoogleConfig) => `${c.publicUrl.replace(/\/$/, "")}${CALLBACK_PATH}`;
+/** The own client's redirect URI: `origin` (the address of the request, publicUrl.forRequest) or the background address. */
+export const webRedirectUri = (c: GoogleConfig, origin?: string) => `${(origin ?? c.publicUrl).replace(/\/$/, "")}${CALLBACK_PATH}`;
 
 function oauthFor(sel: SelectedGoogleClient, redirectUri?: string): OAuth2Client {
   return new OAuth2Client({ clientId: sel.clientId, clientSecret: sel.clientSecret, redirectUri });
@@ -69,21 +72,23 @@ export function googleTokenMatches(c: GoogleConfig, integ: Pick<Integration, "me
 export type SignInMode = "redirect" | "direct" | "paste";
 
 /**
- * Start a sign-in. Own (Web) client: redirect to PUBLIC_URL's callback. Shared (Desktop) client: PKCE
- * and a loopback redirect; "direct" when the dashboard runs on this machine (the callback reaches the
- * server), "paste" otherwise (the user pastes the address the browser ends on).
+ * Start a sign-in. Own (Web) client: redirect to `origin`'s callback (the address the owner is using,
+ * publicUrl.forRequest); the exact redirect is kept in the single-use state for the token exchange.
+ * Shared (Desktop) client: PKCE and a loopback redirect; "direct" when the dashboard runs on this
+ * machine (`requestHost`, from requestOrigin, is localhost), "paste" otherwise (the user pastes the
+ * address the browser ends on).
  */
 export function beginGoogleSignIn(
   c: GoogleConfig,
   signIns: GoogleSignIns,
-  opts: { write?: boolean; requestHost?: string; nowMs: number },
+  opts: { write?: boolean; requestHost?: string; origin?: string; nowMs: number },
 ): { url: string; mode: SignInMode; redirectUri: string; state: string } {
   const sel = requireClient(c);
   const write = Boolean(opts.write);
   const scope = write ? [...GOOGLE_SCOPES, CALENDAR_WRITE_SCOPE] : GOOGLE_SCOPES;
   const common = { access_type: "offline", prompt: "consent", scope, include_granted_scopes: true } as const; // consent: always a refresh token
   if (sel.kind === "own") {
-    const redirectUri = webRedirectUri(c);
+    const redirectUri = webRedirectUri(c, opts.origin);
     const p = signIns.start({ kind: "own", clientId: sel.clientId, redirectUri, write }, opts.nowMs);
     return { url: oauthFor(sel, redirectUri).generateAuthUrl({ ...common, state: p.state }), mode: "redirect", redirectUri, state: p.state };
   }

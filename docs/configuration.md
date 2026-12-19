@@ -21,7 +21,7 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 | `APP_SECRET` | (none, required) | At least 32 characters (`openssl rand -base64 32`). Encrypts dashboard credentials and signs sessions. **Never change it** on an existing install: saved credentials can't be decrypted without it. |
 | `DATABASE_URL` | (required) | Postgres 16 with pgvector. Docker Compose sets it for the server container from `POSTGRES_PASSWORD`. |
 | `POSTGRES_PASSWORD` | `steward` in compose | Used by Docker Compose for both Postgres and the server. `setup.sh` generates a random one. |
-| `PUBLIC_URL` | `http://localhost:8080` | Where the dashboard is reachable: used in sign-in links and the Google OAuth redirect. Set it to your LAN address, private-network address or `https://` domain as needed. |
+| `PUBLIC_URL` | unset (detected) | Optional. Steward uses the address you open the dashboard at (from the browser's `Origin`, or `X-Forwarded-Proto`/`X-Forwarded-Host`/`Host` behind a proxy) for OAuth redirects, and the address you last used for sign-in links sent in chat. Set it only to fix one address; it then locks Settings → General → Public address. A `localhost` value (older installs wrote one) is only a fallback and doesn't lock anything. |
 | `PORT` | `8080` | Port the server listens on inside its container or process. |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`. |
 | `STEWARD_MODE` | `local` | Written by `setup.sh`: `local` or `cloud`. |
@@ -36,6 +36,12 @@ The installer (`~/steward/.env`, see [install.md](install.md#environment)) and `
 | `BACKUP_KEEP_DAYS` | `14` | How long `scripts/backup.sh` keeps local backups. |
 
 ## Dashboard settings and their environment overrides
+
+### Public address (Settings → General → Public address)
+
+| Field | Env override | Notes |
+|---|---|---|
+| Public address (optional) | `PUBLIC_URL` | Leave empty. Steward detects its address from the browser, including a domain behind your own reverse proxy, and remembers the one you last used (from signed-in requests only) for links sent in chat. Set it (`https://steward.example.com`, no path) to use one address everywhere. The card shows what's detected now and what was used last. A `localhost` `PUBLIC_URL` doesn't lock it. |
 
 ### Telegram (Connectors → Telegram)
 
@@ -97,7 +103,7 @@ Optional, under **Advanced: use your own Google Cloud client** (required when th
 | OAuth client ID | `GOOGLE_CLIENT_ID` | Google Cloud console → Credentials → OAuth client (Web application). Ends in `.apps.googleusercontent.com`. |
 | OAuth client secret | `GOOGLE_CLIENT_SECRET` | Secret. |
 
-With your own client, register the redirect URI shown on the card (`<PUBLIC_URL>/connectors/google/callback`) and publish the OAuth consent screen ("In production"), or Google expires refresh tokens after 7 days. Your own client wins over the built-in one; a sign-in is tied to the client that made it, so switching between them asks you to sign in again. Sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. After connecting, **Choose calendars** picks which calendars count.
+With your own client, register the redirect URI shown on the card (`<the address you open Steward at>/connectors/google/callback`, or `<PUBLIC_URL>/…` when an address is fixed) and publish the OAuth consent screen ("In production"), or Google expires refresh tokens after 7 days. Your own client wins over the built-in one; a sign-in is tied to the client that made it, so switching between them asks you to sign in again. Sign-in requests read-only access to Calendar and YouTube; **Enable time-blocking** asks separately for permission to write events. After connecting, **Choose calendars** picks which calendars count.
 
 `STEWARD_GOOGLE_SHARED_CLIENT_ID` / `STEWARD_GOOGLE_SHARED_CLIENT_SECRET` override the built-in client (for maintainers testing a build; see [google-oauth-setup.md](google-oauth-setup.md)).
 

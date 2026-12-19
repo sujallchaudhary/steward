@@ -2,10 +2,11 @@
 # The one-line installer (docs/install.md) writes nearly the same file for you; use this one when
 # you manage Compose yourself. Reference: docs/install.md#environment.
 #
-#   1. Set the three required values (in a .env file next to this one, or in your platform's UI):
+#   1. Set the two required values (in a .env file next to this one, or in your platform's UI):
 #        APP_SECRET         openssl rand -base64 32   (keep it forever: it encrypts saved credentials)
 #        POSTGRES_PASSWORD  openssl rand -hex 16      (letters and digits only; it goes into a URL)
-#        PUBLIC_URL         where you open the dashboard, e.g. https://steward.example.com
+#      PUBLIC_URL is optional: Steward uses the address you open it at. Set it (e.g.
+#      https://steward.example.com) only to fix one address for every link and sign-in.
 #   2. docker compose up -d
 #   3. docker compose exec server node --import tsx apps/server/src/cli/login-link.ts
 #      prints a one-time sign-in link; open it and follow "Get started".
@@ -39,7 +40,7 @@ services:
     stop_grace_period: 20s
     environment:
       APP_SECRET: ${APP_SECRET:?set APP_SECRET (openssl rand -base64 32)}
-      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL to the address you open the dashboard at}
+      PUBLIC_URL: ${PUBLIC_URL:-} # optional: empty = detected from the address you open the dashboard at
       DATABASE_URL: postgres://steward:${POSTGRES_PASSWORD}@postgres:5432/steward
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:

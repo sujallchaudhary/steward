@@ -110,24 +110,33 @@ export function GooglePasteBox() {
 }
 
 /**
- * The redirect URI comes from the server's PUBLIC_URL. When the dashboard is opened at another address
- * (a domain in front of a localhost PUBLIC_URL), Google rejects the sign-in with redirect_uri_mismatch.
+ * Steward builds the redirect URI from the address the dashboard is open at, so this only warns when
+ * an explicit address (PUBLIC_URL, or Settings → General → Public address) is set to another one:
+ * Google would send the browser back there and reject the sign-in with redirect_uri_mismatch.
  */
-function OriginMismatch({ redirectUri }: { redirectUri?: string }) {
-  if (!redirectUri) return null;
+function OriginMismatch({ publicUrl }: { publicUrl?: { url: string; source: "env" | "dashboard" } | null }) {
+  if (!publicUrl) return null;
   let configured: string;
   try {
-    configured = new URL(redirectUri).origin;
+    configured = new URL(publicUrl.url).origin;
   } catch {
     return null;
   }
   const here = window.location.origin;
   if (configured === here) return null;
+  const mono = (t: string) => <span className="font-mono text-xs">{t}</span>;
   return (
     <div className="rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-[13px] leading-relaxed text-foreground">
-      You opened Steward at <span className="font-mono text-xs">{here}</span>, but the server's <span className="font-mono text-xs">PUBLIC_URL</span> is{" "}
-      <span className="font-mono text-xs">{configured}</span>, so Google sends you back there. Set <span className="font-mono text-xs">PUBLIC_URL={here}</span> in the
-      server's <span className="font-mono text-xs">.env</span>, restart Steward, and register the new redirect URI below in your OAuth client.
+      You opened Steward at {mono(here)}, but its address is fixed to {mono(configured)}
+      {publicUrl.source === "env" ? <> by {mono("PUBLIC_URL")} in the server's {mono(".env")}</> : <> in Settings → General</>}, so Google sends you back there.{" "}
+      {publicUrl.source === "env" ? (
+        <>
+          Remove {mono("PUBLIC_URL")} (Steward then uses the address you open it at) or set it to {mono(here)}, and restart Steward.
+        </>
+      ) : (
+        <>Clear the public address in Settings → General (Steward then uses the address you open it at) or set it to {mono(here)}.</>
+      )}{" "}
+      Then register the redirect URI below in your OAuth client.
     </div>
   );
 }
@@ -163,7 +172,7 @@ export function GoogleClientSettings({ c, redirectUri }: { c: Connector; redirec
                 : "A Web application OAuth client from your Google Cloud project. Stored encrypted on your server."
             }
           />
-          <OriginMismatch redirectUri={typeof c.meta?.redirectUri === "string" ? c.meta.redirectUri : undefined} />
+          <OriginMismatch publicUrl={c.meta?.publicUrl} />
           {redirectUri}
         </>
       )}

@@ -32,6 +32,11 @@ export interface OAuthState {
   /** `state` of the sign-in in progress (`<connectionId>.<random>`), and when it was issued. */
   pending?: string;
   pendingAt?: string;
+  /**
+   * The redirect URI of the latest sign-in (Steward's address as the owner's browser saw it). The
+   * token exchange must repeat it exactly, and a dynamically registered client is tied to it.
+   */
+  redirect?: string;
 }
 
 export const readOAuthState = (secret: string, c: Pick<McpConnection, "oauthEnc">): OAuthState =>
@@ -104,6 +109,7 @@ export class ConnectionOAuthProvider implements OAuthClientProvider {
   async state(): Promise<string> {
     this.s.pending = `${this.conn.id}.${randomBytes(24).toString("base64url")}`;
     this.s.pendingAt = this.now().toISOString();
+    this.s.redirect = this.redirect;
     await this.persist();
     return this.s.pending;
   }
@@ -114,7 +120,27 @@ export class ConnectionOAuthProvider implements OAuthClientProvider {
 
   async saveClientInformation(info: OAuthClientInformationMixed): Promise<void> {
     this.s.client = info;
+    this.s.redirect = this.redirect;
     await this.persist();
+  }
+
+  /**
+   * Before a new sign-in: a client Steward registered automatically for another address (e.g. it was
+   * set up at localhost and is now opened through a domain) can't use this redirect, so it's
+   * forgotten (with its tokens) and registered again. A client the user entered is kept: they
+   * allow the redirect in the app themselves.
+   */
+  async forgetClientForOtherRedirect(): Promise<boolean> {
+    const c = this.s.client;
+    if (!c || this.s.staticClient) return false;
+    const registered = "redirect_uris" in c && Array.isArray(c.redirect_uris) ? c.redirect_uris.map(String) : null;
+    const other = registered ? !registered.includes(this.redirect) : Boolean(this.s.redirect && this.s.redirect !== this.redirect);
+    if (!other) return false;
+    delete this.s.client;
+    delete this.s.tokens;
+    delete this.s.tokensSavedAt;
+    await this.persist();
+    return true;
   }
 
   tokens(): OAuthTokens | undefined {

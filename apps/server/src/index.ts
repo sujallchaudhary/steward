@@ -6,7 +6,7 @@ import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
 import pino from "pino";
 import { createBot } from "./bot.ts";
-import { loadEnv } from "./env.ts";
+import { fallbackPublicUrl, loadEnv } from "./env.ts";
 import { type SystemControl, connectorList, createHttpApp, createLoginLink } from "./http.ts";
 import { type GoogleConfig, canWriteCalendar, googleTokenMatches, stewardEventInfo, syncCalendarNow } from "./integrations/google.ts";
 import { RECONNECT_CLIENT_CHANGED, sharedGoogleClient } from "./integrations/google-client.ts";
@@ -34,6 +34,7 @@ import { createWebData } from "./integrations/webdata.ts";
 import { createAppsClient } from "./mcp-client.ts";
 import { readFileSync } from "node:fs";
 import { UpdateChecker } from "./updates.ts";
+import { PublicUrl, explicitAddress } from "./public-url.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -51,6 +52,14 @@ const store = new IntegrationStore(db, env.APP_SECRET);
 // (env vars, if set, still win). Changes apply live: the listeners below rebuild what changed.
 const config = await RuntimeConfig.load(store);
 const limits = () => config.limits();
+// Where Steward is reached: an explicit address (PUBLIC_URL that isn't localhost, or Settings → General),
+// else the browser's address per request, else the one the owner last used (public-url.ts).
+const publicUrl = await PublicUrl.load({
+  explicit: explicitAddress(config, env.PUBLIC_URL),
+  fallback: fallbackPublicUrl(env),
+  store,
+  onError: (err) => log.warn({ err }, "couldn't save the dashboard address"),
+});
 // "Update available" (Settings → Updates): GitHub's latest release, about once a day unless turned off.
 const updates = new UpdateChecker({
   store,
@@ -163,7 +172,9 @@ const google: GoogleConfig = {
   get learnLaterPlaylist() {
     return config.get("youtube").playlist;
   },
-  publicUrl: env.PUBLIC_URL,
+  get publicUrl() {
+    return publicUrl.forBackground();
+  },
   port: env.PORT,
 };
 
@@ -182,7 +193,7 @@ const appsClient = createAppsClient({
   secret: env.APP_SECRET,
   maxTools: () => config.get("apps").maxTools,
   eventsEnabled: () => config.get("apps").events === "on",
-  publicUrl: env.PUBLIC_URL,
+  publicUrl: () => publicUrl.forBackground(),
   log,
 });
 
@@ -303,7 +314,7 @@ const telegram: TelegramRuntime = new TelegramRuntime(
       log,
       onText: (text, meta) => chat(text, { ...meta, channel: "telegram" }),
       ritual,
-      loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+      loginLink: () => createLoginLink(db, publicUrl.forBackground()),
       capture: (url, note) => capture(url, { note, source: "telegram" }),
       onChange: () => bus.emit("all"),
       decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d),
@@ -318,7 +329,7 @@ const whatsapp = new WhatsAppRuntime({
   config,
   log,
   onText: (text, meta) => chat(text, { ...meta, channel: "whatsapp" }),
-  loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+  loginLink: () => createLoginLink(db, publicUrl.forBackground()),
   ritual,
   transcribe: transcribeNote,
   buttons: { db, tz: async () => (await getProfile(db)).timezone, decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d), llm: sessionLlm },
@@ -433,8 +444,8 @@ const ops: OpsContext = {
   decideApproval: (id, d) => decide({ db, google, store, mcp: appsClient })(id, d),
   limits,
   setLimits: async (patch) => (await config.update("limits", patch), config.limits()),
-  connections: () => connectorList({ db, env, store, google, config, system, keySource }, new Date()),
-  loginLink: () => createLoginLink(db, env.PUBLIC_URL),
+  connections: () => connectorList({ db, env, store, google, config, system, keySource, publicUrl }, new Date()),
+  loginLink: () => createLoginLink(db, publicUrl.forBackground()),
   chatModel: () => models!.chatModelInfo(),
   setChatModel: (model) => models!.setChatModel(model),
 };
@@ -464,8 +475,12 @@ const app = createHttpApp({
   keySource,
   semanticIndexer,
   models,
+  publicUrl,
 });
-const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => log.info(`http listening on :${info.port} (${env.PUBLIC_URL})`));
+const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => {
+  const e = publicUrl.explicit();
+  log.info(e ? `http listening on :${info.port} (${e.url}, from ${e.source === "env" ? "PUBLIC_URL" : "Settings"})` : `http listening on :${info.port} (address detected from the browser; last used ${publicUrl.lastSeen()?.origin ?? "none yet"})`);
+});
 
 const boss = await startJobs(jobDeps);
 await telegram.apply();
@@ -478,7 +493,7 @@ const problemTimer = setInterval(() => void checkProblems(), 60_000);
 
 // First run: no Telegram chat to send /login from, so print a sign-in link (also: npm run login-link).
 if (!config.get("telegram").chatId && config.get("whatsapp").enabled !== "on") {
-  const link = await createLoginLink(db, env.PUBLIC_URL, new Date(), 60 * 60_000);
+  const link = await createLoginLink(db, publicUrl.forBackground(), new Date(), 60 * 60_000);
   log.warn(`Set up Steward in the dashboard (link valid for 1 hour, single use): ${link}`);
 }
 
@@ -488,6 +503,7 @@ async function shutdown(signal: string) {
   stopping = true;
   clearInterval(problemTimer);
   log.info({ signal }, "shutting down");
+  await publicUrl.flush().catch(() => {});
   await telegram.stop();
   await whatsapp.stop();
   await boss.stop({ graceful: true, timeout: 10_000 }).catch(() => {});

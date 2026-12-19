@@ -129,8 +129,11 @@ export function ConfigForm({
   hint = "Encrypted on your server. Applies without a restart.",
   className,
   omit,
+  children,
 }: {
   section: ConfigSection;
+  /** Extra content under the fields (e.g. what's detected now). */
+  children?: ReactNode;
   /** Fields edited elsewhere (e.g. provider and model by a catalog picker): not shown or sent here. */
   omit?: string[];
   submitLabel?: string;
@@ -306,6 +309,7 @@ export function ConfigForm({
               </SettingField>
             );
           })}
+          {children}
           <ErrorNote error={save.error} />
         </div>
       </SettingsCard>

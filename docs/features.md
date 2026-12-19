@@ -164,7 +164,7 @@ Steward keeps a light list of the people in your life: how you know them, how of
 
 Connect any remote MCP server (Streamable HTTP or the older HTTP+SSE; OAuth sign-in, a bearer token or a custom header) under Connectors. Steward can use every tool the server offers: up to the chat limit they're loaded directly, and the rest are found with app tool search and called through `app_call`.
 
-You don't confirm each call in chat; Steward checks every call itself. Tools the app marks read-only just run. Other tools set to "Auto" get a quick check that compares the call with your own recent messages (it never sees what apps returned, so text inside an app can't talk its way past it): lookups and private drafts run, and a change runs straight away only if you clearly asked for it and "Run changes I ask for without asking" is on for that app. Anything else arrives as an approval request with the exact tool and inputs, and runs once when you approve. Per tool you can choose Auto, Always allow, Ask first or Off. Apps you sign in to (Notion, Linear…) use OAuth: choose "OAuth sign-in", press Sign in and approve on the app's own page; apps that need a pre-registered client take a client ID (return address `<PUBLIC_URL>/connectors/mcp/callback`). Tokens stay encrypted on your server and are scrubbed from app replies. App events aren't supported yet.
+You don't confirm each call in chat; Steward checks every call itself. Tools the app marks read-only just run. Other tools set to "Auto" get a quick check that compares the call with your own recent messages (it never sees what apps returned, so text inside an app can't talk its way past it): lookups and private drafts run, and a change runs straight away only if you clearly asked for it and "Run changes I ask for without asking" is on for that app. Anything else arrives as an approval request with the exact tool and inputs, and runs once when you approve. Per tool you can choose Auto, Always allow, Ask first or Off. Apps you sign in to (Notion, Linear…) use OAuth: choose "OAuth sign-in", press Sign in and approve on the app's own page; apps that need a pre-registered client take a client ID (return address `<the address you open Steward at>/connectors/mcp/callback`, shown when you sign in). Tokens stay encrypted on your server and are scrubbed from app replies. App events aren't supported yet.
 
 ### Photos
 
@@ -205,7 +205,7 @@ Connectors → Models works like nod's: every provider and its models come pre-l
 
 ## MCP server
 
-`apps/server/src/mcp.ts`. Claude Code, Claude Desktop or any MCP client can use Steward's tools at `<PUBLIC_URL>/mcp` (stateless Streamable HTTP).
+`apps/server/src/mcp.ts`. Claude Code, Claude Desktop or any MCP client can use Steward's tools at `<your Steward address>/mcp` (the dashboard shows the exact endpoint when you add a client) (stateless Streamable HTTP).
 
 ```bash
 claude mcp add --transport http steward https://your-domain/mcp --header "Authorization: Bearer <token>"
