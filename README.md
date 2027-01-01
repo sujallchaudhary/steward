@@ -109,12 +109,13 @@ To install it for real, see [Install](#install) above; step by step: [docs/getti
 
 ## Which AI runs it
 
-Choose under **Connectors → AI model**; changes apply without a restart.
+Choose under **Models**; changes apply without a restart. Every provider's models and prices are pre-loaded (catalog from [pi-ai](https://github.com/earendil-works/pi), MIT): pick a provider, paste its key, choose a model. You can keep several connections and switch any time.
 
-- **Claude API** (recommended) or **Claude on Amazon Bedrock.** Steward is built and tested on Claude, with prompt caching, effort control and refusal fallbacks.
-- **Any other provider** through the [Vercel AI SDK](https://github.com/vercel/ai): OpenAI, Google Gemini, OpenRouter, Ollama (local models), or any OpenAI-compatible API (Groq, DeepSeek, Mistral, LM Studio, vLLM…). You enter a main model, an optional fast model, and prices so the spending cap keeps working.
+- **Claude** (recommended), through the Claude API or Amazon Bedrock. Steward is built and tested on Claude, with prompt caching, effort control and refusal fallbacks.
+- **Amazon Bedrock** with one Bedrock API key: Claude, GPT-OSS, Llama, Nova, Mistral, DeepSeek, Qwen and more (through the Converse API for non-Claude models).
+- **OpenAI, Google Gemini, Vertex AI, Azure OpenAI, OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Fireworks, Cerebras, Moonshot, Z.AI, MiniMax, NVIDIA, Hugging Face, Vercel AI Gateway, Cloudflare** and local models (Ollama, or any OpenAI-compatible server) through the [Vercel AI SDK](https://github.com/vercel/ai). Prices come from the catalog, so the spending cap keeps working.
 
-Learning recommendations search with Exa or Firecrawl (Connectors → Web research) on any provider; without either, they need Claude's web search (the Claude API, or a saved Claude API key alongside another provider). On other models, quality depends on the model's tool calling.
+Quick decisions (is a nudge worth sending?) can run on Nace or any connected model. Semantic memory and voice notes have their own provider and model choices. Learning recommendations search with Exa or Firecrawl on any provider. On non-Claude models, quality depends on the model's tool calling.
 
 ## Architecture at a glance
 
