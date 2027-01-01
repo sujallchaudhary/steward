@@ -23,7 +23,10 @@ COPY packages/brain/package.json packages/brain/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY apps/mac-agent/package.json apps/mac-agent/
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+# npm is only needed to install: remove it (and its bundled deps, e.g. tar) from the runtime image.
+# Everything at runtime runs through `node` (server, healthcheck, login-link CLI).
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /root/.npm
 COPY packages ./packages
 COPY apps/server ./apps/server
 COPY --from=web /app/apps/web/dist ./apps/web/dist
