@@ -3,6 +3,12 @@
  * Amazon Bedrock (the SDK's official AnthropicBedrockMantle client: same Messages API, your AWS
  * credentials and credits).
  *
+ * Amazon Bedrock takes one Bedrock API key (bearer token) and a region. When the main and fast models
+ * are both Claude (`bedrockOnClaudeSdk`), it runs on the Claude SDK as above (prompt caching, effort);
+ * any other selection (GPT-OSS, Llama, Nova, Mistral, DeepSeek, Qwen… or Claude mixed with one of
+ * them) runs every tier through the AI SDK's Converse API (`@ai-sdk/amazon-bedrock`), like the
+ * providers below.
+ *
  * Every Claude call goes through `modelFor` / `extrasFor` so platform differences live here:
  *   - Bedrock model ids take an "anthropic." prefix
  *   - server-side refusal fallbacks are Claude-API only (Steward already handles a refusal reply)
@@ -19,11 +25,12 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaCacheControlEphemeral } from "@anthropic-ai/sdk/resources/beta/messages";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
+import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
-import { type ModelPrice, catalogPrice, priceCost, providerDef } from "./catalog/providers.ts";
+import { type ModelPrice, bedrockBaseId, catalogPrice, priceCost, providerDef } from "./catalog/providers.ts";
 import { FALLBACK_BETA, type Route, UNKNOWN_PRICE, hasServerFallback } from "./models.ts";
 
 export const CLAUDE_KINDS = ["anthropic", "bedrock"] as const;
@@ -33,6 +40,16 @@ export type AiSdkKind = (typeof AI_SDK_KINDS)[number];
 /** A catalog provider id (catalog/providers.ts PROVIDER_DEFS). */
 export type ProviderKind = string;
 export const isClaudeKind = (kind: string): boolean => kind === "anthropic" || kind === "bedrock";
+
+/** A Claude model id on Bedrock: "anthropic.claude-…" with or without a region prefix, a bare "claude-…", or such a profile's ARN. */
+export const isBedrockClaudeModel = (id: string): boolean => bedrockBaseId(id.startsWith("arn:") ? (id.split("/").pop() ?? "") : id).startsWith("anthropic.claude");
+
+/** Bedrock runs on the Claude SDK only when both models are Claude; otherwise everything goes through Converse. */
+export const bedrockOnClaudeSdk = (main: string | undefined, fast: string | undefined): boolean =>
+  !main || (isBedrockClaudeModel(main) && (!fast || isBedrockClaudeModel(fast)));
+
+/** True when this provider and models run on the Claude SDK (Claude API, or Bedrock with Claude models). */
+export const runsOnClaudeSdk = (kind: string, main?: string, fast?: string): boolean => kind === "anthropic" || (kind === "bedrock" && bedrockOnClaudeSdk(main, fast));
 
 export interface ProviderInfo {
   kind: ProviderKind;
@@ -89,7 +106,7 @@ export interface ProviderConfig {
   anthropicApiKey?: string;
   /** Bedrock API key (bearer token). Takes precedence over AWS credentials. */
   bedrockApiKey?: string;
-  /** Bedrock: explicit AWS access key pair. */
+  /** Bedrock: explicit AWS access key pair (connections migrated from the old `claude` section). */
   awsAccessKeyId?: string;
   awsSecretAccessKey?: string;
   /** Main and fast model ids (Claude: chat + fast-tier routes; others: every route by tier). */
@@ -143,9 +160,38 @@ function aiProvider(cfg: ProviderConfig): (id: string) => LanguageModel {
       });
       return (id) => p(wire(id));
     }
+    case "bedrock": {
+      // The Converse API. Auth: the Bedrock API key (bearer); else an access key pair (migrated
+      // connections); else AWS_BEARER_TOKEN_BEDROCK or the AWS credential chain (env, profile, role).
+      const p = createAmazonBedrock({
+        region: bedrockRegion(cfg),
+        ...(cfg.bedrockApiKey
+          ? { apiKey: cfg.bedrockApiKey }
+          : cfg.awsAccessKeyId && cfg.awsSecretAccessKey
+            ? { accessKeyId: cfg.awsAccessKeyId, secretAccessKey: cfg.awsSecretAccessKey }
+            : { credentialProvider: awsCredentialChain(cfg.awsProfile) }),
+      });
+      // Bare Claude ids (old selections) need their vendor prefix on the wire.
+      return (id) => p(id.startsWith("claude-") ? `anthropic.${id}` : id);
+    }
     default:
       throw new Error(`${def.label} runs through the Claude SDK`);
   }
+}
+
+function bedrockRegion(cfg: ProviderConfig): string {
+  const region = cfg.awsRegion ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+  if (!region) throw new Error("Amazon Bedrock needs a region: set AWS_REGION (e.g. us-east-1).");
+  return region;
+}
+
+/** The AWS SDK's default credential chain (env, profile, instance role), loaded only when used. */
+function awsCredentialChain(profile: string | undefined) {
+  return async () => {
+    const { fromNodeProviderChain } = await import("@aws-sdk/credential-providers");
+    const c = await fromNodeProviderChain(profile ? { profile } : {})();
+    return { accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey, ...(c.sessionToken && { sessionToken: c.sessionToken }) };
+  };
 }
 
 /** A model's price for spend accounting: explicit, else account/catalog, else the custom price. */
@@ -203,8 +249,9 @@ export function createClaudeClient(cfg: ProviderConfig): ClaudeClient {
   if (!isClaudeKind(cfg.kind)) return aiClient(cfg);
   const claudeModels = cfg.model ? { main: cfg.model, fast: cfg.fastModel || cfg.model } : undefined;
   if (cfg.kind === "bedrock") {
-    const region = cfg.awsRegion ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
-    if (!region) throw new Error("Amazon Bedrock needs a region: set AWS_REGION (e.g. us-east-1).");
+    const region = bedrockRegion(cfg);
+    // Any non-Claude model in the selection: every tier through the Converse API.
+    if (!bedrockOnClaudeSdk(cfg.model, cfg.fastModel)) return aiClient({ ...cfg, label: cfg.label ?? `Amazon Bedrock (${region})` });
     const inner = new AnthropicBedrockMantle({
       awsRegion: region,
       ...(cfg.bedrockApiKey

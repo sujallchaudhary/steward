@@ -48,7 +48,7 @@ export function visionProblem(client: ClaudeClient, images: ChatImage[]): string
     return `The current model (${p.label}) can't see images, so I only got your caption. Switch to a model that takes images under Connectors → Models, or describe the photo in words.`;
   }
   if (p.kind === "bedrock" && images.some((i) => i.data.length > BEDROCK_MAX_IMAGE_BASE64)) {
-    return "That image is too large for Claude on Amazon Bedrock (5 MB once encoded). Could you send a smaller or compressed one?";
+    return "That image is too large for Amazon Bedrock (5 MB once encoded). Could you send a smaller or compressed one?";
   }
   return null;
 }

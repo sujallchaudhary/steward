@@ -153,17 +153,31 @@ function FieldInput({ f, value, onChange, id, lockedHint }: { f: FieldSpec; valu
         </SelectContent>
       </Select>
     );
+  // A text field with options: the options are suggestions, any value may be typed (e.g. a new AWS region).
+  const suggestions = f.type === "text" && f.options?.length ? `${id}-options` : undefined;
   return (
-    <Input
-      id={id}
-      type={f.type === "secret" ? "password" : f.type === "url" ? "url" : "text"}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={lockedHint ?? f.placeholder}
-      autoComplete={f.type === "secret" ? "new-password" : "off"}
-      spellCheck={false}
-      className={cn((f.type === "secret" || f.type === "url") && "font-mono text-[13px] placeholder:font-sans")}
-    />
+    <>
+      <Input
+        id={id}
+        type={f.type === "secret" ? "password" : f.type === "url" ? "url" : "text"}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={lockedHint ?? f.placeholder}
+        autoComplete={f.type === "secret" ? "new-password" : "off"}
+        spellCheck={false}
+        list={suggestions}
+        className={cn((f.type === "secret" || f.type === "url") && "font-mono text-[13px] placeholder:font-sans")}
+      />
+      {suggestions && (
+        <datalist id={suggestions}>
+          {f.options!.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </datalist>
+      )}
+    </>
   );
 }
 
@@ -241,7 +255,7 @@ export function ConnectionFields({
 }
 
 const initialValues = (p: ProviderEntry, keep: Record<string, string> = {}) =>
-  Object.fromEntries(p.fields.map((f) => [f.key, keep[f.key] ?? (f.type === "select" ? (f.options?.[0]?.value ?? "") : "")]));
+  Object.fromEntries(p.fields.map((f) => [f.key, keep[f.key] ?? (f.type === "select" || (f.type === "text" && f.options?.length) ? (f.options?.[0]?.value ?? "") : "")]));
 
 /** Step 2: the provider's form. */
 export function ConnectForm({

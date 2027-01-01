@@ -330,7 +330,7 @@ export async function connectorList(
         : !claude.ready
           ? (claude.error ?? "Connect an AI model under Models.")
           : (claude.kind ?? (claude.label.startsWith("Amazon Bedrock") ? "bedrock" : claude.label.startsWith("Claude API") ? "anthropic" : "other")) === "bedrock"
-            ? `Claude runs on your AWS account.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`
+            ? `Runs on your AWS account through Amazon Bedrock.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`
             : (claude.kind ?? (claude.label.startsWith("Claude API") ? "anthropic" : "other")) === "anthropic"
               ? "Ready."
               : `Runs through the Vercel AI SDK.${claude.research ? "" : " Learning recommendations need web search: connect Exa or Firecrawl below."}`,

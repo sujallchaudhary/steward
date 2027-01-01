@@ -27,14 +27,17 @@ import {
   ModelDecider,
   NaceDecider,
   ROUTES,
+  bedrockBaseId,
   catalogModels,
   catalogProviders,
   createClaudeClient,
   createDecider,
   findCatalogModel,
+  isBedrockClaudeModel,
   isClaudeKind,
   keyHint,
   providerDef,
+  runsOnClaudeSdk,
   unavailableClient,
 } from "@steward/brain";
 import {
@@ -144,6 +147,12 @@ export interface ModelsDeps {
 const SELECTED_ENV = "env";
 const LABEL_MAX = 80;
 const SECRET_KEYS = new Set(["apiKey", "secretAccessKey"]);
+
+/** Bedrock credentials of connections migrated from the old `claude` section: no longer in the form, still honoured. */
+const LEGACY_BEDROCK_FIELDS = ["accessKeyId", "secretAccessKey", "profile"] as const;
+
+/** Models can be listed from the account (Bedrock: only with a Bedrock API key; access keys would need SigV4). */
+const listsAccountModels = (def: ProviderDef, fields: Record<string, string>) => def.accountModels && (def.id !== "bedrock" || Boolean(fields.apiKey));
 
 const isSecretField = (def: ProviderDef | undefined, key: string) => SECRET_KEYS.has(key) || Boolean(def?.fields.some((f) => f.key === key && f.type === "secret"));
 
@@ -277,6 +286,8 @@ export class ModelsManager {
   }
 
   private envMainModel(provider: string): string | undefined {
+    // Bedrock runs any model: STEWARD_MODEL works there too (STEWARD_CHAT_MODEL, a Claude model, wins).
+    if (provider === "bedrock") return this.env.STEWARD_CHAT_MODEL ?? this.env.STEWARD_MODEL;
     return isClaudeKind(provider) ? this.env.STEWARD_CHAT_MODEL : this.env.STEWARD_MODEL;
   }
 
@@ -396,13 +407,38 @@ export class ModelsManager {
       const fromSaved = saved?.connectionId === SELECTED_ENV ? saved : null;
       const main = this.envMainModel(primary) ?? fromSaved?.model ?? def.recommended?.main ?? env.models[0]?.id;
       if (!main) return null;
-      const fast = this.env.STEWARD_FAST_MODEL ?? fromSaved?.fastModel ?? (isClaudeKind(primary) ? ROUTES.classify.model : def.recommended?.fast) ?? main;
+      const fast = this.env.STEWARD_FAST_MODEL ?? fromSaved?.fastModel ?? this.defaultFast(env, main);
       sel = { connectionId: SELECTED_ENV, model: main, fastModel: fast };
     } else if (saved && this.find(saved.connectionId)) {
       sel = { ...saved };
     }
     if (sel && this.env.STEWARD_CHAT_MODEL && isClaudeKind(this.find(sel.connectionId)!.provider)) sel.model = this.env.STEWARD_CHAT_MODEL;
     return sel;
+  }
+
+  /**
+   * The fast model when none is chosen: Claude API → Haiku; Bedrock with a Claude main model → Haiku
+   * in the same inference profile (else the recommended one); Bedrock with any other model → the same
+   * model (so it stays on one API); others → the provider's recommended fast model, else the main one.
+   */
+  private defaultFast(c: Conn, main: string): string {
+    const def = providerDef(c.provider);
+    if (c.provider === "anthropic") return ROUTES.classify.model;
+    if (c.provider === "bedrock") {
+      if (!isBedrockClaudeModel(main)) return main;
+      const prefix = main.startsWith("claude-") ? "" : main.slice(0, main.length - bedrockBaseId(main).length);
+      const same = `${prefix}anthropic.${ROUTES.classify.model}`;
+      if (findCatalogModel(c.provider, same, c.models)?.id === same) return same;
+      const rec = def?.recommended?.fast;
+      return rec && findCatalogModel(c.provider, rec, c.models) ? rec : ROUTES.classify.model;
+    }
+    const rec = def?.recommended?.fast;
+    return rec && findCatalogModel(c.provider, rec, c.models) ? rec : main;
+  }
+
+  /** The selection runs on the Claude SDK (Claude API, or Bedrock with Claude main and fast models). */
+  private claudeSelection(c: Conn | undefined, sel: ModelSelection | null): boolean {
+    return Boolean(c && sel && runsOnClaudeSdk(c.provider, sel.model, sel.fastModel));
   }
 
   private naceKey(): string | undefined {
@@ -433,7 +469,9 @@ export class ModelsManager {
 
   private statusOf(c: Conn): ConnectionStatus {
     const def = providerDef(c.provider);
-    const needsKey = def?.fields.some((f) => f.required && f.type === "secret" && !c.fields[f.key]);
+    // Bedrock connections migrated from the old settings may use access keys, a profile or the server's
+    // AWS role instead of an API key (new ones can't be saved without one).
+    const needsKey = c.provider !== "bedrock" && def?.fields.some((f) => f.required && f.type === "secret" && !c.fields[f.key]);
     if (needsKey && !(c.provider === "anthropic" && c.lockedByEnv && this.env.ANTHROPIC_AUTH_TOKEN)) return "needs_key";
     return c.status;
   }
@@ -474,13 +512,15 @@ export class ModelsManager {
   // ---------- validation ----------
   private validateFields(def: ProviderDef, raw: Record<string, string>, previous?: Record<string, string>): Record<string, string> {
     const out: Record<string, string> = {};
+    // A migrated Bedrock connection without an API key keeps working on its AWS credentials.
+    const legacyAws = def.id === "bedrock" && previous && !previous.apiKey;
     for (const f of def.fields) {
       let v = typeof raw[f.key] === "string" ? raw[f.key]!.trim() : undefined;
       // Empty secret on edit = keep the old one.
       if ((v === undefined || v === "") && previous && f.type === "secret") v = previous[f.key];
       else if (v === undefined && previous) v = previous[f.key];
       if (!v) {
-        if (f.required) throw new ModelsError(422, `${f.label} is required.`);
+        if (f.required && !(legacyAws && f.key === "apiKey")) throw new ModelsError(422, `${f.label} is required.`);
         continue;
       }
       if (v.length > 4000) throw new ModelsError(422, `${f.label} is too long.`);
@@ -508,7 +548,8 @@ export class ModelsManager {
       }
       out[f.key] = v;
     }
-    if (def.id === "bedrock" && Boolean(out.accessKeyId) !== Boolean(out.secretAccessKey)) throw new ModelsError(422, "Enter both the AWS access key ID and the secret access key (or neither).");
+    // Hidden legacy AWS credentials stay until an API key replaces them.
+    if (def.id === "bedrock" && previous && !out.apiKey) for (const k of LEGACY_BEDROCK_FIELDS) if (previous[k]) out[k] = previous[k];
     if (out.apiKey) {
       const hint = keyHint(def.id, out.apiKey);
       if (!hint.matches && hint.likelyProvider) {
@@ -520,8 +561,12 @@ export class ModelsManager {
     return out;
   }
 
-  /** The account's models merged with the catalog. Throws 422 with the provider's reason. */
-  private async discover(def: ProviderDef, fields: Record<string, string>): Promise<CatalogModel[]> {
+  /**
+   * The account's models merged with the catalog. Throws 422 with the provider's reason. With
+   * `orCatalog`, a Bedrock key that may call models but not list them (403 on bedrock:List…) gives
+   * null: the connection is saved with the bundled catalog and the check tells whether it works.
+   */
+  private async discover(def: ProviderDef, fields: Record<string, string>, opts: { orCatalog?: boolean } = {}): Promise<CatalogModel[] | null> {
     try {
       const listed = await listAccountModels(def, fields, this.fetchFn);
       const merged = mergeWithCatalog(def, listed, catalogModels(def.id), customPriceOf(fields));
@@ -529,6 +574,11 @@ export class ModelsManager {
       return merged;
     } catch (err) {
       if (err instanceof ModelsError) throw err;
+      const f = classifyFailure(err);
+      if (opts.orCatalog && def.id === "bedrock" && f.status === 403 && /not authorized to perform:?\s*bedrock:List/i.test(f.reason)) {
+        this.deps.log?.warn({ reason: f.reason }, "Bedrock key can't list models; using the bundled catalog");
+        return null;
+      }
       throw new ModelsError(422, failureText(def.label, classifyFailure(err), [fields.apiKey ?? "", fields.secretAccessKey ?? ""]).replace(" didn't answer within 20 seconds", " didn't answer in time"));
     }
   }
@@ -538,7 +588,9 @@ export class ModelsManager {
     const def = providerDef(input.provider);
     if (!def) throw new ModelsError(422, "Unknown provider.");
     const fields = this.validateFields(def, input.fields ?? {});
-    const models = def.accountModels ? await this.discover(def, fields) : catalogModels(def.id);
+    const listed = listsAccountModels(def, fields) ? await this.discover(def, fields, { orCatalog: true }) : null;
+    const account = Boolean(listed);
+    const models = listed ?? catalogModels(def.id);
     const same = this.conns.filter((c) => c.provider === def.id && !c.lockedByEnv).length;
     const label = input.label?.trim().slice(0, LABEL_MAX) || (same ? `${def.label} (${same + 1})` : def.label);
     const row = await createModelConnection(
@@ -547,10 +599,10 @@ export class ModelsManager {
         provider: def.id,
         label,
         fieldsEnc: encryptJson(this.deps.secret, fields),
-        status: def.accountModels ? "ok" : "unchecked",
-        checkedAt: def.accountModels ? this.now() : null,
+        status: account ? "ok" : "unchecked",
+        checkedAt: account ? this.now() : null,
         modelsCache: models,
-        modelsSource: def.accountModels ? "account" : "catalog",
+        modelsSource: account ? "account" : "catalog",
       },
       this.now(),
     );
@@ -570,8 +622,9 @@ export class ModelsManager {
       const changedFields = JSON.stringify(fields) !== JSON.stringify(c.fields);
       if (changedFields) {
         patch.fieldsEnc = encryptJson(this.deps.secret, fields);
-        if (def.accountModels) {
-          patch.modelsCache = await this.discover(def, fields);
+        const listed = listsAccountModels(def, fields) ? await this.discover(def, fields, { orCatalog: true }) : null;
+        if (listed) {
+          patch.modelsCache = listed;
           patch.modelsSource = "account";
           patch.status = "ok";
           patch.checkedAt = this.now();
@@ -590,13 +643,13 @@ export class ModelsManager {
   async reload(id: string): Promise<ModelConnection> {
     const c = this.must(id);
     const def = providerDef(c.provider)!;
-    if (!def.accountModels) {
+    if (!listsAccountModels(def, c.fields)) {
       if (!c.lockedByEnv) await updateModelConnection(this.deps.db, id, { modelsCache: catalogModels(def.id), modelsSource: "catalog" }, this.now());
       await this.refresh();
       return this.toView(this.must(id));
     }
     // A failed reload keeps the saved list (and says why).
-    const models = await this.discover(def, c.fields);
+    const models = (await this.discover(def, c.fields))!;
     if (c.lockedByEnv) {
       c.models = models;
       c.modelsSource = "account";
@@ -633,8 +686,7 @@ export class ModelsManager {
     const known = (id: string) => def.customPrice || !c.models.length || Boolean(findCatalogModel(c.provider, id, c.models)) || (isClaudeKind(c.provider) && /^claude-/.test(id));
     if (!input.model?.trim() || input.model.length > 200) throw new ModelsError(422, "Choose a model.");
     if (!known(input.model)) throw new ModelsError(422, `${c.label} doesn't list ${input.model}. Reload its models or choose another.`);
-    const rec = def.recommended?.fast;
-    const fastModel = input.fastModel?.trim() || (isClaudeKind(c.provider) ? ROUTES.classify.model : rec && findCatalogModel(c.provider, rec, c.models) ? rec : input.model);
+    const fastModel = input.fastModel?.trim() || this.defaultFast(c, input.model.trim());
     if (!known(fastModel)) throw new ModelsError(422, `${c.label} doesn't list ${fastModel}.`);
     // A custom server model the list doesn't have yet joins the list (with the custom price).
     if (def.customPrice && !c.lockedByEnv) {
@@ -692,7 +744,7 @@ export class ModelsManager {
     const def = providerDef(c.provider);
     const rec = def?.recommended?.fast;
     if (rec && rec !== model && findCatalogModel(c.provider, rec, c.models)) return rec;
-    if (isClaudeKind(c.provider) && model !== ROUTES.classify.model) return ROUTES.classify.model;
+    if ((c.provider === "anthropic" || (c.provider === "bedrock" && isBedrockClaudeModel(model))) && model !== ROUTES.classify.model) return ROUTES.classify.model;
     const priced = c.models.filter((m) => m.id !== model && m.price && m.price.input > 0).sort((a, b) => a.price!.input - b.price!.input);
     return priced[0]?.id;
   }
@@ -732,19 +784,25 @@ export class ModelsManager {
     const sel = this.selection();
     if (!sel) throw new ModelsError(409, "No model is selected yet. Connect one under Connectors → Models.");
     const c = this.must(sel.connectionId);
-    if (!isClaudeKind(c.provider)) throw new ModelsError(409, `The chat model choice applies to Claude connections; ${c.label} uses its selected model.`);
+    if (!this.claudeSelection(c, sel)) throw new ModelsError(409, `The chat model choice applies to Claude models; ${c.label} uses its selected model.`);
     if (this.env.STEWARD_CHAT_MODEL) throw new ModelsError(409, "STEWARD_CHAT_MODEL in the server environment fixes the chat model; change it there.");
     if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{2,199}$/.test(model.trim())) throw new ModelsError(422, "Expected a Claude model id like claude-sonnet-5-5.");
-    await this.saveState({ selection: { ...sel, model: model.trim() } });
+    let id = model.trim();
+    // Bedrock: a bare Claude id joins the current main model's inference profile when the account has it.
+    if (c.provider === "bedrock" && id.startsWith("claude-") && !sel.model.startsWith("claude-")) {
+      const profiled = `${sel.model.slice(0, sel.model.length - bedrockBaseId(sel.model).length)}anthropic.${id}`;
+      if (findCatalogModel(c.provider, profiled, c.models)?.id === profiled) id = profiled;
+    }
+    await this.saveState({ selection: { ...sel, model: id } });
     this.changed();
-    return model.trim();
+    return id;
   }
 
   /** What the chat model picker and `set_chat_model` show. */
   chatModelInfo(): { model: string; locked: boolean; applies: boolean; provider: string } {
     const sel = this.selection();
     const c = sel ? this.find(sel.connectionId) : undefined;
-    return { model: sel?.model ?? DEFAULT_CHAT_MODEL, locked: Boolean(this.env.STEWARD_CHAT_MODEL), applies: Boolean(c && isClaudeKind(c.provider)), provider: c?.provider ?? "none" };
+    return { model: sel?.model ?? DEFAULT_CHAT_MODEL, locked: Boolean(this.env.STEWARD_CHAT_MODEL), applies: this.claudeSelection(c, sel), provider: c?.provider ?? "none" };
   }
 
   // ---------- runtime ----------
@@ -765,8 +823,10 @@ export class ModelsManager {
     const f = c.fields;
     if (c.provider === "anthropic") return createClaudeClient({ kind: "anthropic", anthropicApiKey: f.apiKey || undefined, model: main, fastModel: fast });
     if (c.provider === "bedrock") {
+      // Claude SDK when both models are Claude, else the Converse API (provider.ts decides).
       return createClaudeClient({
         kind: "bedrock",
+        label: c.label,
         awsRegion: f.region || undefined,
         bedrockApiKey: f.apiKey || undefined,
         awsAccessKeyId: f.accessKeyId || undefined,
@@ -774,6 +834,8 @@ export class ModelsManager {
         awsProfile: f.profile || undefined,
         model: main,
         fastModel: fast,
+        prices: { main: this.priceFor(c, main) ?? undefined, fast: this.priceFor(c, fast) ?? undefined },
+        vision: this.visionFor(c, main),
       });
     }
     return createClaudeClient({
@@ -833,7 +895,7 @@ export class ModelsManager {
   chatModel(): string | undefined {
     const sel = this.selection();
     const c = sel ? this.find(sel.connectionId) : undefined;
-    return sel && c && isClaudeKind(c.provider) ? sel.model : undefined;
+    return sel && this.claudeSelection(c, sel) ? sel.model : undefined;
   }
 
   /** True when a model is selected and its last check is ok, unchecked or still running (setup step). */

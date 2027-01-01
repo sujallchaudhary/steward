@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Amazon Bedrock works with **one Bedrock API key** and a region, and offers **every Bedrock chat model** with its price: Claude, OpenAI GPT-OSS, Meta Llama, Amazon Nova, Mistral, DeepSeek, Qwen, Kimi and more, including the cross-region inference profiles (`global.`, `us.`, `eu.`…). Claude-only selections keep the Claude SDK (prompt caching, effort); anything else runs through Bedrock's Converse API. Connecting lists your account's models with the same key, the check flags models without tool use with Bedrock's own reason, and Titan embeddings reuse the key. Existing Bedrock connections (access keys, profile or server role) keep working.
 - Google: **Sign in with Google** without creating a Google Cloud project, through a built-in Desktop-app client (PKCE, loopback redirect). On the server's own machine the sign-in comes straight back; from another device you paste the address Google's last page ends on. Your own OAuth client stays available under "Advanced" (and still wins when set). Maintainers: see `docs/google-oauth-setup.md`; the client id/secret are empty until filled in.
 - YouTube Learn Later without signing in: paste a public or unlisted playlist link; Steward reads its RSS feed every 30 minutes (titles from the feed, lengths from the YouTube API when signed in). The card is no longer "Not configured" without a Google client.
 - A privacy policy page on the website (`site/public/privacy.html`).

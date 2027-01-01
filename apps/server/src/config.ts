@@ -164,7 +164,7 @@ export const SECTIONS = {
       default: "anthropic",
       options: [
         { value: "anthropic", label: "Claude API (Anthropic) · recommended" },
-        { value: "bedrock", label: "Claude on Amazon Bedrock (your AWS account)" },
+        { value: "bedrock", label: "Amazon Bedrock (your AWS account)" },
         { value: "openai", label: "OpenAI" },
         { value: "google", label: "Google Gemini" },
         { value: "openrouter", label: "OpenRouter (hundreds of models, one key)" },

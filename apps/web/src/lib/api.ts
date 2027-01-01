@@ -1208,6 +1208,7 @@ export interface FieldSpec {
   required: boolean;
   placeholder?: string;
   help?: string;
+  /** "select": the only allowed values. "text": suggestions (any value may be typed). */
   options?: { value: string; label: string }[];
 }
 export interface ProviderEntry {

@@ -2,7 +2,7 @@
  * Embedding providers for semantic memory. The models and prices live in the catalog
  * (packages/brain/src/catalog/embeddings.ts); this file only speaks each provider's API.
  *
- * - bedrock: Titan Text v2 or Cohere on Bedrock in your own AWS account (same trust boundary as Claude on Bedrock)
+ * - bedrock: Titan Text v2 or Cohere on Bedrock in your own AWS account (same trust boundary as chat on Bedrock)
  * - voyage, openai, google, mistral, cohere, jina, fireworks: their fixed public APIs (note text is sent to them)
  * - ollama, openai-compatible: a server you run (OpenAI-style /embeddings)
  *

@@ -42,7 +42,7 @@ A fresh install opens **Get started** (also under ⌘K): your name and time zone
 **Connectors → AI model → Settings.**
 
 - **Claude API** (recommended): paste a key from the Claude Console (`sk-ant-…`).
-- **Claude on Amazon Bedrock**: choose it, enter a region, and either a Bedrock API key or an access key pair. Leave the keys empty to use the server's AWS profile or instance role.
+- **Amazon Bedrock**: choose it, pick your region and paste a long-term Bedrock API key (Bedrock console → API keys). Then choose any Bedrock model: Claude, GPT-OSS, Llama, Nova, Mistral, DeepSeek and more.
 - **OpenAI, Google Gemini, OpenRouter, Ollama or another OpenAI-compatible API**: enter the main model id, an optional fast model, the API key (not needed for Ollama), the base URL where needed, and the price per million tokens so the spending cap works (0 for local models). From Docker, Ollama on the host is `http://host.docker.internal:11434/v1`.
 
 Press **Test connection**: it sends one tiny request. Every field is described in [configuration.md](configuration.md#ai-model-connectors--ai-model).

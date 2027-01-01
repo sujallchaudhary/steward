@@ -180,7 +180,8 @@ Connectors → Models works like nod's: every provider and its models come pre-l
 - **The check**: choosing a model sends it one tiny request (up to 20 s, again at each start). If it fails, Steward tries the connection's smaller model and offers to switch. A busy model (429 rate limit) isn't a failure; a used-up quota is. A rejected key shows Reconnect.
 - **Spend caps stay right**: every call is priced from the catalog or the account list, for any provider; there are no price fields to fill in (custom prices only for local / unknown models).
 - **Decision model**: Nace, or any model from any connection (see Decider above).
-- Claude (API and Bedrock) keeps prompt caching, effort and refusal fallbacks; every other provider runs through the Vercel AI SDK. Server environment variables still work and show as read-only connections. The model catalog is regenerated with `node scripts/update-model-catalog.mjs` (data from pi-ai, MIT).
+- **Amazon Bedrock** needs only a region and one long-term Bedrock API key, and offers every Bedrock chat model with its price (Claude, GPT-OSS, Llama, Nova, Mistral, DeepSeek, Qwen… and their cross-region `global.` / `us.` / `eu.` profiles), listed from your account with the same key. Claude-only selections run on the Claude SDK (prompt caching, effort); anything else goes through Bedrock's Converse API. A model without tool use fails the check with Bedrock's own reason.
+- The Claude API keeps prompt caching, effort and refusal fallbacks (Claude on Bedrock keeps caching and effort); every other provider runs through the Vercel AI SDK. Server environment variables still work and show as read-only connections. The model catalog is regenerated with `node scripts/update-model-catalog.mjs` (data from pi-ai, MIT).
 
 ### In the dashboard
 

@@ -7,8 +7,8 @@
  * the owner types them, they may be on the local network (Ollama), so they get the same rules as the
  * AI SDK requests that already go there (http(s) only, no redirects followed, a timeout and a size cap).
  */
-import { type CatalogModel, type ClaudeClient, type ModelPrice, type ProviderDef, decorate, findCatalogModel, modelFor } from "@steward/brain";
-import { APICallError, RetryError, generateText } from "ai";
+import { BEDROCK_PROFILE_PREFIX, type CatalogModel, type ClaudeClient, type ModelPrice, type ProviderDef, decorate, findCatalogModel, modelFor, providerOf } from "@steward/brain";
+import { APICallError, RetryError, generateText, jsonSchema, tool } from "ai";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -101,6 +101,8 @@ export async function listAccountModels(def: ProviderDef, fields: Record<string,
         .filter((m) => (m.supportedGenerationMethods ?? []).includes("generateContent"))
         .map((m) => ({ id: m.name.replace(/^models\//, ""), name: m.displayName, input: ["text", "image"] as Array<"text" | "image">, reasoning: Boolean(m.thinking), contextWindow: num(m.inputTokenLimit), maxOutput: num(m.outputTokenLimit) }));
     }
+    case "bedrock":
+      return listBedrockModels(fields, fetchFn);
     case "openrouter": {
       // The model list is public; /key proves the key works (401 when it doesn't).
       await getJson(fetchFn, "https://openrouter.ai/api/v1/key", bearer(key));
@@ -160,6 +162,50 @@ export async function listAccountModels(def: ProviderDef, fields: Record<string,
   }
 }
 
+/** AWS region names only: the region becomes part of a fixed AWS host name. */
+const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/;
+const PROFILE_PAGES = 5;
+
+/**
+ * Bedrock's control plane with the Bedrock API key as a bearer token (API keys cover the "Amazon
+ * Bedrock" and "Amazon Bedrock Runtime" actions): the text foundation models that can be called
+ * on demand by their own id, plus the system-defined inference profiles (global., us., eu.…) whose
+ * base model is a text model.
+ * https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html
+ */
+async function listBedrockModels(fields: Record<string, string>, fetchFn: FetchLike): Promise<Listed[]> {
+  const region = fields.region ?? "";
+  if (!AWS_REGION.test(region)) throw new ProviderHttpError(undefined, "expected an AWS region like us-east-1");
+  if (!fields.apiKey) throw new ProviderHttpError(undefined, "listing models needs a Bedrock API key");
+  const host = `https://bedrock.${region}.amazonaws.com`;
+  const fm = (await getJson(fetchFn, `${host}/foundation-models?byOutputModality=TEXT`, bearer(fields.apiKey))) as {
+    modelSummaries?: Array<{ modelId?: string; modelName?: string; inputModalities?: string[]; outputModalities?: string[]; inferenceTypesSupported?: string[]; modelLifecycle?: { status?: string } }>;
+  };
+  const text = new Map<string, { name?: string; image: boolean; onDemand: boolean }>();
+  for (const m of fm.modelSummaries ?? []) {
+    if (!m.modelId || !(m.inputModalities ?? ["TEXT"]).includes("TEXT") || !(m.outputModalities ?? ["TEXT"]).includes("TEXT")) continue;
+    text.set(m.modelId, { name: m.modelName, image: (m.inputModalities ?? []).includes("IMAGE"), onDemand: (m.inferenceTypesSupported ?? []).includes("ON_DEMAND") });
+  }
+  const input = (image: boolean): Array<"text" | "image"> => (image ? ["text", "image"] : ["text"]);
+  const out: Listed[] = [...text].filter(([, m]) => m.onDemand).map(([id, m]) => ({ id, name: m.name, input: input(m.image) }));
+  let next: string | undefined;
+  for (let page = 0; page < PROFILE_PAGES; page++) {
+    const q = new URLSearchParams({ maxResults: "1000", type: "SYSTEM_DEFINED", ...(next && { nextToken: next }) });
+    const j = (await getJson(fetchFn, `${host}/inference-profiles?${q}`, bearer(fields.apiKey))) as {
+      inferenceProfileSummaries?: Array<{ inferenceProfileId?: string; inferenceProfileName?: string; status?: string }>;
+      nextToken?: string;
+    };
+    for (const p of j.inferenceProfileSummaries ?? []) {
+      if (!p.inferenceProfileId || (p.status && p.status !== "ACTIVE")) continue;
+      const base = text.get(p.inferenceProfileId.replace(BEDROCK_PROFILE_PREFIX, ""));
+      if (base) out.push({ id: p.inferenceProfileId, name: p.inferenceProfileName, input: input(base.image) });
+    }
+    next = j.nextToken;
+    if (!next) break;
+  }
+  return out;
+}
+
 /**
  * The connection's model list: the account's models with catalog prices and facts where the catalog
  * knows them (account prices, e.g. OpenRouter's, win), specialist models dropped, recommended first.
@@ -169,11 +215,14 @@ export function mergeWithCatalog(def: ProviderDef, listed: Listed[], catalog: Ca
   const known: CatalogModel[] = [];
   const other: CatalogModel[] = [];
   for (const m of listed) {
-    if (seen.has(m.id) || SPECIALIST.test(m.id)) continue;
-    seen.add(m.id);
+    if (seen.has(m.id)) continue;
     const cat = findCatalogModel(def.id, m.id, catalog);
+    // Bedrock ids the catalog knows are chat models ("mistral.ministral-3-8b-instruct"); the rest get the filter.
+    if (SPECIALIST.test(m.id) && !(def.id === "bedrock" && cat)) continue;
+    seen.add(m.id);
     if (cat) {
-      known.push({ ...cat, id: m.id, ...(m.price && { price: m.price }) });
+      // A Bedrock profile priced from another profile of the same model keeps its own name.
+      known.push({ ...cat, id: m.id, ...(cat.id !== m.id && m.name && { name: m.name }), ...(m.price && { price: m.price }) });
       continue;
     }
     if (def.id === "openai" && !/^(?:gpt-|o\d|chatgpt-)/.test(m.id)) continue;
@@ -242,10 +291,21 @@ export function failureText(label: string, f: Failure, secrets: string[]): strin
   return text.length > 400 ? `${text.slice(0, 399)}…` : text;
 }
 
+/** A tool the check offers (never needed): Bedrock models without tool use fail the check instead of the first chat. */
+const PROBE_TOOLS = { steward_check: tool({ description: "Not needed for this reply.", inputSchema: jsonSchema<Record<string, never>>({ type: "object", properties: {} }) }) };
+const NO_TOOLS = /tool ?(?:use|config|choice)|tools? (?:is|are) not supported|doesn'?t support tool|does not support tool/i;
+
 /** One tiny real request to one model (the main model of `client`). Throws the provider's error. */
 export async function probeModel(client: ClaudeClient, signal: AbortSignal): Promise<void> {
   if (client.ai) {
-    await generateText({ model: client.ai.model("main"), prompt: "Reply with: ok", maxOutputTokens: 16, maxRetries: 0, abortSignal: signal });
+    const bedrock = providerOf(client).kind === "bedrock";
+    try {
+      await generateText({ model: client.ai.model("main"), prompt: "Reply with: ok", maxOutputTokens: 16, maxRetries: 0, abortSignal: signal, ...(bedrock && { tools: PROBE_TOOLS }) });
+    } catch (err) {
+      const f = classifyFailure(err);
+      if (bedrock && f.status === 400 && NO_TOOLS.test(f.reason)) throw new ProviderHttpError(400, `${f.reason} (Steward needs a model that supports tool use; choose another)`);
+      throw err;
+    }
     return;
   }
   const model = client.claudeModels?.main;

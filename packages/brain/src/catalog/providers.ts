@@ -9,7 +9,9 @@
  *
  * Runtimes:
  *   - "claude":  the Claude API through the Claude SDK (prompt caching, effort, fallbacks, web search)
- *   - "bedrock": Claude on Amazon Bedrock through the Claude SDK (AnthropicBedrockMantle)
+ *   - "bedrock": Amazon Bedrock with one Bedrock API key. When the main and fast models are both
+ *                Claude, through the Claude SDK (AnthropicBedrockMantle: prompt caching, effort);
+ *                otherwise every model through the AI SDK's Converse API (`@ai-sdk/amazon-bedrock`)
  *   - "openai" / "google": the Vercel AI SDK's native providers
  *   - "compat": `@ai-sdk/openai-compatible` against the provider's fixed base URL
  */
@@ -42,6 +44,7 @@ export interface FieldSpec {
   required: boolean;
   placeholder?: string;
   help?: string;
+  /** "select": the only allowed values. "text": suggestions (any value may be typed). */
   options?: { value: string; label: string }[];
 }
 export type ProviderRuntime = "claude" | "bedrock" | "openai" | "google" | "compat";
@@ -86,6 +89,26 @@ const PRICE_FIELDS: FieldSpec[] = [
 ];
 const NO_FEATURES = { caching: false, webSearch: false, vision: true };
 const fixed = (url: string) => () => url;
+
+/** Bedrock regions offered as suggestions (any AWS region name can be typed). */
+export const BEDROCK_REGIONS = [
+  "us-east-1",
+  "us-east-2",
+  "us-west-2",
+  "ca-central-1",
+  "sa-east-1",
+  "eu-central-1",
+  "eu-west-1",
+  "eu-west-2",
+  "eu-west-3",
+  "eu-north-1",
+  "eu-south-1",
+  "ap-northeast-1",
+  "ap-northeast-2",
+  "ap-south-1",
+  "ap-southeast-1",
+  "ap-southeast-2",
+];
 
 export const OPENAI_REGIONS: Record<string, string> = {
   global: "https://api.openai.com/v1",
@@ -187,20 +210,34 @@ export const PROVIDER_DEFS: ProviderDef[] = [
   },
   {
     id: "bedrock",
-    label: "Amazon Bedrock (Claude)",
+    label: "Amazon Bedrock",
     group: "popular",
-    blurb: "Claude on your AWS account and credits.",
+    blurb: "Claude, GPT-OSS, Llama, Nova, Mistral, DeepSeek and more on your AWS account, with one Bedrock API key.",
     keyUrl: "https://console.aws.amazon.com/bedrock/home#/api-keys",
     keyPrefixes: ["ABSK", "bedrock-api-key-"],
     fields: [
-      { key: "region", label: "AWS region", type: "text", required: true, placeholder: "us-east-1" },
-      { key: "apiKey", label: "Bedrock API key", type: "secret", required: false, help: "A long-term Bedrock API key, or an access key pair below. Leave all empty to use the server's AWS profile or instance role." },
-      { key: "accessKeyId", label: "AWS access key ID (optional)", type: "text", required: false, placeholder: "AKIA…" },
-      { key: "secretAccessKey", label: "AWS secret access key (optional)", type: "secret", required: false },
-      { key: "profile", label: "AWS profile (optional)", type: "text", required: false },
+      {
+        key: "region",
+        label: "AWS region",
+        // Typed values are allowed (new regions); the options are suggestions.
+        type: "text",
+        required: true,
+        placeholder: "us-east-1",
+        help: "The region your Bedrock API key and model access are in. Cross-region profiles (global., us., eu.…) can route to other regions.",
+        options: BEDROCK_REGIONS.map((r) => ({ value: r, label: r })),
+      },
+      {
+        key: "apiKey",
+        label: "Bedrock API key",
+        type: "secret",
+        required: true,
+        placeholder: "ABSK…",
+        help: "Create a long-term key in the Bedrock console (API keys). Short-term keys expire within hours, and Steward would stop working.",
+      },
     ],
-    accountModels: false,
-    recommended: { main: "anthropic.claude-opus-5-5", fast: "anthropic.claude-haiku-5-5" },
+    accountModels: true,
+    // Cross-region (global) profiles: the newest Claude models are invoked through an inference profile.
+    recommended: { main: "global.anthropic.claude-opus-5-5", fast: "global.anthropic.claude-haiku-5-5" },
     features: { caching: true, webSearch: false, vision: true },
     runtime: "bedrock",
     envKey: "AWS_BEARER_TOKEN_BEDROCK",
@@ -617,13 +654,25 @@ export function catalogProviders(): ProviderEntry[] {
   }));
 }
 
-/** A catalog model by id; Bedrock ids also match without (or with a different) region prefix. */
+/** Bedrock cross-region inference profile prefixes ("global.anthropic.claude-opus-5-5", "eu.amazon.nova-pro-v1:0"). */
+export const BEDROCK_PROFILE_PREFIX = /^(?:global|us-gov|us|eu|apac|au|jp|in|ca)\./;
+
+/** A Bedrock id without its region prefix; a bare Claude id ("claude-opus-5-5") gets its "anthropic." vendor. */
+export function bedrockBaseId(id: string): string {
+  const base = id.replace(BEDROCK_PROFILE_PREFIX, "");
+  return base.startsWith("claude-") ? `anthropic.${base}` : base;
+}
+
+/**
+ * A catalog model by id. Bedrock ids also match without (or with a different) region prefix, for any
+ * vendor: the exact id first, then the base model, then another profile of the same base model.
+ */
 export function findCatalogModel(provider: string, id: string, list?: CatalogModel[]): CatalogModel | undefined {
   const models = list ?? catalogFile().providers[provider] ?? [];
   const hit = models.find((m) => m.id === id);
   if (hit || provider !== "bedrock") return hit;
-  const base = id.replace(/^(?:[a-z]{2,6}\.)?(?:anthropic\.)?/, "");
-  return models.find((m) => m.id === `anthropic.${base}`);
+  const base = bedrockBaseId(id);
+  return models.find((m) => m.id === base) ?? models.find((m) => bedrockBaseId(m.id) === base);
 }
 
 /** List price of a model on a provider, from an account list first, then the bundled catalog. */

@@ -80,7 +80,7 @@ Ids: the model sees 8-character short ids; services resolve prefixes via `resolv
 
 ## Providers
 
-`brain/src/provider.ts` creates every client through `createClaudeClient`; model ids go through `modelFor` / `extrasFor`. Claude API and Bedrock use the Anthropic SDKs natively (Bedrock gets prefixed model ids and no betas or fallbacks). OpenAI, Gemini, OpenRouter, Ollama and OpenAI-compatible APIs carry `client.ai` and go through the Vercel AI SDK; each Claude SDK call site branches on it. Routes (`models.ts`: chat, plan, review, observe, classify) pick the main or fast model. Features only Claude has (the `web_search` server tool) throw `FeatureUnavailableError` instead of silently degrading; learning recommendations avoid needing it by searching with Exa or Firecrawl in code when connected.
+`brain/src/provider.ts` creates every client through `createClaudeClient`; model ids go through `modelFor` / `extrasFor`. The Claude API uses the Anthropic SDK natively; Bedrock does too when the main and fast models are both Claude (prefixed model ids, no betas or fallbacks), and otherwise carries `client.ai` on the Converse API (`@ai-sdk/amazon-bedrock`, one Bedrock API key as a bearer token). OpenAI, Gemini, OpenRouter, Ollama and OpenAI-compatible APIs carry `client.ai` and go through the Vercel AI SDK; each Claude SDK call site branches on it. Routes (`models.ts`: chat, plan, review, observe, classify) pick the main or fast model. Features only Claude has (the `web_search` server tool) throw `FeatureUnavailableError` instead of silently degrading; learning recommendations avoid needing it by searching with Exa or Firecrawl in code when connected.
 
 ## Runtime configuration
 

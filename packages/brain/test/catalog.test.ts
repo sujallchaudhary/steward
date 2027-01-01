@@ -44,8 +44,8 @@ describe("bundled model catalog", () => {
     expect(opus).toMatchObject({ name: "Claude Opus 5.5", input: ["text", "image"], price: { input: 4, output: 20, cacheRead: 0.2 } });
     // Only chat models: no image generation, embeddings or audio.
     for (const p of providers) for (const m of p.models) expect(m.id, `${p.id} ${m.id}`).not.toMatch(/embed|whisper|tts|:batch$/i);
-    // Bedrock runs through the Claude SDK: Claude only.
-    expect(catalogModels("bedrock").every((m) => m.id.includes("anthropic.claude"))).toBe(true);
+    // Bedrock carries every chat model (Claude on the Claude SDK, the rest through Converse).
+    expect(catalogModels("bedrock").some((m) => m.id === "openai.gpt-oss-120b-1:0")).toBe(true);
   });
 
   it("every provider's recommended main and fast models exist in its catalog (account-only providers have none)", () => {

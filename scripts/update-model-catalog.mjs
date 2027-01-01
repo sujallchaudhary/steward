@@ -90,9 +90,18 @@ function keep(provider, m, api) {
   if (SPECIALIST.test(String(m.id))) return false;
   // Batch-API variants (OpenRouter ":batch", Vercel "-batch") aren't for interactive chat.
   if (/[:-]batch$/.test(String(m.id))) return false;
-  // Steward runs Bedrock through the Claude SDK (AnthropicBedrockMantle): Claude models only.
-  if (provider === "bedrock" && !/(?:^|\.)anthropic\.claude/.test(String(m.id))) return false;
   return true;
+}
+
+/**
+ * Bedrock cross-region inference profiles: "global." / "us." / "eu." … in front of the base model id.
+ * Kept as separate entries (their ids and prices differ) but sorted next to their base model.
+ */
+const BEDROCK_PREFIX = /^(?:global|us-gov|us|eu|apac|au|jp|in|ca)\./;
+function bedrockOrder(a, b) {
+  const base = (id) => id.replace(BEDROCK_PREFIX, "");
+  const prefix = (id) => BEDROCK_PREFIX.exec(id)?.[0] ?? "";
+  return base(a.id).localeCompare(base(b.id)) || prefix(a.id).localeCompare(prefix(b.id));
 }
 
 /** Cloudflare AI Gateway: Steward calls the OpenAI-compatible /compat endpoint, which takes "<provider>/<model>". */
@@ -133,7 +142,7 @@ function build(dataDir, source) {
         if (!byId.has(t.id)) byId.set(t.id, t);
       }
     }
-    providers[provider] = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+    providers[provider] = [...byId.values()].sort(provider === "bedrock" ? bedrockOrder : (a, b) => a.id.localeCompare(b.id));
   }
   const sorted = Object.fromEntries(Object.entries(providers).sort(([a], [b]) => a.localeCompare(b)));
   return { source, license: "MIT (pi-ai); see THIRD_PARTY_NOTICES.md", providers: sorted };
