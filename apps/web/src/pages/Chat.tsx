@@ -34,6 +34,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import { FeedbackBar } from "../components/Chat.tsx";
 import { LiveTurnBubble, TurnSteps } from "../components/ChatTurn.tsx";
+import { TaskChips, TasksLine, useChatDraft } from "../components/ChatTasks.tsx";
 import { ImageAttachError, filesToPayload } from "../components/ImageAttach.tsx";
 import { ErrorNote, Monogram, cn } from "../components/ui.tsx";
 import { type ChatMessage, type ChatSession, MAX_CHAT_IMAGES, api } from "../lib/api.ts";
@@ -266,6 +267,7 @@ export function ChatPage() {
   const chat = useChatTurn();
   const turn = chat.turn;
   const running = turn?.status === "running";
+  useChatDraft(setText);
 
   const send = useMutation({
     mutationFn: async (m: { text: string; files: File[] }) => {
@@ -344,7 +346,7 @@ export function ChatPage() {
                 </div>
               </ConversationEmptyState>
             ) : (
-              history.map((m) => {
+              history.map((m, i) => {
                 const day = dayLabel(m.createdAt);
                 const divider = day !== lastDay;
                 lastDay = day;
@@ -358,6 +360,7 @@ export function ChatPage() {
                       </div>
                     )}
                     <ChatRow m={m} />
+                    <TaskChips m={m} prev={history[i - 1]} />
                   </Fragment>
                 );
               })
@@ -402,6 +405,7 @@ export function ChatPage() {
                 ))}
               </Suggestions>
             )}
+            <TasksLine />
             <PromptInput
               accept="image/png,image/jpeg,image/webp,image/gif"
               multiple

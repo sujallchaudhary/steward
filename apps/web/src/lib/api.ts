@@ -1318,3 +1318,124 @@ export const modelsApi = {
   keyHint: (body: { provider: string; apiKey: string }) => api.post<KeyHint>("/api/models/key-hint", body),
   decisions: (body: { source: DecisionChoice["source"]; connectionId?: string; model?: string }) => api.post<DecisionChoice>("/api/models/decisions", body),
 };
+
+// ---------- Background tasks and schedules (contract: steward-tasks-contract.md) ----------
+// Names follow the server (`AgentTask`, `AgentTaskStatus`, `TaskStep`, `Timing`, `NewScheduleInput`),
+// except the server's `Schedule`: this file already uses that name for the day timetable, so it is
+// `AgentSchedule` here (same shape).
+export type AgentTaskStatus = "queued" | "working" | "waiting_approval" | "done" | "failed" | "stopped";
+export interface TaskStep {
+  label: string;
+  status: "running" | "ok" | "error";
+  ms?: number;
+  at: string;
+}
+/** A background agent run: started from chat, by a schedule, or by hand. */
+export interface AgentTask {
+  id: string;
+  title: string;
+  goal: string;
+  doneWhen: string | null;
+  status: AgentTaskStatus;
+  origin: "chat" | "schedule" | "manual";
+  scheduleId: string | null;
+  /** The owner's verbatim words that authorised it. */
+  ownerQuote: string;
+  sourceMessageId: number | null;
+  /** Short live status ("Checking Hajiri attendance"). */
+  nowLine: string | null;
+  /** Capped to the last 50. */
+  steps: TaskStep[];
+  /** Final text posted to the owner (null when quiet / none). */
+  result: string | null;
+  /** The run ended with NO_REPLY (nothing to report). */
+  quiet: boolean;
+  error: string | null;
+  costUsd: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+/** Mirrors core/planning/recurrence.ts (weekdays: 0 = Sunday … 6 = Saturday). */
+export type RecurrenceRule =
+  | { type: "daily"; interval: number }
+  | { type: "weekly"; interval: number; weekdays: number[] }
+  | { type: "monthly"; interval: number; monthDay: number }
+  | { type: "monthly_last_day"; interval: number }
+  | { type: "monthly_weekday"; interval: number; weekday: number; weekOfMonth: number };
+/** `rule` is usually the JSON rule; the server may also send the compact string form ("weekly:MO,TH/2"). */
+export type Timing =
+  | { kind: "once"; at: string }
+  | { kind: "recurring"; rule: RecurrenceRule | string; time: string };
+export interface AgentSchedule {
+  id: string;
+  name: string;
+  /** The work, as the agent should do it. */
+  instruction: string;
+  /** The owner's verbatim request (permissions). */
+  ownerQuote: string;
+  timing: Timing;
+  tz: string;
+  nextRunAt: string | null;
+  active: boolean;
+  tier: "main" | "fast";
+  reportOnlyChanges: boolean;
+  /** Last reported result (for "only tell me what changed"). */
+  baseline: string | null;
+  consecutiveFailures: number;
+  pausedReason: string | null;
+  lastRunAt: string | null;
+  lastTaskId: string | null;
+  estMonthlyUsd: number | null;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+export type ScheduleListItem = AgentSchedule & { nextRuns: string[] };
+export type ScheduleDetail = AgentSchedule & { runs: AgentTask[] };
+/** Body of POST /api/schedules (server: `NewScheduleInput`). */
+export interface NewScheduleInput {
+  name: string;
+  instruction: string;
+  timing: Timing;
+  tier?: "main" | "fast";
+  reportOnlyChanges?: boolean;
+}
+/** SSE event `task` on /api/events. */
+export interface TaskEvent {
+  taskId: string;
+  kind: "status" | "step" | "now" | "result";
+  task?: AgentTask;
+  step?: TaskStep;
+  text?: string;
+}
+
+/**
+ * Base path of the background-task routes. The contract says /api/tasks, which today also serves the
+ * to-do list (GET /api/tasks?status=…); change it here if the server mounts them elsewhere.
+ */
+export const AGENT_TASKS_PATH = "/api/tasks";
+
+async function tasksRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // Dev-only fixtures (VITE_MOCK_TASKS=1 at build time, see lib/tasks-mock.ts). __MOCK_TASKS__ is a
+  // compile-time constant, so a normal build drops this branch and the mock chunk.
+  if (typeof __MOCK_TASKS__ !== "undefined" && __MOCK_TASKS__) {
+    const { mockTasksRequest } = await import("./tasks-mock.ts");
+    return mockTasksRequest<T>(method, path, body);
+  }
+  return request<T>(method, path, body);
+}
+
+const enc = encodeURIComponent;
+export const tasksApi = {
+  list: (status: "open" | "finished", limit = 50) => tasksRequest<{ tasks: AgentTask[] }>("GET", `${AGENT_TASKS_PATH}?status=${status}&limit=${limit}`),
+  get: (id: string) => tasksRequest<AgentTask>("GET", `${AGENT_TASKS_PATH}/${enc(id)}`),
+  stop: (id: string) => tasksRequest<AgentTask>("POST", `${AGENT_TASKS_PATH}/${enc(id)}/stop`, {}),
+  schedules: () => tasksRequest<{ schedules: ScheduleListItem[] }>("GET", "/api/schedules"),
+  schedule: (id: string) => tasksRequest<ScheduleDetail>("GET", `/api/schedules/${enc(id)}`),
+  createSchedule: (body: NewScheduleInput) => tasksRequest<AgentSchedule>("POST", "/api/schedules", body),
+  updateSchedule: (id: string, body: Partial<NewScheduleInput> & { active?: boolean }) => tasksRequest<AgentSchedule>("PATCH", `/api/schedules/${enc(id)}`, body),
+  runSchedule: (id: string) => tasksRequest<AgentTask>("POST", `/api/schedules/${enc(id)}/run`, {}),
+  archiveSchedule: (id: string) => tasksRequest<{ ok: true }>("POST", `/api/schedules/${enc(id)}/archive`, {}),
+};

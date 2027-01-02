@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   BookUser,
+  Bot,
   Brain,
   CalendarCheck,
   CalendarRange,
@@ -57,6 +58,7 @@ import { type LiveStatus, useLiveUpdates } from "../lib/live.ts";
 import { Link, navigate, usePath } from "../lib/router.tsx";
 import { Monogram } from "./ui.tsx";
 import { UpdateAvailableItem } from "./Updates.tsx";
+import { useOpenTasks } from "./background/queries.ts";
 
 type NavItem = { href: string; label: string; icon: typeof Clock };
 
@@ -74,6 +76,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     label: "Plan",
     items: [
       { href: "/tasks", label: "Tasks", icon: ListChecks },
+      { href: "/background", label: "Background", icon: Bot },
       { href: "/goals", label: "Goals", icon: Target },
       { href: "/people", label: "People", icon: Users },
       { href: "/review", label: "Weekly review", icon: CalendarRange },
@@ -294,6 +297,7 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
     select: (m) => m.filter((x) => x.state === "offered" || x.state === "open").length,
     staleTime: 30_000,
   });
+  const { data: openTasks } = useOpenTasks();
   // A dot on Models while a connection needs attention (key rejected, quota, …).
   const { data: modelsAttention } = useQuery({
     queryKey: ["models"],
@@ -334,6 +338,11 @@ function AppSidebar({ path, onLogout }: { path: string; onLogout: () => void }) 
                       </Link>
                     </SidebarMenuButton>
                     {item.href === "/inbox" && inbox ? <SidebarMenuBadge className="tabular">{inbox}</SidebarMenuBadge> : null}
+                    {item.href === "/background" && openTasks?.length ? (
+                      <SidebarMenuBadge className="tabular" aria-label={`${openTasks.length} running`}>
+                        {openTasks.length}
+                      </SidebarMenuBadge>
+                    ) : null}
                     {item.href === "/models" && modelsAttention ? (
                       <SidebarMenuBadge aria-label="Needs attention">
                         <span className="size-1.5 rounded-full bg-danger" />

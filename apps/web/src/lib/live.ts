@@ -7,6 +7,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 import type { TurnEvent } from "./api.ts";
+import { applyTaskEventToCache, emitTaskEvent, onTaskEvent } from "./task-live.ts";
+import { parseTaskEvent } from "./tasks.ts";
 
 export type LiveStatus = "connecting" | "live" | "reconnecting" | "polling";
 
@@ -63,6 +65,7 @@ export function useLiveUpdates(): LiveStatus {
     let readyTimer: ReturnType<typeof setTimeout> | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     let closed = false;
+    const offTasks = onTaskEvent((ev) => applyTaskEventToCache(qc, ev)); // background-task steps (lib/task-live.ts)
 
     const stopPolling = () => {
       if (poll) clearInterval(poll);
@@ -104,6 +107,10 @@ export function useLiveUpdates(): LiveStatus {
           /* a malformed event is ignored; the chat polls its turn as a fallback */
         }
       });
+      es.addEventListener("task", (m) => {
+        const ev = parseTaskEvent((m as MessageEvent<string>).data);
+        if (ev) emitTaskEvent(ev);
+      });
       // EventSource retries some errors by itself; we take over so backoff and polling stay in our hands.
       es.onerror = fail;
     };
@@ -119,6 +126,7 @@ export function useLiveUpdates(): LiveStatus {
     open();
     return () => {
       closed = true;
+      offTasks();
       document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(retry);
       clearTimeout(readyTimer);

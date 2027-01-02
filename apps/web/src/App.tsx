@@ -23,12 +23,15 @@ import { Today } from "./pages/Today.tsx";
 const Usage = lazy(() => import("./pages/Usage.tsx").then((m) => ({ default: m.Usage })));
 // The full-page chat (AI Elements + markdown renderer) is also loaded on demand.
 const ChatPage = lazy(() => import("./pages/Chat.tsx").then((m) => ({ default: m.ChatPage })));
+// Background tasks & schedules (pulls in the motion-based shimmer): on demand too.
+const Background = lazy(() => import("./pages/Background.tsx").then((m) => ({ default: m.Background })));
 const Review = lazy(() => import("./pages/Review.tsx").then((m) => ({ default: m.Review })));
 
 const PAGES: Record<string, React.ComponentType> = {
   "/": Today,
   "/chat": ChatPage,
   "/tasks": Tasks,
+  "/background": Background,
   "/goals": Goals,
   "/people": People,
   "/learning": Learning,
