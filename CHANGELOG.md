@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+**Background tasks and schedules.** Ask in chat ("every evening at 8, check my attendance in Hajiri…", or "do this in the background") or use the new Background page. Results arrive in chat, Telegram or WhatsApp. One prompt-cache rewrite per conversation after updating (the system prompt grew slightly).
+
 ### Added
 - **Background tasks and schedules now do the work.** Ask in chat ("look into flats in Pune and send me the best 3, in the background"; "every evening at 8, check my Hajiri attendance and pin tomorrow's classes I must attend to stay above 75%") and Steward starts a task or sets up a schedule, confirms it in one message (when it runs, next run, estimated cost per month) and posts the result when it's done. Each run is the chat agent on its own short brief (never the chat history), with live steps and a "now" line on the Background page, Stop, a per-run cost cap ("Stopped at its cost limit"), and "nothing to report" staying quiet. New chat tools: `start_task`, `task_status`, `stop_task`, `create_schedule`, `update_schedule`, `pause_schedule`, `resume_schedule`, `archive_schedule`, `run_schedule_now`, `list_schedules` (writes aren't served over MCP).
 - Background runs' permissions come from the words that started them: connected-app changes those words cover run, anything else files an approval (the run carries on and says what's waiting), and tools that need your exact words only accept words from that request. Runs can't start tasks, create or change schedules, change limits, send sign-in links, switch the model or approve requests.
