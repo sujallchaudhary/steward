@@ -695,7 +695,7 @@ export interface ModelsCatalog {
 /** An active failure alert (GET /api/alerts): shown as a dashboard banner until it clears or is dismissed. */
 export interface Problem {
   key: string;
-  kind: "job" | "telegram" | "whatsapp" | "google" | "budget";
+  kind: "job" | "telegram" | "whatsapp" | "google" | "budget" | "chatgpt";
   title: string;
   detail: string;
   since: string;
@@ -1254,6 +1254,8 @@ export interface CatalogModel {
   price: ModelPrice | null;
   free?: boolean;
   recommended?: "main" | "fast";
+  /** Paid by the owner's ChatGPT plan: no per-token price. */
+  plan?: boolean;
 }
 export interface FieldSpec {
   key: string;
@@ -1279,8 +1281,23 @@ export interface ProviderEntry {
   recommended: { main: string; fast: string } | null;
   models: CatalogModel[];
   features: { caching: boolean; webSearch: boolean; vision: boolean };
+  /** Connected by a sign-in flow instead of a key form ("chatgpt": Continue with ChatGPT). */
+  signIn?: "chatgpt";
+  /** Usage is paid by the owner's plan (no per-token prices). */
+  planUsage?: boolean;
 }
-export type ConnectionStatus = "unchecked" | "checking" | "ok" | "error" | "needs_key";
+export type ConnectionStatus = "unchecked" | "checking" | "ok" | "error" | "needs_key" | "usage_limit" | "needs_signin";
+/** ChatGPT plan connections (server: ChatGptPlanView). */
+export interface ChatGptPlanView {
+  signedIn: boolean;
+  email?: string;
+  /** The grant allows plan usage (chatgpt.tokens.use.direct). */
+  planUsage: boolean;
+  /** Usage limit reached: plan requests are paused. */
+  limited: boolean;
+  /** Show the one-time welcome. */
+  welcomePending: boolean;
+}
 export interface ModelConnection {
   id: string;
   provider: string;
@@ -1295,6 +1312,7 @@ export interface ModelConnection {
   fields: Record<string, string>;
   hasKey: boolean;
   lockedByEnv: boolean;
+  plan?: ChatGptPlanView;
 }
 export interface ModelSelection {
   connectionId: string;
@@ -1332,11 +1350,16 @@ export const modelsApi = {
   addConnection: (body: { provider: string; label?: string; fields: Record<string, string> }) => api.post<ModelConnection>("/api/models/connections", body),
   updateConnection: (id: string, body: { label?: string; fields?: Record<string, string> }) => api.patch<ModelConnection>(`/api/models/connections/${encodeURIComponent(id)}`, body),
   reload: (id: string) => api.post<ModelConnection>(`/api/models/connections/${encodeURIComponent(id)}/reload`),
-  remove: (id: string) => api.del<{ ok: true }>(`/api/models/connections/${encodeURIComponent(id)}`),
+  remove: (id: string) => api.del<{ ok: true; revoked?: boolean }>(`/api/models/connections/${encodeURIComponent(id)}`),
   select: (body: { connectionId: string; model: string; fastModel?: string }) => api.post<SelectResult>("/api/models/select", body),
   check: () => api.post<CheckResult>("/api/models/check"),
   keyHint: (body: { provider: string; apiKey: string }) => api.post<KeyHint>("/api/models/key-hint", body),
   decisions: (body: { source: DecisionChoice["source"]; connectionId?: string; model?: string }) => api.post<DecisionChoice>("/api/models/decisions", body),
+  // Continue with ChatGPT: start → sign in → paste the callback address → finish.
+  chatgptStart: (body: { newAccount?: boolean; consent?: boolean } = {}) => api.post<{ url: string }>("/api/models/chatgpt/start", body),
+  chatgptFinish: (url: string) => api.post<ModelConnection>("/api/models/chatgpt/finish", { url }),
+  chatgptSignOut: (connectionId: string) => api.post<{ connection: ModelConnection; revoked: boolean }>("/api/models/chatgpt/signout", { connectionId }),
+  chatgptWelcomeSeen: () => api.post<{ ok: true }>("/api/models/chatgpt/welcome-seen"),
 };
 
 // ---------- Background tasks and schedules (contract: steward-tasks-contract.md) ----------

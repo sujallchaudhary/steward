@@ -121,6 +121,7 @@ const FIX_AT: Record<Problem["kind"], { href: string; label: string }> = {
   whatsapp: { href: "/connectors", label: "Connectors" },
   google: { href: "/connectors", label: "Connectors" },
   budget: { href: "/settings", label: "Settings" },
+  chatgpt: { href: "/models", label: "Models" },
 };
 
 /** Active failure alerts (job failing, channel down, Google revoked, spend cap). Each can be dismissed until it clears. */

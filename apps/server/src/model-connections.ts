@@ -51,8 +51,11 @@ import {
   updateModelConnection,
 } from "@steward/core";
 import { and, isNull } from "drizzle-orm";
+import type { JWTVerifyGetKey } from "jose";
+import { ChatGptPlan, asOwner, clearedTokens } from "./chatgpt-plan.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { decryptJson, encryptJson } from "./crypto.ts";
+import { type ChatGptDiscovery, ChatGptSignInError } from "./integrations/chatgpt-signin.ts";
 import type { IntegrationStore } from "./integrations/store.ts";
 import { type FetchLike, classifyFailure, failureText, listAccountModels, mergeWithCatalog, probeModel } from "./model-discovery.ts";
 
@@ -70,6 +73,18 @@ export interface ModelConnection {
   fields: Record<string, string>;
   hasKey: boolean;
   lockedByEnv: boolean;
+  /** ChatGPT plan connections: who is signed in and whether plan usage is allowed. */
+  plan?: ChatGptPlanView;
+}
+export interface ChatGptPlanView {
+  signedIn: boolean;
+  email?: string;
+  /** The grant includes chatgpt.tokens.use.direct (else: offer to enable it, no inference). */
+  planUsage: boolean;
+  /** The usage limit paused plan requests (Usage limit reached · Manage usage). */
+  limited: boolean;
+  /** Show the one-time "You're using your ChatGPT plan" welcome. */
+  welcomePending: boolean;
 }
 export interface ModelSelection {
   connectionId: string;
@@ -142,6 +157,8 @@ export interface ModelsDeps {
   dailyBudgetUsd?: () => number;
   /** Check request timeout (20 s). */
   checkTimeoutMs?: number;
+  /** ChatGPT plan sign-in (tests: a local key set and discovery document; loopback listener off). */
+  chatgpt?: { jwks?: JWTVerifyGetKey; discovery?: ChatGptDiscovery; loopback?: boolean; revokeBackoffMs?: number };
 }
 
 const SELECTED_ENV = "env";
@@ -171,12 +188,43 @@ export class ModelsManager {
   private fetchFn: FetchLike;
   private now: () => Date;
   private timeoutMs: number;
+  /** ChatGPT plan connections: sign-in, tokens, the usage-limit pause (chatgpt-plan.ts). */
+  readonly plan: ChatGptPlan;
+  private planWelcomeSeen = false;
 
   private constructor(private deps: ModelsDeps) {
     this.env = Object.fromEntries(Object.entries(deps.env ?? process.env).filter(([, v]) => v !== undefined && v !== ""));
     this.fetchFn = deps.fetch ?? ((url, init) => fetch(url, init));
     this.now = deps.now ?? (() => new Date());
     this.timeoutMs = deps.checkTimeoutMs ?? 20_000;
+    this.plan = new ChatGptPlan({
+      store: deps.store,
+      fetch: this.fetchFn,
+      now: this.now,
+      log: deps.log,
+      jwks: deps.chatgpt?.jwks,
+      discovery: deps.chatgpt?.discovery,
+      loopback: deps.chatgpt?.loopback ?? !deps.fetch,
+      revokeBackoffMs: deps.chatgpt?.revokeBackoffMs,
+      host: {
+        fields: (id) => this.find(id)?.fields,
+        status: (id) => this.find(id)?.status,
+        save: async (id, patch) => {
+          await updateModelConnection(
+            this.deps.db,
+            id,
+            {
+              ...(patch.fields && { fieldsEnc: encryptJson(this.deps.secret, patch.fields) }),
+              ...(patch.status && { status: patch.status, checkedAt: this.now() }),
+              ...(patch.error !== undefined && { error: patch.error }),
+            },
+            this.now(),
+          );
+          await this.refresh();
+          this.changed();
+        },
+      },
+    });
   }
 
   /** Load connections and state; migrates the old `claude` section once. */
@@ -185,6 +233,7 @@ export class ModelsManager {
     m.state = (await deps.store.get<State>("models"))?.credentials ?? {};
     await m.refresh();
     if (!m.state.migrated) await m.migrateLegacy();
+    m.planWelcomeSeen = (await deps.store.get<{ welcomeSeen?: boolean }>("chatgpt"))?.credentials?.welcomeSeen === true;
     return m;
   }
 
@@ -228,7 +277,8 @@ export class ModelsManager {
   /** STEWARD_PROVIDER: the server-managed connection the selection is forced onto. */
   private primaryEnvProvider(): string | undefined {
     const p = this.env.STEWARD_PROVIDER?.trim();
-    return p && providerDef(p) ? p : undefined;
+    // A sign-in provider (ChatGPT) has no key to put in the environment.
+    return p && providerDef(p) && !providerDef(p)!.signIn ? p : undefined;
   }
 
   private envConnections(): Conn[] {
@@ -424,6 +474,7 @@ export class ModelsManager {
   private defaultFast(c: Conn, main: string): string {
     const def = providerDef(c.provider);
     if (c.provider === "anthropic") return ROUTES.classify.model;
+    if (c.provider === "chatgpt") return c.models.find((m) => m.recommended === "fast" && m.id !== main)?.id ?? main;
     if (c.provider === "bedrock") {
       if (!isBedrockClaudeModel(main)) return main;
       const prefix = main.startsWith("claude-") ? "" : main.slice(0, main.length - bedrockBaseId(main).length);
@@ -469,6 +520,7 @@ export class ModelsManager {
 
   private statusOf(c: Conn): ConnectionStatus {
     const def = providerDef(c.provider);
+    if (c.provider === "chatgpt" && !c.fields.refreshToken && !c.fields.accessToken) return "needs_signin";
     // Bedrock connections migrated from the old settings may use access keys, a profile or the server's
     // AWS role instead of an API key (new ones can't be saved without one).
     const needsKey = c.provider !== "bedrock" && def?.fields.some((f) => f.required && f.type === "secret" && !c.fields[f.key]);
@@ -491,9 +543,16 @@ export class ModelsManager {
       models: c.models,
       modelsSource: c.modelsSource,
       fields: visible,
-      hasKey: Boolean(c.fields.apiKey || c.fields.secretAccessKey),
+      hasKey: Boolean(c.fields.apiKey || c.fields.secretAccessKey || c.fields.refreshToken),
       lockedByEnv: c.lockedByEnv,
+      ...(c.provider === "chatgpt" && { plan: this.planView(c) }),
     };
+  }
+
+  private planView(c: Conn): ChatGptPlanView {
+    const signedIn = Boolean(c.fields.refreshToken || c.fields.accessToken);
+    const planUsage = signedIn && c.fields.planUsage !== "off";
+    return { signedIn, ...(c.fields.email && { email: c.fields.email }), planUsage, limited: c.status === "usage_limit", welcomePending: planUsage && !this.planWelcomeSeen };
   }
 
   view(): ModelsView {
@@ -587,6 +646,7 @@ export class ModelsManager {
   async create(input: { provider: string; label?: string; fields: Record<string, string> }): Promise<ModelConnection> {
     const def = providerDef(input.provider);
     if (!def) throw new ModelsError(422, "Unknown provider.");
+    if (def.signIn) throw new ModelsError(422, `${def.label} connects with Continue with ChatGPT, not a key.`);
     const fields = this.validateFields(def, input.fields ?? {});
     const listed = listsAccountModels(def, fields) ? await this.discover(def, fields, { orCatalog: true }) : null;
     const account = Boolean(listed);
@@ -617,7 +677,8 @@ export class ModelsManager {
     const def = providerDef(c.provider)!;
     const patch: Parameters<typeof updateModelConnection>[2] = {};
     if (input.label !== undefined) patch.label = input.label.trim().slice(0, LABEL_MAX) || def.label;
-    if (input.fields) {
+    if (input.fields && Object.keys(input.fields).length && def.signIn) throw new ModelsError(422, `${def.label} has nothing to edit; sign in again instead.`);
+    if (input.fields && !def.signIn) {
       const fields = { ...this.validateFields(def, input.fields, c.fields), ...(c.fields.images && { images: c.fields.images }) };
       const changedFields = JSON.stringify(fields) !== JSON.stringify(c.fields);
       if (changedFields) {
@@ -643,6 +704,13 @@ export class ModelsManager {
   async reload(id: string): Promise<ModelConnection> {
     const c = this.must(id);
     const def = providerDef(c.provider)!;
+    if (def.signIn) {
+      const models = await this.planModels(c.id);
+      await updateModelConnection(this.deps.db, id, { modelsCache: models, modelsSource: "account", ...(c.status !== "usage_limit" && { status: "ok", error: null }), checkedAt: this.now() }, this.now());
+      await this.refresh();
+      this.changed();
+      return this.toView(this.must(id));
+    }
     if (!listsAccountModels(def, c.fields)) {
       if (!c.lockedByEnv) await updateModelConnection(this.deps.db, id, { modelsCache: catalogModels(def.id), modelsSource: "catalog" }, this.now());
       await this.refresh();
@@ -662,12 +730,15 @@ export class ModelsManager {
     return this.toView(this.must(id));
   }
 
-  async remove(id: string): Promise<void> {
+  /** Soft-delete a connection. A ChatGPT sign-in is revoked first (`revoked` false = not confirmed). */
+  async remove(id: string): Promise<{ revoked?: boolean }> {
     const c = this.must(id);
     if (c.lockedByEnv) throw new ModelsError(409, "This connection is set in the server environment; remove its variable there.");
     const sel = this.selection();
     const others = this.conns.filter((x) => x.id !== id);
     if (sel?.connectionId === id && others.length) throw new ModelsError(409, "This is the connection Steward uses. Select a model from another connection first.");
+    const revoked = c.provider === "chatgpt" ? await this.plan.revoke(c.fields) : undefined;
+    if (c.provider === "chatgpt") await updateModelConnection(this.deps.db, id, { fieldsEnc: encryptJson(this.deps.secret, clearedTokens(c.fields)) }, this.now());
     await removeModelConnection(this.deps.db, id, this.now());
     const patch: Partial<State> = {};
     if (this.state.selection?.connectionId === id) patch.selection = null;
@@ -675,6 +746,7 @@ export class ModelsManager {
     if (Object.keys(patch).length) await this.saveState(patch);
     await this.refresh();
     this.changed();
+    return revoked === undefined ? {} : { revoked };
   }
 
   /** Save the selection, then run the tiny check (≤ 20 s), offering a smaller model when it fails. */
@@ -714,6 +786,8 @@ export class ModelsManager {
   checkInBackground(): void {
     const sel = this.selection();
     if (!sel) return;
+    // Not the owner's retry: a ChatGPT plan paused by its usage limit isn't asked again at startup.
+    if (this.planStatus()?.status === "usage_limit") return;
     void this.runCheck(this.must(sel.connectionId), sel.model, sel.fastModel, { fallback: false })
       .then((r) => this.deps.log?.[r.ok ? "info" : "warn"]({ model: sel.model, ok: r.ok, error: r.error }, "model check at startup"))
       .catch((err) => this.deps.log?.warn({ err: String(err) }, "model check at startup failed"));
@@ -733,6 +807,7 @@ export class ModelsManager {
   }
 
   private secretsOf(c: Conn): string[] {
+    if (c.provider === "chatgpt") return [c.fields.accessToken, c.fields.refreshToken, c.fields.idToken].filter((v): v is string => Boolean(v));
     return Object.entries(c.fields)
       .filter(([k]) => isSecretField(providerDef(c.provider), k))
       .map(([, v]) => v);
@@ -751,7 +826,8 @@ export class ModelsManager {
 
   private async probe(c: Conn, model: string, ms: number): Promise<{ ok: true } | { ok: false; failure: ReturnType<typeof classifyFailure> }> {
     try {
-      await probeModel(this.clientFor(c, model, model), AbortSignal.timeout(ms));
+      // The owner asked for this check: on a paused ChatGPT plan it is the owner's retry.
+      await asOwner(() => probeModel(this.clientFor(c, model, model), AbortSignal.timeout(ms)));
       return { ok: true };
     } catch (err) {
       return { ok: false, failure: classifyFailure(err) };
@@ -760,13 +836,21 @@ export class ModelsManager {
 
   private async runCheck(c: Conn, model: string, fast: string, opts: { fallback: boolean }): Promise<CheckResult> {
     const started = Date.now();
-    await this.setStatus(c, "checking", c.error);
+    // A paused ChatGPT plan stays paused (background work keeps seeing it) until this check succeeds.
+    if (!(c.provider === "chatgpt" && c.status === "usage_limit")) await this.setStatus(c, "checking", c.error);
     const first = await this.probe(c, model, this.timeoutMs);
     if (first.ok || first.failure.busy) {
       await this.setStatus(this.must(c.id), "ok", null);
       return { ok: true };
     }
-    const error = failureText(c.label, first.failure, this.secretsOf(c));
+    const error = failureText(c.label, first.failure, this.secretsOf(c), c.provider === "chatgpt" ? "" : undefined);
+    // ChatGPT plan: the usage limit and sign-in problems are states of their own, with no smaller model to offer.
+    if (c.provider === "chatgpt" && (/subscription_sharing_usage_limit_exceeded/.test(error) || /signed out of ChatGPT|Enable ChatGPT plan usage/.test(error))) {
+      const fresh = this.must(c.id);
+      const status: ConnectionStatus = /usage_limit_exceeded/.test(error) ? "usage_limit" : fresh.fields.refreshToken ? "error" : "needs_signin";
+      await this.setStatus(fresh, status, error);
+      return { ok: false, error };
+    }
     let fallback: CheckResult["fallback"];
     // The whole check stays within the timeout: no fallback after a timeout or a rejected key.
     const left = this.timeoutMs - (Date.now() - started);
@@ -821,6 +905,11 @@ export class ModelsManager {
   /** A client for one connection with the given main and fast models. */
   clientFor(c: Conn, main: string, fast: string): ClaudeClient {
     const f = c.fields;
+    if (c.provider === "chatgpt") {
+      // The owner's ChatGPT plan: $0 per token here (spend caps don't apply), tokens still recorded.
+      const free = { input: 0, output: 0 };
+      return createClaudeClient({ kind: "chatgpt", label: c.label, model: main, fastModel: fast, prices: { main: free, fast: free }, vision: this.visionFor(c, main), fetch: this.plan.fetchFor(c.id) });
+    }
     if (c.provider === "anthropic") return createClaudeClient({ kind: "anthropic", anthropicApiKey: f.apiKey || undefined, model: main, fastModel: fast });
     if (c.provider === "bedrock") {
       // Claude SDK when both models are Claude, else the Converse API (provider.ts decides).
@@ -875,7 +964,18 @@ export class ModelsManager {
     try {
       const client = this.clientFor(c, sel.model, sel.fastModel);
       const status = this.statusOf(c);
-      const error = status === "needs_key" ? `Add the API key for ${c.label}.` : status === "error" ? (c.error ?? `${c.label} failed its last check.`) : undefined;
+      const error =
+        status === "needs_key"
+          ? `Add the API key for ${c.label}.`
+          : status === "needs_signin"
+            ? "You're signed out of ChatGPT. Sign in again with Continue with ChatGPT under Connectors → Models."
+            : status === "usage_limit"
+              ? (c.error ?? "ChatGPT usage limit reached · Manage usage: https://chatgpt.com/settings/usage")
+              : c.provider === "chatgpt" && c.fields.planUsage === "off"
+                ? "ChatGPT plan usage isn't enabled. Under Connectors → Models, choose Enable ChatGPT plan usage."
+                : status === "error"
+                  ? (c.error ?? `${c.label} failed its last check.`)
+                  : undefined;
       return { client, ...(error && { error }), ...(c.provider !== "anthropic" && { research: research() }), label: `${c.label} · ${this.modelName(c, sel.model)}` };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
@@ -904,7 +1004,99 @@ export class ModelsManager {
     const c = sel ? this.find(sel.connectionId) : undefined;
     if (!c) return false;
     const s = this.statusOf(c);
-    return s === "ok" || s === "unchecked" || s === "checking";
+    return s === "ok" || s === "unchecked" || s === "checking" || s === "usage_limit";
+  }
+
+  // ---------- ChatGPT plan ("Continue with ChatGPT") ----------
+
+  private chatgptConn(): Conn | undefined {
+    return this.conns.find((c) => c.provider === "chatgpt" && !c.lockedByEnv);
+  }
+
+  /** The authorize URL for Continue with ChatGPT (`consent`: enable plan usage after a decline). */
+  async chatgptStart(opts: { newAccount?: boolean; consent?: boolean; sameMachine?: boolean } = {}): Promise<{ url: string }> {
+    const existing = this.chatgptConn();
+    return this.plan.start({
+      ...opts,
+      ...(existing?.fields.idToken && !opts.newAccount && { idTokenHint: existing.fields.idToken }),
+      onCallback: async (url) => void (await this.chatgptFinish(url)),
+    });
+  }
+
+  /** The pasted callback address → the ChatGPT connection (created, or the existing one signed in again). */
+  async chatgptFinish(url: string): Promise<ModelConnection> {
+    let done;
+    try {
+      done = await this.plan.finish(url);
+    } catch (err) {
+      if (err instanceof ChatGptSignInError) throw new ModelsError(422, err.message);
+      throw err;
+    }
+    const def = providerDef("chatgpt")!;
+    const at = this.now();
+    let id = this.chatgptConn()?.id;
+    const fieldsEnc = encryptJson(this.deps.secret, done.fields);
+    const label = done.email ? `ChatGPT (${done.email})`.slice(0, LABEL_MAX) : def.label;
+    if (id) {
+      await updateModelConnection(this.deps.db, id, { fieldsEnc, label, status: done.planUsage ? "unchecked" : "error", error: done.planUsage ? null : "ChatGPT plan usage wasn't allowed at sign-in.", checkedAt: at }, at);
+    } else {
+      const row = await createModelConnection(this.deps.db, { provider: "chatgpt", label, fieldsEnc, status: done.planUsage ? "unchecked" : "error", error: done.planUsage ? null : "ChatGPT plan usage wasn't allowed at sign-in.", modelsCache: [], modelsSource: "catalog" }, at);
+      id = row.id;
+    }
+    await this.refresh();
+    // The account's models (the live list decides the defaults); a failure keeps the sign-in.
+    if (done.planUsage) {
+      try {
+        const models = await this.planModels(id);
+        await updateModelConnection(this.deps.db, id, { modelsCache: models, modelsSource: "account", status: "ok", error: null, checkedAt: this.now() }, this.now());
+      } catch (err) {
+        this.deps.log?.warn({ err: err instanceof Error ? err.message : String(err) }, "chatgpt: model list after sign-in failed");
+        await updateModelConnection(this.deps.db, id, { error: err instanceof Error ? err.message : String(err) }, this.now());
+      }
+      await this.refresh();
+    }
+    this.changed();
+    return this.toView(this.must(id));
+  }
+
+  private async planModels(id: string): Promise<CatalogModel[]> {
+    try {
+      return await this.plan.listModels(id);
+    } catch (err) {
+      throw new ModelsError(422, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Sign out: revoke, clear the tokens (registration kept). `revoked` false = remote revocation not confirmed. */
+  async chatgptSignOut(id: string): Promise<{ connection: ModelConnection; revoked: boolean }> {
+    const c = this.must(id);
+    if (c.provider !== "chatgpt") throw new ModelsError(422, "That isn't a ChatGPT connection.");
+    const revoked = await this.plan.revoke(c.fields);
+    await updateModelConnection(this.deps.db, id, { fieldsEnc: encryptJson(this.deps.secret, clearedTokens(c.fields)), status: "needs_signin", error: revoked ? null : "Signed out here; ChatGPT didn't confirm the sign-out. You can disconnect Steward in ChatGPT Settings." }, this.now());
+    await this.refresh();
+    this.changed();
+    return { connection: this.toView(this.must(id)), revoked };
+  }
+
+  /** The one-time welcome was dismissed (remembered with the registration). */
+  async chatgptWelcomeSeen(): Promise<void> {
+    await this.plan.markWelcomeSeen();
+    this.planWelcomeSeen = true;
+    this.changed();
+  }
+
+  /** The selected ChatGPT connection's status (failure alerts), else null. */
+  planStatus(): { status: ConnectionStatus; error: string | null } | null {
+    const sel = this.selection();
+    const c = sel ? this.find(sel.connectionId) : undefined;
+    return c?.provider === "chatgpt" ? { status: this.statusOf(c), error: c.error } : null;
+  }
+
+  /** Background work can't start on the selection now (ChatGPT usage-limit pause): the reason, else null. */
+  pausedReason(): string | null {
+    const sel = this.selection();
+    const c = sel ? this.find(sel.connectionId) : undefined;
+    return c?.provider === "chatgpt" ? this.plan.pausedReason(c.id) : null;
   }
 
   // ---------- decisions ----------
@@ -952,7 +1144,7 @@ export class ModelsManager {
       } catch (err) {
         const c = choice.connectionId ? this.find(choice.connectionId) : undefined;
         const label = c?.label ?? (input.source === "auto" && !this.naceKey() ? "The fast model" : "Nace");
-        throw new ModelsError(422, failureText(label, classifyFailure(err), c ? this.secretsOf(c) : [this.naceKey() ?? ""]));
+        throw new ModelsError(422, failureText(label, classifyFailure(err), c ? this.secretsOf(c) : [this.naceKey() ?? ""], c?.provider === "chatgpt" ? "" : undefined));
       }
     }
     await this.saveState({ decisions: choice });

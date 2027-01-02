@@ -1291,7 +1291,8 @@ export const people = pgTable(
 );
 
 // ---------- Model connections (Connectors → Models; apps/server/src/model-connections.ts) ----------
-export const MODEL_CONNECTION_STATUSES = ["unchecked", "checking", "ok", "error", "needs_key"] as const;
+/** `usage_limit` and `needs_signin`: ChatGPT plan connections (apps/server/src/chatgpt-plan.ts). No DB constraint, so no migration. */
+export const MODEL_CONNECTION_STATUSES = ["unchecked", "checking", "ok", "error", "needs_key", "usage_limit", "needs_signin"] as const;
 export type ModelConnectionStatus = (typeof MODEL_CONNECTION_STATUSES)[number];
 /** A model as listed for a connection (the account list merged with catalog prices, or the catalog). */
 export interface ModelCacheEntry {
@@ -1304,6 +1305,7 @@ export interface ModelCacheEntry {
   price: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null;
   free?: boolean;
   recommended?: "main" | "fast";
+  plan?: boolean;
 }
 
 /**

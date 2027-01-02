@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Toolt
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { PlanUsageNote } from "../components/models/ChatGpt.tsx";
 import { Card, CardTitle, Empty, ErrorNote, PageHeader, Spinner, StatusDot, cn } from "../components/ui.tsx";
 import { type ToolCall, type TraceDay, type TraceModelDay, type TraceStats, type TraceWindow, type UsageRow, api } from "../lib/api.ts";
 import { usd } from "../lib/format.ts";
@@ -695,6 +696,7 @@ export function Usage() {
         <Figure label="Prompt cache hit rate" value={pct(cacheShare)} sub={`of input tokens · ${usd(total)} spent in ${range} days`} />
       </div>
 
+      <PlanUsageNote />
       <SpendCard rows={rows} days={days} cap={budget.daily} />
       <PerMessageCard rows={traceRows} days={days} />
 

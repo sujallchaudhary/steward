@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, type TurnProgress, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, type TurnProgress, chatgptFailureOf, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -30,6 +30,7 @@ import { recoverApprovals, syncRecallCards } from "@steward/core";
 import type { TraceChannel } from "@steward/core";
 import { type AlertChannel, Alerts, budgetProblem, currentProblems } from "./alerts.ts";
 import { ModelsManager, connectionKeyFor } from "./model-connections.ts";
+import { asOwner } from "./chatgpt-plan.ts";
 import { createWebData } from "./integrations/webdata.ts";
 import { createAppsClient } from "./mcp-client.ts";
 import { readFileSync } from "node:fs";
@@ -282,7 +283,19 @@ const chat = async (
   live?: { onProgress: (e: TurnProgress) => void; signal: AbortSignal },
 ) => {
   const started = Date.now();
-  const reply = await respond({ ...agentBase(), ...(live && { onProgress: live.onProgress, signal: live.signal }) }, text, meta);
+  // The owner's own message: on a ChatGPT plan paused by its usage limit, this is the owner's retry.
+  let reply: Awaited<ReturnType<typeof respond>>;
+  try {
+    reply = await asOwner(() => respond({ ...agentBase(), ...(live && { onProgress: live.onProgress, signal: live.signal }) }, text, meta));
+  } catch (err) {
+    // A ChatGPT plan failure (usage limit, signed out…) says what to do, on every channel; never "something went wrong".
+    const plan = chatgptFailureOf(err);
+    if (!plan) throw err;
+    log.warn({ kind: plan.kind, code: plan.code }, "chat turn stopped by the ChatGPT plan");
+    bus.emit("models");
+    if (meta.channel === "dashboard") throw new Error(plan.message);
+    return plan.message;
+  }
   log.info(
     { ms: Date.now() - started, stop: reply.stopReason, blocked: reply.blocked, costUsd: reply.costUsd, ...reply.usage, trace: reply.traceId },
     "agent replied",
@@ -397,10 +410,11 @@ const checkProblems = async () => {
           return { status: g.status, lastError: (g.meta.lastError as string | null | undefined) ?? null };
         },
         dailyBudgetUsd: () => limits().dailyBudgetUsd,
+        chatgpt: () => models?.planStatus() ?? null,
       },
       new Date(),
     );
-    await alerts.sync(["telegram", "whatsapp", "google", "budget"], found);
+    await alerts.sync(["telegram", "whatsapp", "google", "budget", "chatgpt"], found);
   } catch (err) {
     log.warn({ err: String(err) }, "problem check failed");
   }
@@ -411,7 +425,8 @@ const checkProblems = async () => {
 const taskEngine = new TaskEngine({
   db,
   runner: stubRunner,
-  budget: createTaskBudget({ db, limits }),
+  // A ChatGPT plan paused by its usage limit starts no runs until a request succeeds again.
+  budget: createTaskBudget({ db, limits, paused: () => models?.pausedReason() ?? null }),
   deliver: async (_task, text) => void (await notifier.send(text)),
   alerts,
   bus,

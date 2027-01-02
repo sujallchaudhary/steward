@@ -13,7 +13,7 @@ import { type DB, alertCoolingDown, getProfile, localDate, localToDate, logAlert
 import type { Logger } from "pino";
 import { type EventBus, recordingNotifier } from "./events.ts";
 
-export type ProblemKind = "job" | "telegram" | "whatsapp" | "google" | "budget";
+export type ProblemKind = "job" | "telegram" | "whatsapp" | "google" | "budget" | "chatgpt";
 
 export interface ProblemInput {
   /** Stable per problem: "job:calendar-sync", "telegram", "google", "budget". */
@@ -149,6 +149,8 @@ export interface StatusSources {
   google?: () => Promise<{ status: string; lastError?: string | null } | null>;
   /** Daily cap (USD), read live. */
   dailyBudgetUsd?: () => number;
+  /** The selected ChatGPT plan connection's status, when the selection runs on one. */
+  chatgpt?: () => { status: string; error?: string | null } | null;
 }
 
 /** Which status-based problems exist right now. Pure apart from the reads it is given. */
@@ -171,6 +173,17 @@ export async function currentProblems(db: DB, src: StatusSources, now: Date): Pr
       title: "Google needs reconnecting",
       detail: `Calendar sync stopped${g.lastError ? ` (${g.lastError.slice(0, 160)})` : ""}. Reconnect in Connectors → Google Calendar.`,
     });
+  }
+  const plan = src.chatgpt?.();
+  if (plan?.status === "usage_limit") {
+    out.push({
+      key: "chatgpt",
+      kind: "chatgpt",
+      title: "ChatGPT usage limit reached",
+      detail: "Your ChatGPT plan (or the limit you set for Steward) is used up for now, so Steward paused requests on it. Manage usage: https://chatgpt.com/settings/usage. It resumes when a request goes through again (send a message, or Check on the Models page).",
+    });
+  } else if (plan?.status === "needs_signin") {
+    out.push({ key: "chatgpt", kind: "chatgpt", title: "Signed out of ChatGPT", detail: "Steward can't use your ChatGPT plan until you sign in again: Connectors → Models → ChatGPT → Continue with ChatGPT." });
   }
   if (src.dailyBudgetUsd) {
     const budget = src.dailyBudgetUsd();

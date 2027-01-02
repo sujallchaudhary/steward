@@ -35,6 +35,7 @@ import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import { FeedbackBar } from "../components/Chat.tsx";
 import { LiveTurnBubble, TurnSteps } from "../components/ChatTurn.tsx";
 import { TaskChips, TasksLine, useChatDraft } from "../components/ChatTasks.tsx";
+import { PlanUsageLine } from "../components/models/ChatGpt.tsx";
 import { ImageAttachError, filesToPayload } from "../components/ImageAttach.tsx";
 import { ErrorNote, Monogram, cn } from "../components/ui.tsx";
 import { type ChatMessage, type ChatSession, MAX_CHAT_IMAGES, api } from "../lib/api.ts";
@@ -412,6 +413,7 @@ export function ChatPage() {
               </Suggestions>
             )}
             <TasksLine />
+            <PlanUsageLine />
             <PromptInput
               accept="image/png,image/jpeg,image/webp,image/gif"
               multiple

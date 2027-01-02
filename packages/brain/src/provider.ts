@@ -29,7 +29,8 @@ import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LanguageModel } from "ai";
+import { type LanguageModel, defaultSettingsMiddleware, wrapLanguageModel } from "ai";
+import { CHATGPT_API_BASE } from "./chatgpt.ts";
 import { type ModelPrice, bedrockBaseId, catalogPrice, priceCost, providerDef } from "./catalog/providers.ts";
 import { FALLBACK_BETA, type Route, UNKNOWN_PRICE, hasServerFallback } from "./models.ts";
 
@@ -128,6 +129,11 @@ export interface ProviderConfig {
   vision?: boolean;
   /** Display label of the connection (e.g. "Groq"). */
   label?: string;
+  /**
+   * ChatGPT plan connections: the fetch that adds the fresh OAuth access token and applies the plan
+   * route's rules (chatgpt.ts `createChatGptFetch`, built by the server per connection).
+   */
+  fetch?: typeof fetch;
 }
 
 /** The AI SDK provider for a non-Claude kind. */
@@ -159,6 +165,16 @@ function aiProvider(cfg: ProviderConfig): (id: string) => LanguageModel {
         supportsStructuredOutputs: def.structuredOutputs !== false,
       });
       return (id) => p(wire(id));
+    }
+    case "chatgpt": {
+      // The owner's ChatGPT plan: the Responses API at api.openai.com with the OAuth access token,
+      // which `cfg.fetch` adds per request (the placeholder key below is never sent). `store: false`
+      // here too, so the SDK replays earlier items in full (no item references) and asks for encrypted
+      // reasoning on reasoning models; system messages go as developer messages.
+      if (!cfg.fetch) throw new Error("ChatGPT needs Continue with ChatGPT first");
+      const p = createOpenAI({ apiKey: "chatgpt-plan", baseURL: CHATGPT_API_BASE, fetch: cfg.fetch });
+      const settings = defaultSettingsMiddleware({ settings: { providerOptions: { openai: { store: false, systemMessageMode: "developer" } } } });
+      return (id) => wrapLanguageModel({ model: p.responses(id), middleware: settings });
     }
     case "bedrock": {
       // The Converse API. Auth: the Bedrock API key (bearer); else an access key pair (migrated

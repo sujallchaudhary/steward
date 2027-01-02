@@ -79,3 +79,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## shadcn/ui (components, copied and adapted)
 - Source: https://github.com/shadcn-ui/ui (added with the `shadcn` CLI into `apps/web/src/components/ui/`, plus the `cn` helper package). License: MIT.
 - Built on Radix UI primitives (https://github.com/radix-ui/primitives, MIT), cmdk (MIT) and sonner (MIT), used as dependencies.
+
+## ChatGPT logo (brand asset, used as-is)
+- Source: OpenAI's Sign in with ChatGPT button assets (https://developers.openai.com/assets/siwc/sign-in-buttons/chatgpt-logo-black.svg, linked from https://developers.openai.com/siwc/ui-ux-guidelines). ChatGPT and the ChatGPT logo are trademarks of OpenAI.
+- Used only in the "Continue with ChatGPT" button and the ChatGPT plan notices (`apps/web/src/components/models/ChatGpt.tsx`), as OpenAI's branding guidelines for Sign in with ChatGPT describe. Not covered by Steward's license.

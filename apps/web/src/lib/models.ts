@@ -14,15 +14,17 @@ export function perM(n: number): string {
   return `$${Number(n.toPrecision(2))}`;
 }
 
-/** "Free", "Unknown" or "$in / $out" (per 1M tokens). */
-export function formatPrice(price: ModelPrice | null, free?: boolean): string {
+/** "Your plan" (ChatGPT plan usage), "Free", "Unknown" or "$in / $out" (per 1M tokens). */
+export function formatPrice(price: ModelPrice | null, free?: boolean, plan?: boolean): string {
+  if (plan) return "Your plan";
   if (free || (price && price.input === 0 && price.output === 0)) return "Free";
   if (!price) return "Unknown";
   return `${perM(price.input)} / ${perM(price.output)}`;
 }
 
 /** formatPrice with the unit, for sentences: "$4 / $20 per 1M tokens", "Free", "Price unknown". */
-export function priceSentence(price: ModelPrice | null, free?: boolean): string {
+export function priceSentence(price: ModelPrice | null, free?: boolean, plan?: boolean): string {
+  if (plan) return "Included in your ChatGPT plan (counts toward its limits)";
   const p = formatPrice(price, free);
   if (p === "Free") return "Free";
   if (p === "Unknown") return "Price unknown";
@@ -148,9 +150,11 @@ export const STATUS_TEXT: Record<ConnectionStatus, { tone: "good" | "warn" | "ba
   checking: { tone: "info", text: "Checking…" },
   error: { tone: "bad", text: "Needs attention" },
   needs_key: { tone: "warn", text: "Needs a key" },
+  usage_limit: { tone: "warn", text: "Usage limit reached" },
+  needs_signin: { tone: "warn", text: "Signed out" },
 };
 
-export const needsAttention = (c: ModelConnection) => c.status === "error" || c.status === "needs_key";
+export const needsAttention = (c: ModelConnection) => c.status === "error" || c.status === "needs_key" || c.status === "needs_signin";
 
 /** Group providers for the "Add connection" list: popular, more, local; search matches label, id and blurb. */
 export function providerSections(providers: ProviderEntry[], query = ""): Array<{ id: ProviderEntry["group"]; title: string; items: ProviderEntry[] }> {

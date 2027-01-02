@@ -70,10 +70,13 @@ export function Capabilities({ model, className }: { model: CatalogModel; classN
 }
 
 /** "$4 / $20" (tabular), "Free" or "Unknown". */
-export function PriceText({ model, className }: { model: Pick<CatalogModel, "price" | "free">; className?: string }) {
-  const p = formatPrice(model.price, model.free);
+export function PriceText({ model, className }: { model: Pick<CatalogModel, "price" | "free" | "plan">; className?: string }) {
+  const p = formatPrice(model.price, model.free, model.plan);
   return (
-    <span className={cn("tabular whitespace-nowrap", p === "Free" ? "text-success" : p === "Unknown" ? "text-muted-foreground" : "text-foreground", className)} title={p === "Unknown" ? "No price in the catalog" : "USD per 1M input / output tokens"}>
+    <span
+      className={cn("tabular whitespace-nowrap", p === "Free" ? "text-success" : p === "Unknown" || model.plan ? "text-muted-foreground" : "text-foreground", className)}
+      title={model.plan ? "Counts toward your ChatGPT plan's limits, not an API bill" : p === "Unknown" ? "No price in the catalog" : "USD per 1M input / output tokens"}
+    >
       {p}
     </span>
   );

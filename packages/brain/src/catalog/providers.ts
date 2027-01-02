@@ -14,6 +14,8 @@
  *                otherwise every model through the AI SDK's Converse API (`@ai-sdk/amazon-bedrock`)
  *   - "openai" / "google": the Vercel AI SDK's native providers
  *   - "compat": `@ai-sdk/openai-compatible` against the provider's fixed base URL
+ *   - "chatgpt": the owner's ChatGPT Plus/Pro plan (OAuth sign-in, no key) through the AI SDK's OpenAI
+ *                Responses model with the plan route's fetch (chatgpt.ts)
  */
 import { readFileSync } from "node:fs";
 
@@ -36,6 +38,8 @@ export interface CatalogModel {
   price: ModelPrice | null;
   free?: boolean;
   recommended?: "main" | "fast";
+  /** Paid by the owner's plan (ChatGPT): shown as "Your plan" instead of a price; recorded at $0. */
+  plan?: boolean;
 }
 export interface FieldSpec {
   key: string;
@@ -47,7 +51,7 @@ export interface FieldSpec {
   /** "select": the only allowed values. "text": suggestions (any value may be typed). */
   options?: { value: string; label: string }[];
 }
-export type ProviderRuntime = "claude" | "bedrock" | "openai" | "google" | "compat";
+export type ProviderRuntime = "claude" | "bedrock" | "openai" | "google" | "compat" | "chatgpt";
 export interface ProviderEntry {
   id: string;
   label: string;
@@ -60,6 +64,10 @@ export interface ProviderEntry {
   recommended: { main: string; fast: string } | null;
   models: CatalogModel[];
   features: { caching: boolean; webSearch: boolean; vision: boolean };
+  /** Connected by a sign-in flow instead of a key form ("chatgpt": Continue with ChatGPT). */
+  signIn?: "chatgpt";
+  /** Usage is paid by the owner's plan (shown instead of prices; spend caps don't apply). */
+  planUsage?: boolean;
 }
 
 /** Hand-curated provider facts plus how Steward calls it. */
@@ -175,6 +183,20 @@ export const PROVIDER_DEFS: ProviderDef[] = [
     runtime: "openai",
     baseUrl: (f) => OPENAI_REGIONS[f.region ?? "global"] ?? OPENAI_REGIONS.global,
     envKey: "OPENAI_API_KEY",
+  },
+  {
+    id: "chatgpt",
+    label: "ChatGPT (your plan)",
+    group: "popular",
+    blurb: "Use your ChatGPT Plus or Pro plan instead of an API key. Requests count toward your plan's limits.",
+    // No key form: the connection is created by Continue with ChatGPT (apps/server/src/chatgpt-plan.ts).
+    fields: [],
+    accountModels: true,
+    recommended: null,
+    features: NO_FEATURES,
+    runtime: "chatgpt",
+    signIn: "chatgpt",
+    planUsage: true,
   },
   {
     id: "google",
@@ -651,6 +673,8 @@ export function catalogProviders(): ProviderEntry[] {
     recommended: d.recommended,
     models: catalogModels(d.id),
     features: d.features,
+    ...(d.signIn && { signIn: d.signIn }),
+    ...(d.planUsage && { planUsage: true }),
   }));
 }
 

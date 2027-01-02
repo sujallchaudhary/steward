@@ -36,8 +36,24 @@ export function modelsApi(models: () => ModelsManager): Hono {
     return c.json(await models().update(c.req.param("id"), b));
   });
   api.post("/connections/:id/reload", async (c) => c.json(await models().reload(c.req.param("id"))));
-  api.delete("/connections/:id", async (c) => {
-    await models().remove(c.req.param("id"));
+  api.delete("/connections/:id", async (c) => c.json({ ok: true, ...(await models().remove(c.req.param("id"))) }));
+  // Continue with ChatGPT (chatgpt-plan.ts): start → the owner signs in → paste the callback address → finish.
+  api.post("/chatgpt/start", async (c) => {
+    const b = await body(c, z.object({ newAccount: z.boolean().optional(), consent: z.boolean().optional() }));
+    // The dashboard open on this machine: Steward also listens on 127.0.0.1:1455 so the sign-in can finish by itself.
+    const host = (c.req.header("host") ?? "").toLowerCase().replace(/:\d+$/, "");
+    return c.json(await models().chatgptStart({ ...b, sameMachine: ["localhost", "127.0.0.1", "[::1]"].includes(host) }));
+  });
+  api.post("/chatgpt/finish", async (c) => {
+    const b = await body(c, z.object({ url: z.string().min(1).max(8000) }));
+    return c.json(await models().chatgptFinish(b.url));
+  });
+  api.post("/chatgpt/signout", async (c) => {
+    const b = await body(c, z.object({ connectionId: z.string().min(1).max(60) }));
+    return c.json(await models().chatgptSignOut(b.connectionId));
+  });
+  api.post("/chatgpt/welcome-seen", async (c) => {
+    await models().chatgptWelcomeSeen();
     return c.json({ ok: true });
   });
   api.post("/select", async (c) => {

@@ -50,7 +50,8 @@ describe("bundled model catalog", () => {
 
   it("every provider's recommended main and fast models exist in its catalog (account-only providers have none)", () => {
     for (const p of catalogProviders()) {
-      if (p.id === "ollama" || p.id === "openai-compatible") {
+      // ChatGPT's models come only from the signed-in account's live list (defaults picked from it).
+      if (p.id === "ollama" || p.id === "openai-compatible" || p.id === "chatgpt") {
         expect(p.recommended).toBeNull();
         expect(p.models).toEqual([]);
         continue;

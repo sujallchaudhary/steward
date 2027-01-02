@@ -128,6 +128,24 @@ describe("TaskEngine", () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
+  it("doesn't start runs while the budget is paused (a ChatGPT plan's usage limit), and says why", async () => {
+    const runner = vi.fn<TaskRunner>(async () => ({ result: "done", quiet: false, costUsd: 0 }));
+    let paused: string | null = "Usage limit reached · Manage usage: https://chatgpt.com/settings/usage.";
+    const reserve = vi.fn(async () => true);
+    const engine = new TaskEngine({ db, runner, budget: { reserve, paused: () => paused }, deliver: async () => {} });
+    const t = await engine.launch(chatTask("while limited"));
+    await engine.idle();
+    const failed = await getAgentTask(db, t.id);
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toMatch(/Usage limit reached · Manage usage/);
+    expect(runner).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+    paused = null;
+    const ok = await engine.launch(chatTask("after"));
+    await engine.idle();
+    expect((await getAgentTask(db, ok.id)).status).toBe("done");
+  });
+
   it("Stop on a queued task removes it before it runs", async () => {
     const gate = deferred<TaskRunOutput>();
     const runner = vi.fn<TaskRunner>(() => gate.promise);

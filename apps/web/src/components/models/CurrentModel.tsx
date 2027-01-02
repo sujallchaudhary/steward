@@ -96,7 +96,7 @@ export function CurrentModel({ view, providers, onChange, onAdd }: { view: Model
       <dl className="mt-4 grid gap-x-6 gap-y-3 text-[13px] sm:grid-cols-3">
         <div className="min-w-0">
           <dt className="text-xs text-muted-foreground">Price</dt>
-          <dd className="tabular mt-0.5 text-foreground">{main ? priceSentence(main.price, main.free) : "Price unknown"}</dd>
+          <dd className="tabular mt-0.5 text-foreground">{main ? priceSentence(main.price, main.free, main.plan) : "Price unknown"}</dd>
         </div>
         <div className="min-w-0">
           <dt className="text-xs text-muted-foreground">Context</dt>

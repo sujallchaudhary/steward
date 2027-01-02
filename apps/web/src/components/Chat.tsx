@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { type ChatMessage, type Feedback, api } from "../lib/api.ts";
 import { turnHeadline, useChatTurn, usePendingSend } from "../lib/turns.ts";
 import { Card, ErrorNote, Monogram, cn } from "./ui.tsx";
+import { PlanUsageLine } from "./models/ChatGpt.tsx";
 import { ImageAttachButton, ImageThumbnails, filesToPayload, imagesFromClipboard, useImageAttachments } from "./ImageAttach.tsx";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -258,6 +259,7 @@ export function Chat({ className }: { className?: string }) {
           submit();
         }}
       >
+        <PlanUsageLine />
         {att.files.length > 0 && <ImageThumbnails files={att.files} onRemove={att.remove} className="mb-2" />}
         {att.error && <p className="mb-2 text-xs text-danger">{att.error}</p>}
         <div className="flex items-end gap-2 rounded-lg border border-input bg-background py-1.5 pr-1.5 pl-1.5 shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">

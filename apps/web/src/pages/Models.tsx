@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { ChatOptions } from "../components/ChatModel.tsx";
 import { CurrentModel, ConnectionsList } from "../components/models/CurrentModel.tsx";
+import { ChatGptWelcome } from "../components/models/ChatGpt.tsx";
 import { DecisionModel } from "../components/models/DecisionModel.tsx";
 import { ManageConnection } from "../components/models/ManageConnection.tsx";
 import { AddConnectionDialog, ChangeModelDialog } from "../components/models/ModelDialogs.tsx";
@@ -33,7 +34,8 @@ export function Models() {
 
   return (
     <>
-      <PageHeader title="Models" subtitle="The AI services Steward thinks with. Every provider's models and prices are pre-loaded: connect with a key and choose." />
+      <PageHeader title="Models" subtitle="The AI services Steward thinks with. Every provider's models and prices are pre-loaded: connect with a key (or your ChatGPT plan) and choose." />
+      <ChatGptWelcome suspend={adding || change !== null} />
       {view.isLoading || catalog.isLoading ? (
         <Spinner />
       ) : view.error || !v ? (

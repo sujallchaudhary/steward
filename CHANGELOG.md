@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
+**Continue with ChatGPT:** use your ChatGPT Plus or Pro plan instead of an API key (Models → Add connection → ChatGPT). On a server you paste the address the sign-in ends on.
+
+### Added
+- **Continue with ChatGPT**: Steward can run on your ChatGPT Plus or Pro plan instead of an API key (Connectors → Models → ChatGPT (your plan)), through OpenAI's Sign in with ChatGPT for open-source apps. Sign in in a new tab, then paste the address of the page that doesn't load (127.0.0.1:1455…) into Steward; on the same computer it can finish by itself. Models come from your account. Requests count toward your plan's limits and show at $0 on Usage (with a **Manage usage** link), not against the spending cap. A one-time welcome, "Using ChatGPT plan · Manage usage" above the chat box, and at a usage limit "Usage limit reached · Manage usage" with background work on the plan paused until a request goes through again; never a silent switch to another provider. Tokens refresh automatically, are stored encrypted and are revoked at OpenAI on sign-out. For a Steward you run for yourself; see docs/configuration.md.
+
 ### Fixed
 - The dashboard chat keeps the message you just sent on screen while Steward works on it (it used to vanish until the reply finished, because the turn now starts in the background and the message is stored a moment later).
 

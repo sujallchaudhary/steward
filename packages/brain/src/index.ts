@@ -40,3 +40,4 @@ export * from "./catalog/embeddings.ts";
 export * from "./catalog/transcription.ts";
 export * from "./tools-tasks.ts";
 export * from "./background.ts";
+export * from "./chatgpt.ts";

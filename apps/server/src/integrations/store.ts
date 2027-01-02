@@ -3,8 +3,8 @@ import { type DB, integrations } from "@steward/core";
 import { eq } from "drizzle-orm";
 import { decryptJson, encryptJson } from "../crypto.ts";
 
-/** "config.<section>" rows hold dashboard-managed settings (see config.ts); "updates" the last update check (updates.ts); "models" the model selection (model-connections.ts); "public_url" the address the owner last used (public-url.ts). */
-export type Provider = "google" | "nace" | "updates" | "models" | "public_url" | `config.${string}`;
+/** "config.<section>" rows hold dashboard-managed settings (see config.ts); "updates" the last update check (updates.ts); "models" the model selection (model-connections.ts); "public_url" the address the owner last used (public-url.ts); "chatgpt" the ChatGPT registration (host id, issued client id; chatgpt-plan.ts). */
+export type Provider = "google" | "nace" | "updates" | "models" | "public_url" | "chatgpt" | `config.${string}`;
 
 export interface Integration<T = Record<string, unknown>> {
   provider: Provider;

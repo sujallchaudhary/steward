@@ -254,7 +254,7 @@ export interface Failure {
   timeout: boolean;
 }
 
-const QUOTA = /quota|billing|credit|insufficient|balance|payment|exceeded your current|limit:\s*0\b|spend(?:ing)? limit|plan limit|out of funds/i;
+const QUOTA = /quota|billing|credit|usage limit|usage_limit|insufficient|balance|payment|exceeded your current|limit:\s*0\b|spend(?:ing)? limit|plan limit|out of funds/i;
 
 /** Classify any error from the AI SDK, the Claude SDK or a fetch. */
 export function classifyFailure(err: unknown): Failure {
@@ -281,13 +281,15 @@ export function classifyFailure(err: unknown): Failure {
   return { status, reason, busy: (status === 429 && !QUOTA.test(reason)) || status === 529, auth: status === 401, timeout };
 }
 
-/** "Groq said: 401 Invalid API Key", with every secret value replaced and capped. */
-export function failureText(label: string, f: Failure, secrets: string[]): string {
+/** "Groq said: 401 Invalid API Key", with every secret value replaced and capped. `reconnect` replaces the "add the key again" hint ("" = none). */
+export function failureText(label: string, f: Failure, secrets: string[], reconnect = ". Reconnect: add the key again."): string {
   let text = f.timeout ? `${label} didn't answer within 20 seconds` : `${label} said: ${f.status ? `${f.status} ` : ""}${f.reason}`;
   for (const s of secrets) if (s && s.length >= 6) text = text.split(s).join("[redacted]");
   // Anything that still looks like a key.
   text = text.replace(/\b(sk-[A-Za-z0-9_-]{8})[A-Za-z0-9_-]{8,}/g, "$1…").replace(/\b(AIza[0-9A-Za-z_-]{4})[0-9A-Za-z_-]{20,}/g, "$1…");
-  if (f.auth) text += ". Reconnect: add the key again.";
+  // Anything JWT-shaped (OAuth tokens).
+  text = text.replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}/g, "[redacted]");
+  if (f.auth) text += reconnect;
   return text.length > 400 ? `${text.slice(0, 399)}…` : text;
 }
 

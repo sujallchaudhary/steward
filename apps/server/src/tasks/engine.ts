@@ -280,6 +280,16 @@ export class TaskEngine {
     const fullCap = this.deps.runCapUsd?.(task, schedule) ?? TASK_RUN_CAP_USD[schedule?.tier ?? "main"];
     const ctx = { proactive: entry.proactive };
 
+    // Paused (a ChatGPT plan's usage limit): fail with that reason; like a budget refusal, not a schedule failure.
+    const paused = budget.paused?.();
+    if (paused) {
+      const failed = await finishAgentTask(db, this.now(), task.id, { status: "failed", error: paused });
+      if (failed) {
+        this.emit({ taskId: failed.id, kind: "status", task: failed });
+        if (failed.scheduleId) await this.book(failed.scheduleId, failed, { countFailure: false });
+      }
+      return;
+    }
     // Reserve the full cap, or as much as is left (halving) down to the floor; the run's cost limit is what was reserved.
     let cap = 0;
     for (let want = fullCap; want >= Math.min(TASK_RUN_FLOOR_USD, fullCap) - 1e-9; want /= 2) {

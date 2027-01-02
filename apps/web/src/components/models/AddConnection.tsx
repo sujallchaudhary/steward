@@ -13,6 +13,7 @@ import { ApiError, type FieldSpec, type KeyHint, type ModelConnection, type Prov
 import { article, debounce, keyHintRequest, providerLabel, providerSections } from "@/lib/models.ts";
 import { SettingField } from "../ConfigForm.tsx";
 import { Button, ErrorNote, Input, cn } from "../ui.tsx";
+import { ChatGptConnect } from "./ChatGpt.tsx";
 import { ProviderMark } from "./shared.tsx";
 
 /** The format hint for a key being typed: debounced, and only the latest answer counts. */
@@ -352,6 +353,8 @@ export function AddConnection({
   const [picked, setPicked] = useState<{ id: string; carry?: Record<string, string> } | null>(initialProvider ? { id: initialProvider } : null);
   const provider = picked ? providers.find((p) => p.id === picked.id) : undefined;
   if (!provider) return <ProviderList providers={providers} variant={variant} onPick={(p) => setPicked({ id: p.id })} />;
+  // ChatGPT connects by signing in (Continue with ChatGPT), not with a key form.
+  if (provider.signIn === "chatgpt") return <ChatGptConnect onBack={() => setPicked(null)} onConnected={onConnected} />;
   return (
     <ConnectForm
       key={provider.id}

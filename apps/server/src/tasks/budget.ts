@@ -14,9 +14,11 @@ export interface TaskBudget {
   reserve(worstUsd: number, ctx: { proactive: boolean }): Promise<boolean>;
   /** The run ended: release its reservation. */
   settle?(worstUsd: number, actualUsd: number, ctx: { proactive: boolean }): void;
+  /** Runs can't start now for a reason other than money (a ChatGPT plan's usage limit): that reason, else null. */
+  paused?(): string | null;
 }
 
-export function createTaskBudget(deps: { db: DB; limits: () => Limits; now?: () => Date; proactiveRoutes?: string[] }): TaskBudget {
+export function createTaskBudget(deps: { db: DB; limits: () => Limits; now?: () => Date; proactiveRoutes?: string[]; paused?: () => string | null }): TaskBudget {
   const now = deps.now ?? (() => new Date());
   const routes = deps.proactiveRoutes ?? PROACTIVE_ROUTES;
   let heldAll = 0;
@@ -37,6 +39,7 @@ export function createTaskBudget(deps: { db: DB; limits: () => Limits; now?: () 
   };
 
   return {
+    ...(deps.paused && { paused: deps.paused }),
     // One reservation at a time: the check and the hold happen together.
     reserve(worstUsd, ctx) {
       const next = lock.then(() => check(worstUsd, ctx.proactive));

@@ -22,6 +22,7 @@ import { relative } from "@/lib/format.ts";
 import { SettingField, SettingsCard } from "../ConfigForm.tsx";
 import { Badge, Button, ErrorNote, Input, StatusDot } from "../ui.tsx";
 import { ConnectionFields } from "./AddConnection.tsx";
+import { ChatGptPlanCard, ManageUsageLink } from "./ChatGpt.tsx";
 import { ProviderMark } from "./shared.tsx";
 
 const invalidate = (qc: ReturnType<typeof useQueryClient>) => qc.invalidateQueries({ predicate: (q) => ["models", "setup", "connectors"].includes(String(q.queryKey[0])) });
@@ -68,6 +69,7 @@ export function ManageConnection({
   });
   const st = STATUS_TEXT[c.status];
   const isSelected = selection?.connectionId === c.id;
+  const chatgpt = c.provider === "chatgpt";
   const reconnect = () => {
     const input = formRef.current?.querySelector<HTMLInputElement>('input[type="password"]');
     input?.focus();
@@ -108,7 +110,7 @@ export function ManageConnection({
             <div className="min-w-0 flex-1">
               <p className="font-medium text-danger">Needs attention</p>
               <p className="mt-0.5 break-words text-muted-foreground">{c.error ?? (c.status === "needs_key" ? "Add a key to use this connection." : "The last request failed.")}</p>
-              {!c.lockedByEnv && (
+              {!c.lockedByEnv && !chatgpt && (
                 <Button size="sm" className="mt-2.5" onClick={reconnect}>
                   Reconnect
                 </Button>
@@ -116,6 +118,17 @@ export function ManageConnection({
             </div>
           </div>
         )}
+        {c.status === "usage_limit" && (
+          <div role="status" className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-4 py-3 text-[13px]">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-foreground">Usage limit reached</p>
+              <p className="mt-0.5 text-muted-foreground">Your ChatGPT plan, or the limit you set for Steward, is used up for now. Steward paused requests on it and didn't switch to another billing path.</p>
+              <ManageUsageLink className="mt-2 text-[13px]" />
+            </div>
+          </div>
+        )}
+        {chatgpt && <ChatGptPlanCard connection={c} />}
         {reload.isSuccess && (
           <p className="flex items-center gap-1.5 text-[13px] text-success">
             <CheckCircle2 className="size-4" /> Reloaded: {reload.data.models.length} models.
@@ -152,7 +165,7 @@ export function ManageConnection({
           )}
         </dl>
 
-        {provider && (
+        {provider && !chatgpt && (
           <form
             ref={formRef}
             onSubmit={(e) => {
@@ -194,7 +207,7 @@ export function ManageConnection({
             <div className="min-w-0">
               <p className="text-sm font-medium">Remove connection</p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {isSelected ? "It runs your chat model: choose a model from another connection first." : "Deletes its saved key. You can add it again any time."}
+                {isSelected ? "It runs your chat model: choose a model from another connection first." : chatgpt ? "Signs Steward out of ChatGPT and deletes the saved sign-in." : "Deletes its saved key. You can add it again any time."}
               </p>
             </div>
             <Button size="sm" variant="danger" onClick={() => setConfirm(true)} loading={remove.isPending}>
@@ -209,7 +222,7 @@ export function ManageConnection({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {c.label}?</AlertDialogTitle>
-            <AlertDialogDescription>Steward deletes its saved key and stops using its models.</AlertDialogDescription>
+            <AlertDialogDescription>{chatgpt ? "Steward signs out of ChatGPT (revoking its access), deletes the saved sign-in and stops using your plan." : "Steward deletes its saved key and stops using its models."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

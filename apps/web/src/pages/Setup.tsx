@@ -8,6 +8,7 @@ import { ArrowRight, Calendar, Check, CheckCircle2, ExternalLink, Globe, Mic } f
 import { type ReactNode, useEffect, useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AddConnection } from "../components/models/AddConnection.tsx";
+import { ChatGptWelcome } from "../components/models/ChatGpt.tsx";
 import { CurrentModel } from "../components/models/CurrentModel.tsx";
 import { ChangeModelDialog } from "../components/models/ModelDialogs.tsx";
 import { SelectionPane } from "../components/models/SelectModel.tsx";
@@ -191,6 +192,8 @@ function AiStep({ onNext }: { onNext: () => void }) {
   if (added) {
     const connection = v.connections.find((c) => c.id === added.id) ?? added;
     return (
+      <>
+      <ChatGptWelcome />
       <SettingsCard title="Choose a model" description="Steward picked the provider's recommended model. Change it if you like; choosing sends one tiny request to check it works.">
         <div className="space-y-4">
           <p className="flex items-center gap-2 rounded-lg border border-success/25 bg-success/5 px-4 py-2.5 text-[13px]">
@@ -210,6 +213,7 @@ function AiStep({ onNext }: { onNext: () => void }) {
           />
         </div>
       </SettingsCard>
+      </>
     );
   }
 
@@ -217,7 +221,7 @@ function AiStep({ onNext }: { onNext: () => void }) {
     return (
       <SettingsCard
         title="Connect a model service"
-        description="Pick a provider and paste its key. Every provider's models and prices are already loaded, and Steward suggests a good one to start. Claude gives the best results."
+        description="Pick a provider and paste its key, or use your ChatGPT plan with Continue with ChatGPT. Every provider's models and prices are already loaded, and Steward suggests a good one to start. Claude gives the best results."
         action={
           v.connections.length > 0 ? (
             <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
