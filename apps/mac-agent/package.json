@@ -7,6 +7,6 @@
   "description": "Runs on your Mac: summarises ActivityWatch + Screen Time locally and sends only 15-minute app/domain totals to Steward.",
   "bin": { "steward-agent": "./src/index.ts" },
   "dependencies": {
-    "tsx": "^4.23.16"
+    "tsx": "^4.23.18"
   }
 }
