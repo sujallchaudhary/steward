@@ -7,7 +7,7 @@ import { Spinner as UISpinner } from "@/components/ui/spinner";
 import { Textarea as UITextarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type ChatMessage, type Feedback, api } from "../lib/api.ts";
-import { turnHeadline, useChatTurn } from "../lib/turns.ts";
+import { turnHeadline, useChatTurn, usePendingSend } from "../lib/turns.ts";
 import { Card, ErrorNote, Monogram, cn } from "./ui.tsx";
 import { ImageAttachButton, ImageThumbnails, filesToPayload, imagesFromClipboard, useImageAttachments } from "./ImageAttach.tsx";
 
@@ -137,7 +137,6 @@ function UserRow({ content, at, pending }: { content: string; at?: string; pendi
 export function Chat({ className }: { className?: string }) {
   const qc = useQueryClient();
   const { data: history = [] } = useQuery({ queryKey: ["messages"], queryFn: () => api.get<ChatMessage[]>("/api/messages?limit=60") });
-  const [pendingText, setPendingText] = useState<string | null>(null);
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -146,14 +145,18 @@ export function Chat({ className }: { className?: string }) {
   const chat = useChatTurn();
   const turn = chat.turn;
   const running = turn?.status === "running";
+  // The sent message stays on screen until the stored copy shows up (lib/turns.ts).
+  const sent = usePendingSend(history, turn);
+  const pendingText = sent.pending ? (sent.pending.photos ? `${sent.pending.text}${sent.pending.text ? " " : ""}[${sent.pending.photos} photo${sent.pending.photos > 1 ? "s" : ""}]` : sent.pending.text) : null;
   const send = useMutation({
     mutationFn: async ({ t, files }: { t: string; files: File[] }) => {
       const images = files.length ? await filesToPayload(files) : undefined;
       return chat.send({ text: t, ...(images && { images }) });
     },
-    onSettled: async () => {
+    onError: () => sent.clear(),
+    onSettled: async (r) => {
       await qc.invalidateQueries({ queryKey: ["messages"] });
-      setPendingText(null);
+      if (!r || !("turnId" in r)) sent.clear(); // instant replies (/help, /new) are already stored
     },
   });
   // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
@@ -165,7 +168,7 @@ export function Chat({ className }: { className?: string }) {
     const t = text.trim();
     const files = att.files;
     if ((!t && !files.length) || send.isPending || running) return;
-    setPendingText(files.length ? `${t}${t ? " " : ""}[${files.length} photo${files.length > 1 ? "s" : ""}]` : t);
+    sent.begin(t, files.length);
     setText("");
     att.clear();
     send.mutate({ t, files });

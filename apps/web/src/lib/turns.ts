@@ -257,3 +257,57 @@ export function useChatTurn(): ChatTurnApi {
 
   return { turn, sending, slow: Boolean(running && turn && clock - turn.lastProgressAt > SLOW_AFTER_MS), send, stop, dismiss };
 }
+
+// ---- The message you just sent, shown until the server has stored it ----
+
+export interface PendingSend {
+  text: string;
+  photos: number;
+  /** When it was sent (ms). */
+  at: number;
+}
+
+/**
+ * True once the stored conversation holds the message that was just sent: a user message created at
+ * or after the send (clock skew allowed) whose text contains what was typed. Photos-only sends match
+ * any user message from that moment.
+ */
+export function pendingArrived(history: ReadonlyArray<{ role: string; content: string; createdAt: string }>, p: PendingSend, skewMs = 60_000): boolean {
+  const text = p.text.trim();
+  return history.some((m) => m.role === "user" && Date.parse(m.createdAt) >= p.at - skewMs && (text === "" || m.content.includes(text)));
+}
+
+/**
+ * Keeps the sent message on screen while its turn runs. `POST /api/chat` returns at once and the
+ * server stores the message a moment later, so the placeholder stays until the stored copy appears
+ * (or the turn ends) instead of vanishing until the reply is done; a couple of short refetches pick the
+ * stored copy up without waiting for the turn to finish.
+ */
+export function usePendingSend(history: ReadonlyArray<{ role: string; content: string; createdAt: string }>, turn: { status: TurnStatus } | null) {
+  const qc = useQueryClient();
+  const [pending, setPending] = useState<PendingSend | null>(null);
+  const started = useRef(false);
+  useEffect(() => {
+    if (!pending) return;
+    if (turn?.status === "running") started.current = true;
+    const turnOver = started.current && turn !== null && turn.status !== "running";
+    if (pendingArrived(history, pending) || turnOver) {
+      setPending(null);
+      started.current = false;
+    }
+  }, [history, turn, pending]);
+  useEffect(() => {
+    if (!pending) return;
+    const timers = [1_200, 3_500, 8_000].map((ms) => setTimeout(() => void qc.invalidateQueries({ queryKey: ["messages"] }), ms));
+    return () => timers.forEach(clearTimeout);
+  }, [pending, qc]);
+  const begin = useCallback((text: string, photos = 0) => {
+    started.current = false;
+    setPending({ text, photos, at: Date.now() });
+  }, []);
+  const clear = useCallback(() => {
+    started.current = false;
+    setPending(null);
+  }, []);
+  return { pending, begin, clear };
+}

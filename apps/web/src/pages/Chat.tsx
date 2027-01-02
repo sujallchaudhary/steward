@@ -39,7 +39,7 @@ import { ImageAttachError, filesToPayload } from "../components/ImageAttach.tsx"
 import { ErrorNote, Monogram, cn } from "../components/ui.tsx";
 import { type ChatMessage, type ChatSession, MAX_CHAT_IMAGES, api } from "../lib/api.ts";
 import { toChatMarkdown } from "../lib/chat-text.ts";
-import { useChatTurn } from "../lib/turns.ts";
+import { useChatTurn, usePendingSend } from "../lib/turns.ts";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -262,11 +262,13 @@ export function ChatPage() {
     setViewing(id);
     setListOpen(false);
   };
-  const [pending, setPending] = useState<{ text: string; photos: number } | null>(null);
   const [text, setText] = useState("");
   const chat = useChatTurn();
   const turn = chat.turn;
   const running = turn?.status === "running";
+  // The sent message stays on screen until the stored copy shows up (lib/turns.ts).
+  const sent = usePendingSend(viewing === null ? history : [], turn);
+  const pending = sent.pending;
   useChatDraft(setText);
 
   const send = useMutation({
@@ -274,12 +276,16 @@ export function ChatPage() {
       const images = m.files.length ? await filesToPayload(m.files) : undefined;
       return chat.send({ text: m.text, ...(images && { images }) });
     },
-    onError: (e) => toast.error(e instanceof ImageAttachError || e instanceof Error ? e.message : String(e)),
+    onError: (e) => {
+      sent.clear();
+      toast.error(e instanceof ImageAttachError || e instanceof Error ? e.message : String(e));
+    },
     onSettled: async (r) => {
-      // The turn runs on the server; the message list already holds the user's turn once it started.
-      if (!r || !("turnId" in r)) await qc.invalidateQueries();
-      else await qc.invalidateQueries({ queryKey: ["messages"] });
-      setPending(null);
+      // A started turn stores the message on the server; usePendingSend keeps it on screen until it's there.
+      if (!r || !("turnId" in r)) {
+        await qc.invalidateQueries();
+        sent.clear();
+      } else await qc.invalidateQueries({ queryKey: ["messages"] });
     },
   });
 
@@ -287,7 +293,7 @@ export function ChatPage() {
     const t = msg.text.trim();
     if ((!t && !msg.files.length) || send.isPending || running) return;
     const files = await partsToFiles(msg.files.filter((f) => f.mediaType?.startsWith("image/")));
-    setPending({ text: t, photos: files.length });
+    sent.begin(t, files.length);
     setText("");
     send.mutate({ text: t, files });
   };

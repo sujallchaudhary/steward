@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- The dashboard chat keeps the message you just sent on screen while Steward works on it (it used to vanish until the reply finished, because the turn now starts in the background and the message is stored a moment later).
+
 ## [0.5.0] - 2027-01-02
 
 **Background tasks and schedules.** Ask in chat ("every evening at 8, check my attendance in Hajiri…", or "do this in the background") or use the new Background page. Results arrive in chat, Telegram or WhatsApp. One prompt-cache rewrite per conversation after updating (the system prompt grew slightly).

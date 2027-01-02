@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TurnEvent, TurnSnapshot } from "../src/lib/api.ts";
 import { FAILURES_BEFORE_POLLING, nextRetryDelay, statusAfter } from "../src/lib/live.ts";
-import { type LiveTurn, applyTurnEvent, formatMs, fromSnapshot, mergeSnapshot, stepsSummary, turnHeadline } from "../src/lib/turns.ts";
+import { type LiveTurn, applyTurnEvent, formatMs, fromSnapshot, mergeSnapshot, pendingArrived, stepsSummary, turnHeadline } from "../src/lib/turns.ts";
 
 const snap = (over: Partial<TurnSnapshot> = {}): TurnSnapshot => ({
   id: "t1",
@@ -116,5 +116,21 @@ describe("live connection", () => {
     expect(statusAfter(1, false)).toBe("connecting");
     expect(statusAfter(1, true)).toBe("reconnecting");
     expect(statusAfter(FAILURES_BEFORE_POLLING, true)).toBe("polling");
+  });
+});
+
+describe("pendingArrived (the sent message stays until it's stored)", () => {
+  const at = Date.parse("2027-01-02T10:00:00Z");
+  const msg = (role: string, content: string, iso: string) => ({ role, content, createdAt: iso });
+  it("waits for a stored user message with the sent text, created around the send", () => {
+    const p = { text: "check my attendance", photos: 0, at };
+    expect(pendingArrived([], p)).toBe(false);
+    expect(pendingArrived([msg("user", "check my attendance", "2027-01-01T09:00:00Z")], p)).toBe(false); // an old identical message
+    expect(pendingArrived([msg("assistant", "check my attendance", "2027-01-02T10:00:01Z")], p)).toBe(false);
+    expect(pendingArrived([msg("user", "check my attendance", "2027-01-02T10:00:01Z")], p)).toBe(true);
+    expect(pendingArrived([msg("user", "[photo] check my attendance\n[photo: a screenshot]", "2027-01-02T10:00:02Z")], p)).toBe(true);
+  });
+  it("a photos-only send matches any user message from that moment", () => {
+    expect(pendingArrived([msg("user", "[photo]", "2027-01-02T10:00:02Z")], { text: "", photos: 1, at })).toBe(true);
   });
 });
