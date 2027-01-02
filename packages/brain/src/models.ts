@@ -34,7 +34,7 @@ export const ROUTES = {
 
 // ---- Chat model tiers (dashboard: Connectors → Models → Chat model; config section `chat`) ----
 // Claude providers only; non-Claude providers use their main model. All three accept the chat route
-// as sent (output_config.effort, no thinking/tool_choice/prefill). Haiku 5.5 has no server-side
+// as sent (output_config.effort, adaptive thinking with a summarized display, no tool_choice/prefill). Haiku 5.5 has no server-side
 // fallback, so `extrasFor` leaves `fallbacks` off for it (`hasServerFallback`).
 export type ChatTier = "best" | "balanced" | "economy";
 export const CHAT_TIERS: ReadonlyArray<{ tier: ChatTier; model: string; label: string; hint: string }> = [
@@ -47,6 +47,22 @@ export const DEFAULT_CHAT_MODEL = "claude-opus-5-5";
 /** The chat route for the chosen model (dashboard value, read at use time). Empty = ROUTES.chat. */
 export function chatRoute(model?: string | null): Route {
   return model?.trim() ? { ...ROUTES.chat, model: model.trim() } : ROUTES.chat;
+}
+
+/**
+ * The chat route's thinking setting. Opus 5.5 / Sonnet 5.5 / Haiku 5.5 always think adaptively and
+ * default to `display: "omitted"`; "summarized" returns a readable summary for the dashboard (billed
+ * the same). It is sent on every chat turn, whatever the channel, because a change of thinking
+ * settings invalidates the messages cache. The summary is display-only: never stored or replayed.
+ * Models before Claude 4.6 (and Haiku 4.5) don't take adaptive thinking: nothing is sent for them.
+ */
+export function chatThinking(model: string): { type: "adaptive"; display: "summarized" } | undefined {
+  const m = /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?(?![\d])/.exec(model);
+  if (!m) return undefined;
+  const major = Number(m[2]);
+  const minor = m[3] && m[3].length <= 2 ? Number(m[3]) : 0; // "-20250929"-style dates aren't minors
+  const adaptive = major >= 5 || (major === 4 && minor >= 6 && m[1] !== "haiku");
+  return adaptive ? { type: "adaptive", display: "summarized" } : undefined;
 }
 
 /** Whether the model accepts server-side refusal fallbacks (Haiku 5.5 doesn't: don't send `fallbacks`). */

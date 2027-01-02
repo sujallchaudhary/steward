@@ -97,7 +97,15 @@ domain you open it at. This also works if you added the proxy after installing.
 Point the proxy at `http://127.0.0.1:8080` (if the proxy runs in Docker or on another machine, set
 `STEWARD_BIND=0.0.0.0` in `.env` and firewall the port). Forward the host and scheme, and keep
 streaming responses unbuffered: the dashboard's live updates use server-sent events on `/api/events`
-(no WebSockets).
+(no WebSockets). Steward sends `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform` on
+that stream itself, so a default nginx already passes it through; the two lines below make it explicit.
+If the stream still can't get through, the header shows **Polling** and the dashboard refreshes every
+20 seconds instead of showing "Reconnecting" forever.
+
+Chat doesn't depend on a long request either: sending a message starts the turn on the server and
+returns at once, and the page follows the turn's progress (steps, the thinking summary, the reply as
+it's written) over the same stream, or by polling. A long turn is no longer cut off by the proxy's
+read timeout (nginx's default 60 s, Cloudflare's 100 s).
 
 ```nginx
 server {
@@ -126,6 +134,10 @@ steward.example.com {
 ```
 
 Caddy and Traefik forward the host and scheme by default.
+
+**Cloudflare (orange cloud):** works as is. Server-sent events pass through Cloudflare's proxy, and
+Steward pings the stream every 15 seconds so Cloudflare's 100-second idle timeout never closes it.
+Just don't add a Cache Rule that caches `/api/*`.
 
 - **Your own Google client:** register `https://steward.example.com/connectors/google/callback` (your
   address + `/connectors/google/callback`) as its redirect URI. The Google card shows the exact URI

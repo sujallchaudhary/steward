@@ -3,6 +3,8 @@
  * components/ai-elements: Conversation, Message, PromptInput, Attachments, Suggestion, Shimmer).
  * It's the same single thread as Telegram and WhatsApp (GET /api/messages, POST /api/chat): replies
  * render as markdown, photos can be attached, pasted or dropped, and every reply can be rated.
+ * A turn runs on the server (lib/turns.ts): while it works, the page shows the thinking summary,
+ * the steps and the reply as it streams (components/ChatTurn.tsx); Stop cancels it.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BellRing, Check, Copy, History, ImageIcon, MessageSquare, PanelLeft, Plus, SquarePen } from "lucide-react";
@@ -31,10 +33,12 @@ import {
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import { FeedbackBar } from "../components/Chat.tsx";
+import { LiveTurnBubble, TurnSteps } from "../components/ChatTurn.tsx";
 import { ImageAttachError, filesToPayload } from "../components/ImageAttach.tsx";
 import { ErrorNote, Monogram, cn } from "../components/ui.tsx";
 import { type ChatMessage, type ChatSession, MAX_CHAT_IMAGES, api } from "../lib/api.ts";
 import { toChatMarkdown } from "../lib/chat-text.ts";
+import { useChatTurn } from "../lib/turns.ts";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -105,6 +109,7 @@ const ChatRow = memo(function ChatRow({ m }: { m: ChatMessage }) {
     <Message from="assistant" className="group/msg">
       <MessageContent className={cn("leading-relaxed", proactive && "border-l-2 border-brand/50 pl-3")}>
         <MessageResponse>{toChatMarkdown(m.content)}</MessageResponse>
+        {m.steps && m.steps.length > 0 && <TurnSteps steps={m.steps} />}
       </MessageContent>
       <div className="-mt-1 flex h-6 items-center gap-2 text-muted-foreground">
         <span className="tabular font-mono text-[10px]">{time(m.createdAt)}</span>
@@ -258,22 +263,27 @@ export function ChatPage() {
   };
   const [pending, setPending] = useState<{ text: string; photos: number } | null>(null);
   const [text, setText] = useState("");
+  const chat = useChatTurn();
+  const turn = chat.turn;
+  const running = turn?.status === "running";
 
   const send = useMutation({
     mutationFn: async (m: { text: string; files: File[] }) => {
       const images = m.files.length ? await filesToPayload(m.files) : undefined;
-      return api.post<{ reply: string; newSession?: boolean }>("/api/chat", { text: m.text, ...(images && { images }) });
+      return chat.send({ text: m.text, ...(images && { images }) });
     },
     onError: (e) => toast.error(e instanceof ImageAttachError || e instanceof Error ? e.message : String(e)),
-    onSettled: async () => {
-      await qc.invalidateQueries(); // the agent may have changed tasks, plans, notes…
+    onSettled: async (r) => {
+      // The turn runs on the server; the message list already holds the user's turn once it started.
+      if (!r || !("turnId" in r)) await qc.invalidateQueries();
+      else await qc.invalidateQueries({ queryKey: ["messages"] });
       setPending(null);
     },
   });
 
   const submit = async (msg: PromptInputMessage) => {
     const t = msg.text.trim();
-    if ((!t && !msg.files.length) || send.isPending) return;
+    if ((!t && !msg.files.length) || send.isPending || running) return;
     const files = await partsToFiles(msg.files.filter((f) => f.mediaType?.startsWith("image/")));
     setPending({ text: t, photos: files.length });
     setText("");
@@ -281,7 +291,7 @@ export function ChatPage() {
   };
 
   let lastDay = "";
-  const status = send.isPending ? "submitted" : send.isError ? "error" : undefined;
+  const status = send.isPending ? "submitted" : running ? "streaming" : undefined;
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -317,7 +327,7 @@ export function ChatPage() {
           <ConversationContent className="mx-auto w-full max-w-3xl gap-6 px-4 py-6 md:px-6">
             {error ? (
               <ErrorNote error={error} />
-            ) : !isLoading && history.length === 0 && !pending ? (
+            ) : !isLoading && history.length === 0 && !pending && !turn ? (
               <ConversationEmptyState
                 icon={<MessageSquare className="size-6" />}
                 title="Talk to Steward"
@@ -353,22 +363,23 @@ export function ChatPage() {
               })
             )}
             {pending && (
-              <>
-                <Message from="user" className="opacity-70">
-                  <MessageContent>
-                    {pending.photos > 0 && (
-                      <p className="flex items-center gap-1.5 text-xs opacity-80">
-                        <ImageIcon className="size-3.5" /> {pending.photos === 1 ? "Photo" : `${pending.photos} photos`}
-                      </p>
-                    )}
-                    {pending.text && <p className="whitespace-pre-wrap">{pending.text}</p>}
-                  </MessageContent>
-                </Message>
-                <Message from="assistant">
-                  <Shimmer className="text-sm">Working on it…</Shimmer>
-                </Message>
-              </>
+              <Message from="user" className="opacity-70">
+                <MessageContent>
+                  {pending.photos > 0 && (
+                    <p className="flex items-center gap-1.5 text-xs opacity-80">
+                      <ImageIcon className="size-3.5" /> {pending.photos === 1 ? "Photo" : `${pending.photos} photos`}
+                    </p>
+                  )}
+                  {pending.text && <p className="whitespace-pre-wrap">{pending.text}</p>}
+                </MessageContent>
+              </Message>
             )}
+            {pending && !turn && (
+              <Message from="assistant">
+                <Shimmer className="text-sm">Sending…</Shimmer>
+              </Message>
+            )}
+            {turn && !viewingPast && <LiveTurnBubble turn={turn} slow={chat.slow} onStop={chat.stop} onDismiss={chat.dismiss} />}
           </ConversationContent>
           <ConversationScrollButton />
         </Conversation>
@@ -384,7 +395,7 @@ export function ChatPage() {
           </div>
         ) : (
           <div className="mx-auto w-full max-w-3xl px-4 pb-4 md:px-6">
-            {history.length === 0 && !pending && (
+            {history.length === 0 && !pending && !turn && (
               <Suggestions className="mb-3">
                 {SUGGESTIONS.map((s) => (
                   <Suggestion key={s} suggestion={s} onClick={(v) => setText(v)} />
@@ -416,7 +427,7 @@ export function ChatPage() {
                   </PromptInputActionMenu>
                   <span className="hidden text-xs text-muted-foreground sm:inline">Same thread as Telegram and WhatsApp · photos up to {MAX_CHAT_IMAGES}</span>
                 </PromptInputTools>
-                <PromptInputSubmit status={status} disabled={send.isPending} />
+                <PromptInputSubmit status={status} onStop={chat.stop} disabled={send.isPending} />
               </PromptInputFooter>
             </PromptInput>
           </div>

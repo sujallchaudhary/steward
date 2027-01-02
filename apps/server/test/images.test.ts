@@ -10,6 +10,7 @@ import { createHttpApp } from "../src/http.ts";
 import { sign } from "../src/crypto.ts";
 import { IntegrationStore } from "../src/integrations/store.ts";
 import { WhatsAppRuntime } from "../src/whatsapp.ts";
+import { finishedTurn } from "./turn-helpers.ts";
 
 let db: DB;
 let close: () => Promise<void>;
@@ -159,8 +160,10 @@ describe("WhatsApp photos", () => {
 
 // ---------- Dashboard ----------
 describe("POST /api/chat with images", () => {
+  let cached: ReturnType<typeof createHttpApp> | undefined;
+  // One app for the block: a turn lives in its app's registry.
   const app = () =>
-    createHttpApp({
+    (cached ??= createHttpApp({
       db,
       env: { APP_SECRET: SECRET, PUBLIC_URL: "https://steward.example.com" },
       store: new IntegrationStore(db, SECRET),
@@ -168,14 +171,13 @@ describe("POST /api/chat with images", () => {
       log,
       chat: async (text, images) => (calls.push({ text, images }), `saw ${images?.length ?? 0}`),
       now: () => NOW,
-    });
+    }));
   const cookie = () => `steward_session=${sign(SECRET, "owner", 60 * 60_000, NOW.getTime())}`;
   const post = (body: unknown) => app().request("/api/chat", { method: "POST", headers: { cookie: cookie(), "content-type": "application/json" }, body: JSON.stringify(body) });
 
   it("accepts base64 images (data URLs too) with or without text", async () => {
     const r = await post({ text: "", images: [{ data: `data:image/png;base64,${PNG_1x1}`, mediaType: "image/png" }, { data: PNG_1x1 }] });
-    expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ reply: "saw 2" });
+    expect((await finishedTurn(app(), cookie(), r)).reply).toBe("saw 2");
     expect(calls[0]!.images?.map((i) => i.mediaType)).toEqual(["image/png", "image/png"]);
   });
 
@@ -184,7 +186,7 @@ describe("POST /api/chat with images", () => {
     form.set("text", "what is this?");
     form.append("images", new File([png()], "a.png", { type: "image/png" }));
     const r = await app().request("/api/chat", { method: "POST", headers: { cookie: cookie() }, body: form });
-    expect(r.status).toBe(200);
+    await finishedTurn(app(), cookie(), r);
     expect(calls[0]).toMatchObject({ text: "what is this?" });
     expect(calls[0]!.images).toHaveLength(1);
   });
@@ -207,7 +209,7 @@ describe("POST /api/chat with images", () => {
   });
 
   it("plain text still works, /help included", async () => {
-    expect(await (await post({ text: "hi" })).json()).toEqual({ reply: "saw 0" });
+    expect((await finishedTurn(app(), cookie(), await post({ text: "hi" }))).reply).toBe("saw 0");
     const help = (await (await post({ text: "/help photos" })).json()) as { reply: string };
     expect(help.reply).toMatch(/^Photos\n/);
   });

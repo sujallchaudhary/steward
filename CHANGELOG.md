@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Background tasks and schedules (engine): tasks run outside the chat turn (at most 2 at a time, queued in order, stoppable), and schedules run an instruction once or on a repeat rule at a local time (DST-safe). Runs are claimed before they start, so none runs twice; up to 2 hours late after downtime still runs once, older ones are recorded as missed. Each run reserves its worst case against the daily cap (scheduled runs: the background allowance too) before it starts. Results are sent like other proactive messages, headed with the name; quiet runs send nothing; "only tell me what changed" schedules keep the last reported result. 3 failed runs in a row pause a schedule and raise one alert. A restart fails open tasks instead of re-running them. API: `/api/tasks?status=open|finished`, `/api/tasks/:id(/stop)`, `/api/schedules` (list, create, edit, run now, archive); live `task` events on `/api/events`. New tables `agent_tasks` and `schedules` (migration `0023_agent_tasks_schedules`). The agent loop that does the work ships separately; until then every run fails with "Task runner not installed yet".
+- The dashboard chat **shows the work while Steward thinks**: a collapsible thinking summary (Claude's summarized thinking; reasoning from other providers that emit it), each step as it runs ("Checking your tasks ✓ 0.4 s", "Saving a memory…"), then the reply as it's written. Finished replies keep their steps folded underneath. A **Stop** button cancels a running turn (what already ran stays done). The thinking is display only: it's never stored or sent back to the model.
+- A reloaded page picks a running reply back up; a reply that fails shows the reason instead of spinning, and a turn with no progress for a long time says so.
+
+### Changed
+- Chat turns on Claude ask for `thinking: { type: "adaptive", display: "summarized" }` on every channel, so the dashboard can show the summary. The first turn after updating may write the prompt cache once more, since thinking settings are part of the cache key; after that it reads as before.
+
+### Fixed
+- Behind nginx (and other buffering proxies) the header no longer says "Reconnecting" forever: the live-update stream sends `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform`, a first event at once and a ping every 15 s. If it still can't get through, the dashboard says **Polling** and refreshes every 20 s while it keeps retrying (with backoff).
+- Long chat turns behind a proxy no longer hang on "Working on it…": `POST /api/chat` now starts the turn and returns `202 { turnId }` at once; the turn runs on the server and the page follows it over SSE (`event: turn`) or by polling `GET /api/chat/turns/:id`. New: `GET /api/chat/turns/current`, `POST /api/chat/turns/:id/stop`. `/help` and `/new` still answer immediately. One dashboard turn runs at a time (a second gets 409). Telegram and WhatsApp are unchanged.
 
 ## [0.3.1] - 2027-01-02
 

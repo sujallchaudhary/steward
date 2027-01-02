@@ -120,6 +120,7 @@ import { routineTools } from "./tools-routines.ts";
 import { type AppsAccess, appsTools } from "./tools-apps.ts";
 import type { AppTrustCheck } from "./app-trust.ts";
 import { PEOPLE_READ_TOOLS, peopleTools } from "./tools-people.ts";
+import { type OnProgress, stepLabel } from "./progress.ts";
 
 export interface ToolContext {
   db: DB;
@@ -139,8 +140,10 @@ export interface ToolContext {
   ops?: OpsContext;
   /** Google Calendar access for the calendar tools (sync, write scope, Steward-tag check). */
   calendar?: CalendarAccess;
-  /** Called after every tool call (name, succeeded): the agent's per-turn trace. */
-  onToolCall?: (name: string, ok: boolean) => void;
+  /** Called after every tool call (name, succeeded, duration): the agent's per-turn trace. */
+  onToolCall?: (name: string, ok: boolean, ms?: number) => void;
+  /** Live progress for the dashboard (progress.ts): each call's start and finish, label only, never arguments or output. */
+  onProgress?: OnProgress;
   /** Exa search and Firecrawl page reading (tools-web.ts), when their keys are set. */
   web?: WebAccess;
   /** Connected apps' MCP servers (tools-apps.ts); their tools are added by agent.ts, never over MCP. */
@@ -235,18 +238,35 @@ const taskFields = {
     .describe('"daily" | "weekdays" | "weekly:MO,TH" | "monthly:15"'),
 };
 
+/** Step ids for live progress: unique per process, so tools from several `withAudit` calls never clash. */
+let stepSeq = 0;
+
 /** Guardrail: every tool call is written to the audit log (tool_calls), success or failure. */
-export function withAudit<T extends { name: string; run: (input: never, ...rest: never[]) => unknown }>(db: DB, tools: T[], onCall?: ToolContext["onToolCall"]): T[] {
+export function withAudit<T extends { name: string; run: (input: never, ...rest: never[]) => unknown }>(
+  db: DB,
+  tools: T[],
+  onCall?: ToolContext["onToolCall"],
+  onProgress?: ToolContext["onProgress"],
+): T[] {
   for (const t of tools) {
     const run = t.run.bind(t) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
     (t as { run: unknown }).run = async (input: unknown, ...rest: unknown[]) => {
+      // Progress carries the tool's name and a fixed label only: never `input` or the result.
+      const step = onProgress && { id: `s${++stepSeq}`, tool: t.name, label: stepLabel(t.name) };
+      if (step) onProgress({ kind: "step", ...step, status: "running" });
+      const started = performance.now();
+      const finish = (ok: boolean) => {
+        const ms = Math.round(performance.now() - started);
+        onCall?.(t.name, ok, ms);
+        if (step) onProgress({ kind: "step", ...step, status: ok ? "ok" : "error", ms });
+      };
       try {
         const result = await run(input, ...rest);
-        onCall?.(t.name, true);
+        finish(true);
         await logToolCall(db, t.name, input, true, typeof result === "string" ? result : JSON.stringify(result));
         return result;
       } catch (err) {
-        onCall?.(t.name, false);
+        finish(false);
         await logToolCall(db, t.name, input, false, err instanceof Error ? err.message : String(err)).catch(() => {});
         throw err;
       }
@@ -256,7 +276,7 @@ export function withAudit<T extends { name: string; run: (input: never, ...rest:
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx), ...routineTools(ctx), ...peopleTools(ctx), ...appsTools(ctx)], ctx.onToolCall);
+  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx), ...routineTools(ctx), ...peopleTools(ctx), ...appsTools(ctx)], ctx.onToolCall, ctx.onProgress);
 }
 
 function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {

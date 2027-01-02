@@ -9,10 +9,11 @@
  * Proactive messages that would go to Telegram show up in the dashboard conversation instead.
  */
 import { serve } from "@hono/node-server";
-import { type Notifier, classifyUnknown, createClaudeClient, createDecider, observerTick, providerOf, recommendNext, respond } from "@steward/brain";
+import { type Notifier, type TurnProgress, classifyUnknown, createClaudeClient, createDecider, observerTick, providerOf, recommendNext, respond, stepLabel } from "@steward/brain";
 import {
   addLearningItem,
   appendMessage,
+  recordTrace,
   authenticateDevice,
   createDevice,
   createGoal,
@@ -290,14 +291,64 @@ const limits = () => config.limits();
 const jobDeps: JobDeps | null = client ? { env, limits, db, client, notifier, store, google: { publicUrl: PUBLIC_URL }, log, onChange: () => bus.emit("all") } : null;
 const llm = client ? { db, client, researchClient, dailyBudgetUsd: BUDGET, now } : null;
 
-const chat = async (text: string): Promise<string> => {
-  if (!llm) {
-    await appendMessage(db, "user", text, undefined, now());
-    const reply = "(demo mode) I can't think without an API key. Restart with ANTHROPIC_API_KEY set (npm run preview) to talk to the real Steward: it will run on this demo data with a $1 budget.";
-    await appendMessage(db, "assistant", reply, undefined, now());
-    bus.emit("messages");
-    return reply;
+type Live = { onProgress: (e: TurnProgress) => void; signal: AbortSignal };
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+  });
+
+/**
+ * SCRIPTED mode: a turn that plays out like a real one (thinking summary, a few tool steps, the reply
+ * streaming in) so the dashboard's live chat view can be seen without a key. Stop works too.
+ */
+async function demoTurn(text: string, live?: Live): Promise<string> {
+  await appendMessage(db, "user", text, undefined, now());
+  const reply =
+    "(demo mode) Here's what a turn looks like: I searched memory, checked your tasks and saved a note. Restart with ANTHROPIC_API_KEY set (npm run preview) to talk to the real Steward on this demo data with a $1 budget.";
+  const say = async (kind: "thinking" | "text", words: string, pace: number) => {
+    for (const w of words.split(/(?<= )/)) {
+      if (live?.signal.aborted) return;
+      live?.onProgress({ kind, delta: w });
+      await sleep(pace, live?.signal);
+    }
+  };
+  const step = async (id: string, tool: string, ms: number) => {
+    if (live?.signal.aborted) return;
+    live?.onProgress({ kind: "step", id, tool, label: stepLabel(tool), status: "running" });
+    await sleep(ms, live?.signal);
+    if (!live?.signal.aborted) live?.onProgress({ kind: "step", id, tool, label: stepLabel(tool), status: "ok", ms });
+  };
+  if (live) {
+    await say("thinking", "The user wants their memories tidied up. I should first **search memory** for what's there, then check open tasks that mention it, and save one note so it sticks. ", 120);
+    await step("d1", "recall", 1400);
+    await step("d2", "list_tasks", 900);
+    await say("thinking", "Two memories overlap; I'll keep the newer one. ", 120);
+    await step("d3", "remember", 2400);
+    await say("text", reply, 90);
   }
+  const final = live?.signal.aborted ? "(stopped)" : reply;
+  const saved = await appendMessage(db, "assistant", final, undefined, now());
+  // A trace like respond() writes, so the reply shows its folded steps.
+  if (live)
+    await recordTrace(db, {
+      at: now(),
+      channel: "dashboard",
+      route: "chat",
+      model: "demo",
+      assistantMessageId: saved.id,
+      tools: [
+        { name: "recall", ok: true, ms: 1400 },
+        { name: "list_tasks", ok: true, ms: 900 },
+        { name: "remember", ok: true, ms: 2400 },
+      ],
+    });
+  bus.emit("messages");
+  return final;
+}
+
+const chat = async (text: string, _images?: unknown, live?: Live): Promise<string> => {
+  if (!llm) return demoTurn(text, live);
   const r = await respond(
     {
       ...llm,
@@ -306,8 +357,10 @@ const chat = async (text: string): Promise<string> => {
         return `${c.duplicate ? "Already saved" : "Saved"}: ${shortId(c.item.id)} "${c.item.title}" → ${c.item.status}`;
       },
       recommend: async (trackId) => (await recommendNext(llm, trackId, now())).map((i) => `• ${i.title}: ${i.reason}`).join("\n") || "Nothing new.",
+      ...(live && { onProgress: live.onProgress, signal: live.signal }),
     },
     text,
+    { channel: "dashboard" },
   );
   bus.emit("all");
   return r.text;

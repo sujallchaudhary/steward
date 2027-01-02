@@ -51,13 +51,13 @@ export async function getTrace(db: DB, idOrPrefix: string): Promise<Trace> {
 }
 
 /** Traces behind these assistant messages (for showing 👍/👎 state in the chat). */
-export async function tracesForMessages(db: DB, assistantMessageIds: number[]): Promise<Map<number, Pick<Trace, "id" | "feedback" | "feedbackNote">>> {
+export async function tracesForMessages(db: DB, assistantMessageIds: number[]): Promise<Map<number, Pick<Trace, "id" | "feedback" | "feedbackNote" | "tools">>> {
   if (!assistantMessageIds.length) return new Map();
   const rows = await db
-    .select({ id: traces.id, mid: traces.assistantMessageId, feedback: traces.feedback, feedbackNote: traces.feedbackNote })
+    .select({ id: traces.id, mid: traces.assistantMessageId, feedback: traces.feedback, feedbackNote: traces.feedbackNote, tools: traces.tools })
     .from(traces)
     .where(inArray(traces.assistantMessageId, assistantMessageIds));
-  return new Map(rows.map((r) => [r.mid!, { id: r.id, feedback: r.feedback, feedbackNote: r.feedbackNote }]));
+  return new Map(rows.map((r) => [r.mid!, { id: r.id, feedback: r.feedback, feedbackNote: r.feedbackNote, tools: r.tools }]));
 }
 
 /** Rate a reply. `feedback: null` clears the rating. */

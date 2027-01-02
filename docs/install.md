@@ -156,6 +156,11 @@ location / {
 }
 ```
 
+Steward marks its live-update stream unbuffered itself (`X-Accel-Buffering: no`), pings it every 15
+seconds (fine behind Cloudflare's orange cloud), and falls back to polling when a proxy still holds it
+back (the header shows **Polling**). Chat turns run on the server, so a long reply isn't cut off by
+the proxy's read timeout.
+
 With your own Google OAuth client, register `https://<your domain>/connectors/google/callback`. To
 fix one address for everything, set Settings → General → Public address (or `PUBLIC_URL`). More in
 [DEPLOY.md](DEPLOY.md#behind-your-own-reverse-proxy-nginx-caddy-traefik).

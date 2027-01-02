@@ -6,6 +6,7 @@ import { decryptJson, encryptJson, sign, verify } from "../src/crypto.ts";
 import { createHttpApp, createLoginLink } from "../src/http.ts";
 import { RuntimeConfig } from "../src/config.ts";
 import { IntegrationStore } from "../src/integrations/store.ts";
+import { finishedTurn } from "./turn-helpers.ts";
 
 let db: DB;
 let close: () => Promise<void>;
@@ -77,7 +78,7 @@ describe("auth", () => {
       headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({ text: "hi" }),
     });
-    expect(((await chat.json()) as { reply: string }).reply).toBe("echo hi");
+    expect((await finishedTurn(app, cookie, chat)).reply).toBe("echo hi");
   });
 
   it("validates settings", async () => {

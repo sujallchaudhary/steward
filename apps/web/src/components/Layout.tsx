@@ -53,7 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { type Theme, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { type Problem, type SettingsResponse, type SetupStatus, api, modelsApi } from "../lib/api.ts";
-import { useLiveUpdates } from "../lib/live.ts";
+import { type LiveStatus, useLiveUpdates } from "../lib/live.ts";
 import { Link, navigate, usePath } from "../lib/router.tsx";
 import { Monogram } from "./ui.tsx";
 import { UpdateAvailableItem } from "./Updates.tsx";
@@ -251,16 +251,28 @@ function CommandPalette({ open, onOpenChange, onLogout }: { open: boolean; onOpe
   );
 }
 
-function LiveIndicator({ live }: { live: boolean }) {
+const LIVE_LABEL: Record<LiveStatus, { label: string; hint: string; dot: string }> = {
+  live: { label: "Live", hint: "Changes appear instantly", dot: "bg-success" },
+  connecting: { label: "Connecting", hint: "Opening the live connection…", dot: "bg-muted-foreground/40" },
+  reconnecting: { label: "Reconnecting", hint: "Lost the live connection; trying again…", dot: "bg-warning" },
+  polling: {
+    label: "Polling",
+    hint: "Live updates can't get through (a proxy may be buffering them), so the page refreshes every 20 seconds and keeps trying.",
+    dot: "bg-info",
+  },
+};
+
+function LiveIndicator({ status }: { status: LiveStatus }) {
+  const s = LIVE_LABEL[status];
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground sm:inline-flex">
-          <span className={cn("size-1.5 rounded-full", live ? "bg-success" : "bg-muted-foreground/40")} />
-          {live ? "Live" : "Reconnecting"}
+          <span className={cn("size-1.5 rounded-full", s.dot)} />
+          {s.label}
         </span>
       </TooltipTrigger>
-      <TooltipContent>{live ? "Changes appear instantly" : "Trying to reconnect…"}</TooltipContent>
+      <TooltipContent className="max-w-64">{s.hint}</TooltipContent>
     </Tooltip>
   );
 }
@@ -424,7 +436,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </BreadcrumbList>
           </Breadcrumb>
           <div className="ml-auto flex items-center gap-1.5">
-            <LiveIndicator live={live} />
+            <LiveIndicator status={live} />
             <Button variant="outline" size="sm" onClick={() => setCmdOpen(true)} className="h-8 w-9 justify-start gap-2 px-2 text-muted-foreground sm:w-56">
               <Search className="size-3.5" />
               <span className="hidden flex-1 text-left font-normal sm:inline">Search or jump to…</span>

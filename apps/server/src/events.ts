@@ -4,6 +4,7 @@
  */
 import { EventEmitter } from "node:events";
 import type { Notifier } from "@steward/brain";
+import type { TurnEvent } from "./chat-turns.ts";
 import { type DB, appendMessage } from "@steward/core";
 
 export type Topic = "messages" | "matters" | "tasks" | "activity" | "learning" | "plan" | "review" | "models" | "all";
@@ -24,6 +25,14 @@ export class EventBus {
   subscribeEvents(fn: (event: string, data: unknown) => void): () => void {
     this.em.on("live", fn);
     return () => this.em.off("live", fn);
+  }
+  /** Live progress of a dashboard chat turn (chat-turns.ts), sent over SSE as `event: turn`. */
+  emitTurn(e: TurnEvent): void {
+    this.em.emit("turn", e);
+  }
+  subscribeTurns(fn: (e: TurnEvent) => void): () => void {
+    this.em.on("turn", fn);
+    return () => this.em.off("turn", fn);
   }
 }
 

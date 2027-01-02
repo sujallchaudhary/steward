@@ -10,6 +10,7 @@ import {
   TOOL_SEARCH,
   buildTools,
   chatRoute,
+  chatThinking,
   chatTools,
   estimateCostUsd,
   extrasFor,
@@ -73,7 +74,7 @@ describe("chat model tiers", () => {
     expect(extrasFor(api)).toMatchObject({ fallbacks: "default" });
   });
 
-  it("the agent sends the chosen model per turn, mapped for Bedrock, with no thinking or tool_choice", async () => {
+  it("the agent sends the chosen model per turn, mapped for Bedrock, with summarized adaptive thinking and no tool_choice", async () => {
     const a = capture();
     await respond({ db, client: a.client, chatModel: "claude-sonnet-5-5" }, "hi");
     await respond({ db, client: a.client, chatModel: "claude-haiku-5-5" }, "hi again");
@@ -81,13 +82,24 @@ describe("chat model tiers", () => {
     expect(a.seen[1]!.model).toBe("claude-haiku-5-5");
     expect(a.seen[1]).not.toHaveProperty("fallbacks");
     for (const p of a.seen) {
-      expect(p).not.toHaveProperty("thinking");
+      // Adaptive thinking with a readable summary for the dashboard, on every turn (a change would cost the messages cache).
+      expect(p.thinking).toEqual({ type: "adaptive", display: "summarized" });
       expect(p).not.toHaveProperty("tool_choice");
       expect(p.output_config).toEqual({ effort: "low" });
     }
     const b = capture(bedrockInfo);
     await respond({ db, client: b.client, chatModel: "claude-sonnet-5-5" }, "hi");
     expect(b.seen[0]!.model).toBe("anthropic.claude-sonnet-5-5");
+    expect(b.seen[0]!.thinking).toEqual({ type: "adaptive", display: "summarized" });
+  });
+
+  it("sends adaptive thinking only to models that take it", () => {
+    for (const m of ["claude-opus-5-5", "anthropic.claude-haiku-5-5", "us.anthropic.claude-sonnet-4-6", "claude-fable-5-2", "claude-opus-4-7"]) {
+      expect(chatThinking(m), m).toEqual({ type: "adaptive", display: "summarized" });
+    }
+    for (const m of ["claude-haiku-4-5", "claude-sonnet-4-5-20250929", "claude-opus-4-20250514", "claude-3-5-sonnet-20241022", "gpt-x"]) {
+      expect(chatThinking(m), m).toBeUndefined();
+    }
   });
 });
 

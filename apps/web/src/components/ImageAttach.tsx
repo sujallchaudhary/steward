@@ -8,7 +8,7 @@
  *   <ImageAttachButton onFiles={att.add} count={att.files.length} disabled={send.isPending} />
  *   // optional: <textarea onPaste={(e) => att.add(imagesFromClipboard(e.clipboardData))} />
  *   const images = await filesToPayload(att.files); // throws ImageAttachError (show its message)
- *   api.post<ChatResponse>("/api/chat", { text, images } satisfies ChatRequest); att.clear();
+ *   useChatTurn().send({ text, images } satisfies ChatRequest); att.clear(); // lib/turns.ts
  *
  * Large photos are downscaled here (canvas, no dependency) to Claude's high-resolution limit
  * (2576 px on the long edge) and kept under the server's 5 MB cap. Images are never stored.

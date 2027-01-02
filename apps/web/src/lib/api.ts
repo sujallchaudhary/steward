@@ -547,7 +547,42 @@ export interface ChatMessage {
   traceId?: string;
   feedback?: Feedback | null;
   feedbackNote?: string | null;
+  /** Agent replies only: the turn's tool steps (labels and durations, never arguments or output). */
+  steps?: Array<{ label: string; ok: boolean; ms?: number }>;
 }
+
+// ---------- Chat turns (server: apps/server/src/chat-turns.ts) ----------
+export type StepStatus = "running" | "ok" | "error";
+export interface TurnStep {
+  id: string;
+  tool: string;
+  label: string;
+  status: StepStatus;
+  ms?: number;
+}
+export type TurnStatus = "running" | "done" | "error" | "stopped";
+export interface TurnSnapshot {
+  id: string;
+  status: TurnStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  updatedAt: string;
+  steps: TurnStep[];
+  /** Only while running: the thinking summary and the reply so far. Display only, never stored. */
+  thinking: string;
+  text: string;
+  reply: string | null;
+  error: string | null;
+}
+/** SSE `event: turn` payloads. Deltas carry `at`, the length before them. */
+export type TurnEvent =
+  | { turnId: string; kind: "start"; startedAt: string }
+  | { turnId: string; kind: "step"; step: TurnStep }
+  | { turnId: string; kind: "thinking" | "text"; delta: string; at: number }
+  | { turnId: string; kind: "done"; status: "done" | "stopped"; reply: string }
+  | { turnId: string; kind: "error"; error: string };
+/** POST /api/chat: 202 with a turn, or an instant reply (/help, /new). */
+export type ChatStart = { turnId: string; turn: TurnSnapshot } | { reply: string; newSession?: boolean };
 
 export type Feedback = "up" | "down";
 
@@ -890,9 +925,8 @@ export interface ChatRequest {
   text: string;
   images?: ChatImagePayload[];
 }
-export interface ChatResponse {
-  reply: string;
-}
+/** POST /api/chat response: see `ChatStart` (a turn id, or an instant reply). */
+export type ChatResponse = ChatStart;
 
 // ---------- Learned routines + picture of you (server: core/services/routines.ts, user-model.ts) ----------
 export interface RoutineStep {

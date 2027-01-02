@@ -1050,6 +1050,8 @@ export type TraceFeedback = (typeof TRACE_FEEDBACK)[number];
 export interface TraceTool {
   name: string;
   ok: boolean;
+  /** How long the call took (rows written before this field existed don't have it). */
+  ms?: number;
 }
 
 export const traces = pgTable(

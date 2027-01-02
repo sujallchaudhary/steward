@@ -74,7 +74,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## AI Elements (chat components, copied and adapted)
 - Source: https://github.com/vercel/ai-elements (added with the `ai-elements` / shadcn CLI into `apps/web/src/components/ai-elements/`). License: Apache-2.0, Copyright 2023 Vercel, Inc.
-- Used for the full-page chat (`apps/web/src/pages/Chat.tsx`). Adapted: `message.tsx` loads only the code-highlighting markdown plugin. Dependencies used as-is: streamdown and @streamdown/code (Apache-2.0, Vercel), use-stick-to-bottom (MIT), motion (MIT), nanoid (MIT).
+- Used for the full-page chat (`apps/web/src/pages/Chat.tsx`) and its live turn view (`components/ChatTurn.tsx`: `reasoning.tsx`, `chain-of-thought.tsx`). Adapted: `message.tsx` loads only the code-highlighting markdown plugin; `chain-of-thought.tsx` takes a header icon; `reasoning.tsx` no longer passes the collapsible's props to the markdown renderer. Dependencies used as-is: streamdown and @streamdown/code (Apache-2.0, Vercel), use-stick-to-bottom (MIT), motion (MIT), nanoid (MIT), @radix-ui/react-use-controllable-state (MIT).
 
 ## shadcn/ui (components, copied and adapted)
 - Source: https://github.com/shadcn-ui/ui (added with the `shadcn` CLI into `apps/web/src/components/ui/`, plus the `cn` helper package). License: MIT.

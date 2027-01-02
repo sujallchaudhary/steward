@@ -6,8 +6,8 @@
 import { type DB, type TraceChannel, type TraceTool, recordTrace } from "@steward/core";
 
 export interface TurnTrace {
-  /** Audit-wrapper hook: every tool call, in order. */
-  tool: (name: string, ok: boolean) => void;
+  /** Audit-wrapper hook: every tool call, in order (name, succeeded, duration). */
+  tool: (name: string, ok: boolean, ms?: number) => void;
   userMessageId?: number;
   assistantMessageId?: number;
   model?: string;
@@ -26,7 +26,7 @@ interface TracedReply {
 export function startTurnTrace(db: DB, at: Date, channel: TraceChannel = "dashboard", route = "chat") {
   const started = performance.now();
   const tools: TraceTool[] = [];
-  const trace: TurnTrace = { tool: (name, ok) => void tools.push({ name, ok }), retrieved: [] };
+  const trace: TurnTrace = { tool: (name, ok, ms) => void tools.push(ms === undefined ? { name, ok } : { name, ok, ms }), retrieved: [] };
   const write = async (r: Partial<TracedReply>, error?: string) =>
     recordTrace(db, {
       at,

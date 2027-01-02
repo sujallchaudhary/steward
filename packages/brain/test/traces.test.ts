@@ -85,8 +85,8 @@ describe("traces from respond()", () => {
       retrieved: [],
     });
     expect(t.tools).toEqual([
-      { name: "create_task", ok: true },
-      { name: "update_task", ok: false },
+      { name: "create_task", ok: true, ms: expect.any(Number) },
+      { name: "update_task", ok: false, ms: expect.any(Number) },
     ]);
     const expected =
       estimateCostUsd("claude-opus-5-5", { input_tokens: 1200, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 3000 }) +
@@ -117,7 +117,7 @@ describe("traces from respond()", () => {
     const reply = await respond({ db, client: aiClient(model), now }, "renew passport", { channel: "whatsapp" });
     const t = await getTrace(db, reply.traceId!);
     expect(t).toMatchObject({ channel: "whatsapp", model: "test-main", inputTokens: 2500, outputTokens: 50, cacheReadTokens: 400, stopReason: "stop" });
-    expect(t.tools).toEqual([{ name: "create_task", ok: true }]);
+    expect(t.tools).toEqual([{ name: "create_task", ok: true, ms: expect.any(Number) }]);
     expect(t.costUsd).toBeCloseTo((2500 * 2 + 50 * 8) / 1_000_000, 8);
     expect(t.assistantMessageId).toBeTruthy();
   });

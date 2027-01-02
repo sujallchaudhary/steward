@@ -137,7 +137,8 @@ import { chatModelView } from "./chat-model.ts";
 import { deadlineRisks, getOutlook } from "@steward/core";
 import { HabitError, WEEKDAY_CODES, addHabit, archiveHabit, listHabits, refreshTodayAfterHabitChange, updateHabit } from "@steward/core";
 import { type LlmDeps, givesAnswerAway, startLearningSession, suggestRecallSplit } from "@steward/brain";
-import { type ChatImage, FeatureUnavailableError, ImageError, transcriptionProvider } from "@steward/brain";
+import { type ChatImage, FeatureUnavailableError, ImageError, type TurnProgress, stepLabel, transcriptionProvider } from "@steward/brain";
+import { ChatTurns, TurnBusyError } from "./chat-turns.ts";
 import { bodyLimit } from "hono/body-limit";
 import { CHAT_BODY_LIMIT, readChatRequest } from "./integrations/images.ts";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
@@ -220,8 +221,11 @@ export interface HttpDeps {
   store: IntegrationStore;
   google: GoogleConfig;
   log: Logger;
-  /** Talk to the agent from the dashboard. `images`: photos for this turn only (never stored). */
-  chat?: (text: string, images?: ChatImage[]) => Promise<string>;
+  /**
+   * Talk to the agent from the dashboard. `images`: photos for this turn only (never stored). `live`:
+   * progress for the page and the Stop button (chat-turns.ts runs it in the background).
+   */
+  chat?: (text: string, images?: ChatImage[], live?: { onProgress: (e: TurnProgress) => void; signal: AbortSignal }) => Promise<string>;
   ritual?: (kind: "morning" | "evening" | "weekly" | "digest") => Promise<string>;
   /** Save a link to the learning queue. */
   capture?: (url: string, note: string | null) => Promise<{ item: unknown; duplicate: boolean }>;
@@ -595,7 +599,9 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json(
       rows.map(({ id, role, content, source, createdAt }) => {
         const t = traced.get(id);
-        return { id, role, content, source, createdAt, ...(t && { traceId: t.id, feedback: t.feedback, feedbackNote: t.feedbackNote }) };
+        // The turn's steps as labels + durations (never tool arguments or output), shown folded under the reply.
+        const steps = t?.tools.map((x) => ({ label: stepLabel(x.name), ok: x.ok, ...(x.ms !== undefined && { ms: x.ms }) }));
+        return { id, role, content, source, createdAt, ...(t && { traceId: t.id, feedback: t.feedback, feedbackNote: t.feedbackNote, steps }) };
       }),
     );
   });
@@ -623,9 +629,14 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json({ ok: true });
   });
 
-  /** Server-sent events: topics that changed. The UI refetches what it shows. */
-  api.get("/events", (c) =>
-    streamSSE(c, async (stream) => {
+  /**
+   * Server-sent events: topics that changed (`change`; the UI refetches what it shows) and live chat
+   * turn progress (`turn`). Proxy-safe: `X-Accel-Buffering: no` stops nginx buffering the stream,
+   * `no-transform` keeps proxies/CDNs from compressing or holding it, and a first comment plus a ping
+   * every 15 s get bytes moving at once and keep idle-timeout proxies (Cloudflare: 100 s) open.
+   */
+  api.get("/events", (c) => {
+    const res = streamSSE(c, async (stream) => {
       let pending = new Set<string>();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const flush = () => {
@@ -640,15 +651,22 @@ export function createHttpApp(deps: HttpDeps) {
       });
       // Named live events with data (background task progress: `task`), sent as they happen.
       const unsubscribeEvents = deps.bus?.subscribeEvents((event, data) => void stream.writeSSE({ event, data: JSON.stringify(data) }));
-      await stream.writeSSE({ event: "ready", data: "{}" });
-      const heartbeat = setInterval(() => void stream.writeSSE({ event: "ping", data: "{}" }), 25_000);
+      // Turn events go out as they come (chat-turns.ts already batches text deltas).
+      const unsubscribeTurns = deps.bus?.subscribeTurns((e) => void stream.writeSSE({ event: "turn", data: JSON.stringify(e) }));
+      await stream.write(": connected\n\n");
+      await stream.writeSSE({ event: "ready", data: "{}", retry: 3000 });
+      const heartbeat = setInterval(() => void stream.writeSSE({ event: "ping", data: "{}" }), 15_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(heartbeat);
       if (timer) clearTimeout(timer);
       unsubscribe?.();
       unsubscribeEvents?.();
-    }),
-  );
+      unsubscribeTurns?.();
+    });
+    res.headers.set("Cache-Control", "no-cache, no-transform");
+    res.headers.set("X-Accel-Buffering", "no");
+    return res;
+  });
 
   api.get("/overview", async (c) => {
     const ctx = await buildDayContext(deps.db, now());
@@ -921,11 +939,30 @@ export function createHttpApp(deps: HttpDeps) {
   });
 
   const chatBodyLimit = bodyLimit({ maxSize: CHAT_BODY_LIMIT, onError: (c) => c.json({ error: "That message is too large. Attach up to 4 images of 5 MB each." }, 413) });
+  // Dashboard turns run in the background (chat-turns.ts): the request returns at once, so a proxy's
+  // read timeout can't strand the page. Progress: SSE `event: turn`, or poll GET /chat/turns/:id.
+  const turns = deps.chat
+    ? new ChatTurns({
+        run: (text, images, live) => deps.chat!(text, images, live),
+        emit: (e) => deps.bus?.emitTurn(e),
+        now: () => now().getTime(),
+        onError: (err) => deps.log.error({ err }, "chat turn failed"),
+      })
+    : undefined;
+  const startTurn = (c: Context, text: string, images?: ChatImage[]) => {
+    try {
+      const turn = turns!.start(text, images);
+      return c.json({ turnId: turn.id, turn }, 202);
+    } catch (err) {
+      if (err instanceof TurnBusyError) return c.json({ error: err.message, turnId: err.turnId }, 409);
+      throw err;
+    }
+  };
   api.post("/chat", chatBodyLimit, async (c) => {
-    if (!deps.chat) throw new HttpError(503, "chat is not available");
+    if (!deps.chat || !turns) throw new HttpError(503, "chat is not available");
     // JSON { text, images? } or multipart (integrations/images.ts); images are validated, never stored.
     const { text, images } = await readChatRequest(c);
-    if (images.length) return c.json({ reply: await deps.chat(text, images) });
+    if (images.length) return startTurn(c, text, images);
     // /new starts a fresh chat session without the model.
     if (isNewChat(text)) {
       const r = await startChatSession(deps.db, now(), "dashboard");
@@ -939,7 +976,18 @@ export function createHttpApp(deps: HttpDeps) {
       await appendMessage(deps.db, "assistant", reply, undefined, now());
       return c.json({ reply });
     }
-    return c.json({ reply: await deps.chat(text) });
+    return startTurn(c, text);
+  });
+  // The running turn, so a reloaded page picks it back up ({ turn: null } when idle).
+  api.get("/chat/turns/current", (c) => c.json({ turn: turns?.current() ?? null }));
+  api.get("/chat/turns/:id", (c) => {
+    const turn = turns?.get(c.req.param("id"));
+    if (!turn) throw new HttpError(404, "That turn has finished and is no longer tracked. Its reply is in the conversation.");
+    return c.json(turn);
+  });
+  api.post("/chat/turns/:id/stop", (c) => {
+    if (!turns?.get(c.req.param("id"))) throw new HttpError(404, "no such turn");
+    return c.json({ stopped: turns.stop(c.req.param("id")) });
   });
   api.post("/rituals/:kind/run", async (c) => {
     const kind = c.req.param("kind");

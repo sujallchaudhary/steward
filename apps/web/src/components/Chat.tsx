@@ -7,6 +7,7 @@ import { Spinner as UISpinner } from "@/components/ui/spinner";
 import { Textarea as UITextarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type ChatMessage, type Feedback, api } from "../lib/api.ts";
+import { turnHeadline, useChatTurn } from "../lib/turns.ts";
 import { Card, ErrorNote, Monogram, cn } from "./ui.tsx";
 import { ImageAttachButton, ImageThumbnails, filesToPayload, imagesFromClipboard, useImageAttachments } from "./ImageAttach.tsx";
 
@@ -141,25 +142,29 @@ export function Chat({ className }: { className?: string }) {
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const att = useImageAttachments();
+  // The turn runs on the server (lib/turns.ts); this card shows where it is and its reply as it streams.
+  const chat = useChatTurn();
+  const turn = chat.turn;
+  const running = turn?.status === "running";
   const send = useMutation({
     mutationFn: async ({ t, files }: { t: string; files: File[] }) => {
       const images = files.length ? await filesToPayload(files) : undefined;
-      return api.post<{ reply: string }>("/api/chat", { text: t, ...(images && { images }) });
+      return chat.send({ text: t, ...(images && { images }) });
     },
     onSettled: async () => {
-      await qc.invalidateQueries(); // the agent may have changed tasks, plans, notes…
+      await qc.invalidateQueries({ queryKey: ["messages"] });
       setPendingText(null);
     },
   });
   // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call it as the cleanup.
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [history.length, pendingText, send.isPending]);
+  }, [history.length, pendingText, send.isPending, turn?.text.length, turn?.steps.length]);
 
   const submit = () => {
     const t = text.trim();
     const files = att.files;
-    if ((!t && !files.length) || send.isPending) return;
+    if ((!t && !files.length) || send.isPending || running) return;
     setPendingText(files.length ? `${t}${t ? " " : ""}[${files.length} photo${files.length > 1 ? "s" : ""}]` : t);
     setText("");
     att.clear();
@@ -218,15 +223,25 @@ export function Chat({ className }: { className?: string }) {
               );
             })}
             {pendingText && <UserRow content={pendingText} pending />}
-            {send.isPending && (
-              <div className="flex items-center gap-2.5">
-                <Monogram className="size-5" />
-                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <UISpinner className="size-3.5" />
-                  Steward is working…
-                </span>
+            {(send.isPending || running) && (
+              <div className="flex gap-2.5">
+                <Monogram className="mt-px size-5" />
+                <div className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <UISpinner className="size-3.5" />
+                    {turn ? turnHeadline(turn) : "Sending…"}
+                    {running && (
+                      <button type="button" onClick={chat.stop} className="ml-1 rounded px-1 text-[11px] underline-offset-2 hover:text-foreground hover:underline">
+                        Stop
+                      </button>
+                    )}
+                  </span>
+                  {turn?.text && <div className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{turn.text}</div>}
+                  {running && chat.slow && <p className="mt-1 text-xs text-muted-foreground">No news for a while; the reply will show here when it's ready.</p>}
+                </div>
               </div>
             )}
+            {turn?.status === "error" && <ErrorNote error={new Error(turn.error ?? "Something went wrong.")} />}
             {send.isError && <ErrorNote error={send.error} />}
           </div>
         )}
@@ -243,7 +258,7 @@ export function Chat({ className }: { className?: string }) {
         {att.files.length > 0 && <ImageThumbnails files={att.files} onRemove={att.remove} className="mb-2" />}
         {att.error && <p className="mb-2 text-xs text-danger">{att.error}</p>}
         <div className="flex items-end gap-2 rounded-lg border border-input bg-background py-1.5 pr-1.5 pl-1.5 shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
-          <ImageAttachButton onFiles={att.add} count={att.files.length} disabled={send.isPending} />
+          <ImageAttachButton onFiles={att.add} count={att.files.length} disabled={send.isPending || running} />
           <UITextarea
             ref={field}
             onPaste={(e) => {
@@ -263,8 +278,8 @@ export function Chat({ className }: { className?: string }) {
             aria-label="Message Steward"
             className="max-h-32 min-h-0 resize-none rounded-none border-0 bg-transparent px-0 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent"
           />
-          <UIButton type="submit" size="icon-sm" className="size-7 shrink-0" disabled={(!text.trim() && !att.files.length) || send.isPending} aria-label="Send">
-            {send.isPending ? <UISpinner className="size-3.5" /> : <ArrowUp className="size-4" />}
+          <UIButton type="submit" size="icon-sm" className="size-7 shrink-0" disabled={(!text.trim() && !att.files.length) || send.isPending || running} aria-label="Send">
+            {send.isPending || running ? <UISpinner className="size-3.5" /> : <ArrowUp className="size-4" />}
           </UIButton>
         </div>
       </form>

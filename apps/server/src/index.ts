@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
+import { type ChatImage, type ClaudeClient, type OpsContext, type ResearchSearch, type TurnProgress, embeddingProvider, providerOf, recommendNext, respond, swappableClient, testConnection, unavailableClient } from "@steward/brain";
 import { shortId } from "@steward/core";
 import { captureLink } from "./capture.ts";
 import { connect } from "@steward/core";
@@ -242,7 +242,12 @@ const recommend = async (trackId: string) => {
     : "No good new resources found this time.";
 };
 
-const chat = async (text: string, meta: { telegramMessageId?: number; channel?: TraceChannel; images?: ChatImage[] } = {}) => {
+const chat = async (
+  text: string,
+  meta: { telegramMessageId?: number; channel?: TraceChannel; images?: ChatImage[] } = {},
+  /** Dashboard turns only (chat-turns.ts): live progress and the Stop button. Telegram/WhatsApp don't render steps. */
+  live?: { onProgress: (e: TurnProgress) => void; signal: AbortSignal },
+) => {
   const started = Date.now();
   const chatCfg = config.get("chat"); // read per turn: dashboard changes apply to the next message
   const reply = await respond(
@@ -263,6 +268,7 @@ const chat = async (text: string, meta: { telegramMessageId?: number; channel?: 
       calendar: calendarAccess,
       web: webData,
       apps: appsClient.access,
+      ...(live && { onProgress: live.onProgress, signal: live.signal }),
     },
     text,
     meta,
@@ -474,7 +480,7 @@ const app = createHttpApp({
   store,
   google,
   log,
-  chat: (text, images) => chat(text, { channel: "dashboard", ...(images?.length && { images }) }),
+  chat: (text, images, live) => chat(text, { channel: "dashboard", ...(images?.length && { images }) }, live),
   capture: (url, note) => capture(url, { note, source: "dashboard" }),
   recommend: (trackId) => recommendNext(recommendDeps(), trackId),
   llm: sessionLlm,
