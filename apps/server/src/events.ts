@@ -17,6 +17,14 @@ export class EventBus {
     this.em.on("change", fn);
     return () => this.em.off("change", fn);
   }
+  /** A named live event with data (e.g. `task` progress), written to the SSE stream as is (not coalesced). */
+  publish(event: string, data: unknown): void {
+    this.em.emit("live", event, data);
+  }
+  subscribeEvents(fn: (event: string, data: unknown) => void): () => void {
+    this.em.on("live", fn);
+    return () => this.em.off("live", fn);
+  }
 }
 
 /**

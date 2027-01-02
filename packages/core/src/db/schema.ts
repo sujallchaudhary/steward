@@ -1318,3 +1318,103 @@ export const modelConnections = pgTable(
   },
   (t) => [index("model_connections_removed_idx").on(t.removedAt)],
 );
+
+// ---------- Background tasks and schedules ----------
+export const AGENT_TASK_STATUSES = ["queued", "working", "waiting_approval", "done", "failed", "stopped"] as const;
+export type AgentTaskStatus = (typeof AGENT_TASK_STATUSES)[number];
+/** Statuses a task can still leave (everything else is final). */
+export const OPEN_AGENT_TASK_STATUSES = ["queued", "working", "waiting_approval"] as const satisfies readonly AgentTaskStatus[];
+export const FINISHED_AGENT_TASK_STATUSES = ["done", "failed", "stopped"] as const satisfies readonly AgentTaskStatus[];
+export const AGENT_TASK_ORIGINS = ["chat", "schedule", "manual"] as const;
+export type AgentTaskOrigin = (typeof AGENT_TASK_ORIGINS)[number];
+export const SCHEDULE_TIERS = ["main", "fast"] as const;
+export type ScheduleTier = (typeof SCHEDULE_TIERS)[number];
+
+/** One step of a background run, as shown live on the dashboard. */
+export interface TaskStep {
+  label: string;
+  status: "running" | "ok" | "error";
+  ms?: number;
+  at: string;
+}
+
+/**
+ * When a schedule runs. `once.at` is an ISO instant (local times are read in the owner's timezone
+ * when the schedule is saved). `recurring` reuses the recurrence rules of tasks
+ * (core/planning/recurrence.ts) at a local "HH:MM" in the schedule's timezone.
+ */
+export type Timing = { kind: "once"; at: string } | { kind: "recurring"; rule: RecurrenceRuleJson; time: string };
+/** Same shape as `RecurrenceRule` in planning/recurrence.ts (kept here so the schema has no planning import). */
+export type RecurrenceRuleJson =
+  | { type: "daily"; interval: number }
+  | { type: "weekly"; interval: number; weekdays: number[] }
+  | { type: "monthly"; interval: number; monthDay: number }
+  | { type: "monthly_last_day"; interval: number }
+  | { type: "monthly_weekday"; interval: number; weekday: number; weekOfMonth: number };
+
+/**
+ * Recurring background work ("every weekday at 9, check my attendance and tell me what changed").
+ * Never deleted: archived. The schedules-due job claims a due row by moving `next_run_at` forward
+ * in one compare-and-set UPDATE before anything runs (services/schedules.ts).
+ */
+export const schedules = pgTable(
+  "schedules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** The work, as the agent should do it. */
+    instruction: text("instruction").notNull(),
+    /** The owner's verbatim request: the run's permissions are bound to these words. */
+    ownerQuote: text("owner_quote").notNull(),
+    timing: jsonb("timing").$type<Timing>().notNull(),
+    tz: text("tz").notNull(),
+    nextRunAt: ts("next_run_at"),
+    active: boolean("active").notNull().default(true),
+    tier: text("tier", { enum: SCHEDULE_TIERS }).notNull().default("main"),
+    /** "Only tell me what changed": the last reported result is kept as the baseline. */
+    reportOnlyChanges: boolean("report_only_changes").notNull().default(false),
+    baseline: text("baseline"),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    pausedReason: text("paused_reason"),
+    lastRunAt: ts("last_run_at"),
+    lastTaskId: uuid("last_task_id"),
+    estMonthlyUsd: real("est_monthly_usd"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [index("schedules_due_idx").on(t.active, t.nextRunAt)],
+);
+
+/**
+ * A background run: one goal the agent works on outside the chat turn (started from chat, by a
+ * schedule, or from the dashboard). Finished statuses are final. `steps` keeps the last 50.
+ */
+export const agentTasks = pgTable(
+  "agent_tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    goal: text("goal").notNull(),
+    doneWhen: text("done_when"),
+    status: text("status", { enum: AGENT_TASK_STATUSES }).notNull().default("queued"),
+    origin: text("origin", { enum: AGENT_TASK_ORIGINS }).notNull(),
+    scheduleId: uuid("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
+    /** The owner's verbatim words that authorised it (permissions are bound to these). */
+    ownerQuote: text("owner_quote").notNull(),
+    sourceMessageId: bigint("source_message_id", { mode: "number" }),
+    nowLine: text("now_line"),
+    steps: jsonb("steps").$type<TaskStep[]>().notNull().default([]),
+    /** Final text posted to the owner (null when quiet or nothing to say). */
+    result: text("result"),
+    /** The run ended with NO_REPLY: nothing to report. */
+    quiet: boolean("quiet").notNull().default(false),
+    error: text("error"),
+    costUsd: real("cost_usd").notNull().default(0),
+    startedAt: ts("started_at"),
+    finishedAt: ts("finished_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("agent_tasks_status_idx").on(t.status, t.createdAt), index("agent_tasks_schedule_idx").on(t.scheduleId, t.createdAt)],
+);

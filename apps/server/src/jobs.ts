@@ -7,6 +7,7 @@
  *   calendar-sync     every 10 min when Google is connected
  *   schedules-sync    every 15 min — re-applies ritual times after the user changes them
  *   reminders-fire    every minute — sends due reminders on time (no model call for plain ones)
+ *   schedules-due     every minute — claims due schedules (ledger first) and queues their background runs (tasks/engine.ts)
  *   recall-lenses     every 10 min — extra recall cards (cause/contrast/example/application) for new takeaways
  *   routines-learn    every 6 h — credit routine uses; propose ≤1 learned routine (cheap model, background allowance)
  *   user-model        weekly (review day, 04:15) — picture-of-you hypotheses (one call, background allowance)
@@ -64,6 +65,7 @@ export const QUEUES = {
   digest: "discovery-digest",
   maintenance: "maintenance",
   reminders: "reminders-fire",
+  schedulesDue: "schedules-due",
   lenses: "recall-lenses",
   routines: "routines-learn",
   userModel: "user-model",
@@ -105,6 +107,8 @@ export interface JobDeps {
   web?: WebAccess;
   /** Update checks (updates.ts): GitHub's latest release, at most about once a day; never throws. */
   updates?: { maybeCheck(): Promise<unknown> };
+  /** Background tasks (tasks/engine.ts): the schedules-due job claims due schedules and queues their runs. */
+  tasks?: { tick(): Promise<{ started: number; missed: number; skipped: number }> };
   /** The decision model chosen under Connectors → Models (model-connections.ts); absent = Nace → fast model. */
   decider?: (llm: LlmDeps, onError: (decider: string, err: unknown) => void) => Decider;
 }
@@ -368,6 +372,15 @@ export async function startJobs(deps: JobDeps): Promise<PgBoss> {
       },
     });
     if (r.sent || r.silent || r.failed || r.missed || r.unknown) log.info(r, "reminders");
+  });
+
+  // Schedules: claim what's due (next_run_at moves on before anything runs), then the engine runs it
+  // in the background (queue, concurrency 2, budget reserved first). Runs themselves aren't pg-boss jobs.
+  await boss.schedule(QUEUES.schedulesDue, "* * * * *");
+  await work(QUEUES.schedulesDue, async () => {
+    if (!deps.tasks) return;
+    const r = await deps.tasks.tick();
+    if (r.started || r.missed || r.skipped) log.info(r, "schedules due");
   });
 
   // "Update available": the job wakes every 6 h and checks only when the last check is ~a day old,

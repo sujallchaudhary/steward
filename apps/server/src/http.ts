@@ -176,8 +176,10 @@ import { assertSafeUrl } from "./integrations/web.ts";
 import type { Problem } from "./alerts.ts";
 import { appEventsWebhook, appsApi } from "./apps-http.ts";
 import type { AppsClient } from "./mcp-client.ts";
-import { PeopleError } from "@steward/core";
+import { AgentTaskError, PeopleError, ScheduleError } from "@steward/core";
 import { mountPeopleRoutes } from "./http-people.ts";
+import { TasksUnavailableError, mountTaskRoutes } from "./tasks-http.ts";
+import type { TaskEngine } from "./tasks/engine.ts";
 import { mountSetupRoutes } from "./setup.ts";
 import { type UpdateChecker, mountUpdateRoutes } from "./updates.ts";
 import { type SemanticIndexer, describeVoice, mountAiModelRoutes } from "./ai-models.ts";
@@ -237,7 +239,7 @@ export interface HttpDeps {
   /** Directory of the built web app (apps/web/dist). */
   webDist?: string;
   /** Active failure alerts (dashboard banner). */
-  alerts?: { active(): Problem[]; dismiss(key: string): boolean };
+  alerts?: { active(): Problem[]; dismiss(key: string): boolean; resolve?(key: string): void };
   /** Semantic memory model id when embeddings are on (related note after a missed recall card; no model call). */
   semanticModel?: () => string | undefined;
   /** Connected apps (Steward as an MCP client): /api/mcp-connections and the /mcp-events webhook. */
@@ -252,6 +254,8 @@ export interface HttpDeps {
   models?: ModelsManager;
   /** Steward's public address (public-url.ts). Absent: built from config / PUBLIC_URL, memory only. */
   publicUrl?: PublicUrl;
+  /** Background tasks and schedules (tasks/engine.ts): /api/tasks?status=open|finished, /api/schedules. */
+  tasks?: TaskEngine;
   now?: () => Date;
 }
 
@@ -524,7 +528,8 @@ export function createHttpApp(deps: HttpDeps) {
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
     if (err instanceof ModelsError) return c.json({ error: err.message, ...err.extra }, err.status);
-    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof ImageError || err instanceof RoutineError || err instanceof PeopleError) return c.json({ error: err.message }, 400);
+    if (err instanceof MemoryError || err instanceof AmbiguousIdError || err instanceof HabitError || err instanceof ImageError || err instanceof RoutineError || err instanceof PeopleError || err instanceof ScheduleError || err instanceof AgentTaskError) return c.json({ error: err.message }, 400);
+    if (err instanceof TasksUnavailableError) return c.json({ error: err.message }, 503);
     if (err instanceof NotFoundError) return c.json({ error: err.message }, 404);
     // Something the user can fix in Connectors (e.g. recommendations without a web search connected).
     if (err instanceof FeatureUnavailableError || err instanceof WebDataError) return c.json({ error: err.message }, 409);
@@ -633,12 +638,15 @@ export function createHttpApp(deps: HttpDeps) {
         pending.add(t);
         timer ??= setTimeout(flush, 300); // coalesce bursts
       });
+      // Named live events with data (background task progress: `task`), sent as they happen.
+      const unsubscribeEvents = deps.bus?.subscribeEvents((event, data) => void stream.writeSSE({ event, data: JSON.stringify(data) }));
       await stream.writeSSE({ event: "ready", data: "{}" });
       const heartbeat = setInterval(() => void stream.writeSSE({ event: "ping", data: "{}" }), 25_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(heartbeat);
       if (timer) clearTimeout(timer);
       unsubscribe?.();
+      unsubscribeEvents?.();
     }),
   );
 
@@ -695,6 +703,8 @@ export function createHttpApp(deps: HttpDeps) {
     return { ...rest, ...(due !== undefined && { dueAt: due ? parseUserDateTime(due, tz) : null }) };
   };
 
+  // Background tasks and schedules: tasks-http.ts (mounted first: GET /tasks?status=open|finished is theirs).
+  mountTaskRoutes(api, { db: deps.db, engine: deps.tasks, now, body, alerts: deps.alerts });
   api.get("/tasks", async (c) => {
     const status = c.req.query("status");
     const statuses = status === "done" ? (["done"] as const) : status === "all" ? [...TASK_STATUSES] : undefined;

@@ -35,6 +35,9 @@ import { createAppsClient } from "./mcp-client.ts";
 import { readFileSync } from "node:fs";
 import { UpdateChecker } from "./updates.ts";
 import { PublicUrl, explicitAddress } from "./public-url.ts";
+import { TaskEngine } from "./tasks/engine.ts";
+import { createTaskBudget } from "./tasks/budget.ts";
+import { stubRunner } from "./tasks/runner.ts";
 
 const env = loadEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -386,6 +389,20 @@ const checkProblems = async () => {
     log.warn({ err: String(err) }, "problem check failed");
   }
 };
+// Background tasks and schedules (tasks/engine.ts): queue of 2, budget reserved before each run, results
+// delivered like other proactive sends (channel router → recordingNotifier). The stub runner fails every
+// run with "Task runner not installed yet" until the real runner is wired with `taskEngine.setRunner(...)`.
+const taskEngine = new TaskEngine({
+  db,
+  runner: stubRunner,
+  budget: createTaskBudget({ db, limits }),
+  deliver: async (_task, text) => void (await notifier.send(text)),
+  alerts,
+  bus,
+  log,
+});
+await taskEngine.recover(); // tasks open when Steward stopped: failed, never re-run (unknown outcome)
+
 jobDeps = {
   env,
   limits,
@@ -404,6 +421,7 @@ jobDeps = {
   apps: appsClient,
   web: webData,
   updates,
+  tasks: taskEngine,
   // The decision model chosen under Models (Nace, any model, or the fast model).
   decider: (base, onError) => models!.decider(base, onError),
 };
@@ -476,6 +494,7 @@ const app = createHttpApp({
   semanticIndexer,
   models,
   publicUrl,
+  tasks: taskEngine,
 });
 const server = serve({ fetch: app.fetch, port: env.PORT }, (info) => {
   const e = publicUrl.explicit();
@@ -504,6 +523,7 @@ async function shutdown(signal: string) {
   clearInterval(problemTimer);
   log.info({ signal }, "shutting down");
   await publicUrl.flush().catch(() => {});
+  taskEngine.abortAll(); // open tasks are marked failed at the next start
   await telegram.stop();
   await whatsapp.stop();
   await boss.stop({ graceful: true, timeout: 10_000 }).catch(() => {});

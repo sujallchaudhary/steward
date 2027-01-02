@@ -169,6 +169,13 @@
       "when": 1798876342173,
       "tag": "0023_apps_changes_you_ask_for",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798877150334,
+      "tag": "0024_agent_tasks_schedules",
+      "breakpoints": true
     }
   ]
 }
