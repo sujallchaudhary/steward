@@ -163,6 +163,8 @@ beforeAll(async () => {
   await updateProfile(db, { timezone: "Asia/Kolkata" });
   store = new IntegrationStore(db, SECRET);
   const config = await RuntimeConfig.load(store, { STEWARD_MCP_EVENTS: "on" });
+  // These tests exercise tools sent up front; the product default is 0 (all on demand).
+  await config.update("apps", { maxTools: 30 });
   apps = createAppsClient({
     db,
     secret: SECRET,
@@ -478,6 +480,9 @@ describe("connected apps in chat", () => {
 
   it("a change the user asked for runs when 'run changes I ask for' is on, and asks when it's off", async () => {
     const words = ["create a page called Q1 plan"];
+    // On by default now (nod-style); turn it off to require approval for every change.
+    const notionOff = await connectionBySlug("notion");
+    await call("PATCH", `/${notionOff.id}`, { allowWrites: false });
     const off = turn(words, () => ASKED_CHANGE);
     const reply = String(await (await tool(off.ctx, "mcp__notion__create_page")).run({ title: "Q1 plan" }));
     expect(reply).toMatch(/approval request/);

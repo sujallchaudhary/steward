@@ -529,11 +529,11 @@ export const SECTIONS = {
   apps: [
     {
       key: "maxTools",
-      label: "Connected app tools loaded in chat",
+      label: "Connected app tools loaded up front in chat",
       type: "number",
       env: "STEWARD_MCP_MAX_TOOLS",
-      default: 30,
-      help: "With deferred tools off, this many connected-app tools are sent to the model as their own tools (in a fixed order); the rest stay reachable through app_tools_search and app_call. With deferred tools on, they're all loaded on demand.",
+      default: 0,
+      help: "0 (default): no app tool takes up room in every message. Steward finds the one it needs with app_tools_search and runs it with app_call, so the chat's tool list stays fixed (cheaper, better prompt caching) however many apps you connect. A higher number sends that many app tools with every message (in a fixed order), saving a search step at the cost of context. With deferred tools on, they're all loaded on demand.",
       schema: z.number().int().min(0).max(100),
     },
     {

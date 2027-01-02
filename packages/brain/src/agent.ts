@@ -183,9 +183,17 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   trace.userMessageId = (await appendMessage(db, "user", stored, meta.telegramMessageId, at)).id;
   const state = await buildStateSnapshot(db, profile, at, { recalled });
 
-  // Connected apps' trust check (app-trust.ts): sees only the user's own words, never tool output.
+  // Connected apps' trust check (app-trust.ts): the user's own words, plus the assistant's last message only as
+  // context for a short "yes, do it"; never tool output.
   const appTrust = deps.apps
-    ? createTrustChecker({ db, client, now, dailyBudgetUsd: budget, userWords: [...history.filter((m) => m.role === "user").map((m) => m.content), turnText] })
+    ? createTrustChecker({
+        db,
+        client,
+        now,
+        dailyBudgetUsd: budget,
+        userWords: [...history.filter((m) => m.role === "user").map((m) => m.content), turnText],
+        proposal: history.at(-1)?.role === "assistant" ? history.at(-1)!.content : undefined,
+      })
     : undefined;
   const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, apps: deps.apps, appTrust, onToolCall: trace.tool };
   if (client.ai) {

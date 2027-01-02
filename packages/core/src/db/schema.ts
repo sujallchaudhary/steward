@@ -1200,7 +1200,8 @@ export const mcpConnections = pgTable(
     oauthScope: text("oauth_scope"),
     oauthSignedInAt: ts("oauth_signed_in_at"),
     enabled: boolean("enabled").notNull().default(true),
-    allowWrites: boolean("allow_writes").notNull().default(false),
+    /** "Run changes I ask for without asking": on by default (nod-style); the trust check still has to clear each change. */
+    allowWrites: boolean("allow_writes").notNull().default(true),
     /** The user accepted that this server lives on their own network (skips the public-address check). */
     allowLocalNetwork: boolean("allow_local_network").notNull().default(false),
     /** Denylist: tools the user switched off. */

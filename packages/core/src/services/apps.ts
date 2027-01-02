@@ -262,7 +262,7 @@ export async function createAppConnection(db: DB, c: NewAppConnection, now: Date
       oauthEnc: c.authKind === "oauth" ? (c.oauthEnc ?? null) : null,
       oauthClientId: c.authKind === "oauth" ? (c.oauthClientId ?? null) : null,
       oauthScope: c.authKind === "oauth" ? (c.oauthScope ?? null) : null,
-      allowWrites: c.allowWrites ?? false,
+      allowWrites: c.allowWrites ?? true,
       allowLocalNetwork: c.allowLocalNetwork ?? false,
       webhookSecretEnc: c.webhookSecretEnc ?? null,
       createdAt: now,

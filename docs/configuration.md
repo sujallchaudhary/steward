@@ -165,7 +165,7 @@ Connections are managed in the dashboard (table `mcp_connections`); secrets are 
 
 | Field | Env override | Notes |
 |---|---|---|
-| Tools per chat message | `STEWARD_MCP_MAX_TOOLS` | Default 30 (0–100): app tools sent per chat request when deferred tools are off. |
+| App tools sent up front | `STEWARD_MCP_MAX_TOOLS` | Default 0 (0–100): app tools sent with every chat message when deferred tools are off. At 0 every app tool loads on demand through `app_tools_search` / `app_call`, keeping the tool list fixed for prompt caching. |
 | App events (experimental) | `STEWARD_MCP_EVENTS` | `off`/`on`: enables the signed webhook receiver at `/mcp-events/<connection id>`. Subscribing waits on MCP SDK support. |
 
 "Local network allowed" on a connection skips the public-address check (for MCP servers on your own network).

@@ -102,7 +102,7 @@ export function appsApi(deps: AppsHttpDeps) {
   /** Agent names loaded as their own tools in chat right now (the rest are reachable via app_call). */
   const directNames = (rows: McpConnection[]) => {
     const deferred = deps.config?.get("chat").deferTools === "on";
-    const cap = deferred ? MAX_DEFERRED_APP_TOOLS : (deps.config?.get("apps").maxTools ?? 30);
+    const cap = deferred ? MAX_DEFERRED_APP_TOOLS : (deps.config?.get("apps").maxTools ?? 0);
     return new Set(directAppTools(exposedAppTools(rows), cap).map((d) => d.name));
   };
   const reach = (rows: McpConnection[]) => {
@@ -121,7 +121,7 @@ export function appsApi(deps: AppsHttpDeps) {
   const settings = () => {
     const a = deps.config?.get("apps");
     return {
-      maxTools: a?.maxTools ?? 30,
+      maxTools: a?.maxTools ?? 0,
       maxToolsLocked: deps.config?.isEnvLocked("apps", "maxTools") ?? false,
       deferredTools: deps.config?.get("chat").deferTools === "on",
       eventsReceiver: a?.events === "on",

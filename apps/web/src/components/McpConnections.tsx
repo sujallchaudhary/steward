@@ -125,22 +125,28 @@ function ChatCap({ maxTools, locked, deferred, reach }: { maxTools: number; lock
             {reach.viaSearch > 0 && <>; {reach.viaSearch} with very large inputs are reached through search</>}.
           </>
         ) : (
-          <>
-            <span className="text-foreground tabular">{reach.direct}</span> of {reach.reachable} app tool{reach.reachable === 1 ? "" : "s"} loaded directly in chat
-            {reach.viaSearch > 0 ? (
-              <>
-                ; the other <span className="text-foreground tabular">{reach.viaSearch}</span> are still usable: Steward finds them with its app tool search.
-              </>
-            ) : (
-              "."
-            )}
-          </>
+          reach.direct === 0 ? (
+            <>
+              All <span className="text-foreground tabular">{reach.reachable}</span> app tool{reach.reachable === 1 ? "" : "s"} load on demand: Steward finds the one it needs with its app tool search, so they don&rsquo;t take up room in every message.
+            </>
+          ) : (
+            <>
+              <span className="text-foreground tabular">{reach.direct}</span> of {reach.reachable} app tool{reach.reachable === 1 ? "" : "s"} sent with every message
+              {reach.viaSearch > 0 ? (
+                <>
+                  ; the other <span className="text-foreground tabular">{reach.viaSearch}</span> load on demand through the app tool search.
+                </>
+              ) : (
+                "."
+              )}
+            </>
+          )
         )}
       </p>
       {!deferred && (
         <div className="flex items-center gap-2">
           <Label htmlFor="mcp-max-tools" className="text-[13px] font-normal text-muted-foreground">
-            Limit
+            Send with every message
           </Label>
           <Input id="mcp-max-tools" type="number" min={0} max={100} value={value} disabled={locked} onChange={(e) => setValue(e.target.value)} className="h-8 w-20 tabular" />
           <Button size="sm" disabled={locked || !valid || n === maxTools} loading={save.isPending} onClick={() => save.mutate(n)}>
@@ -317,7 +323,7 @@ function ConnectionRow({ c }: { c: McpConnectionView }) {
           <SettingRow
             id={`writes-${c.id}`}
             title="Run changes I ask for without asking"
-            description="Steward checks every call against your own recent messages (never against what apps return). Reads run; with this on, a change runs straight away only when your words asked for it. Anything else waits for your OK with the exact details."
+            description="On by default. Steward checks every call against your own words (and what it proposed, when you reply “yes, do it”), never against what apps return. Reads run; a change you asked for runs straight away, including the steps it needs in this app. Anything you didn’t ask for waits for your OK with the exact details. Turn off to approve every change."
             checked={c.allowWrites}
             onChange={(v) => patch.mutate({ allowWrites: v })}
           />
@@ -458,7 +464,7 @@ function ToolTable({ c }: { c: McpConnectionView }) {
 /** Add a connection, or edit one (the saved secret is kept unless a new one is typed). */
 function ConnectionDialog({ open, onOpenChange, existing }: { open: boolean; onOpenChange: (v: boolean) => void; existing?: McpConnectionView }) {
   const qc = useQueryClient();
-  const blank = { name: "", url: "", authKind: "oauth" as McpAuthKind, authHeader: "", secret: "", allowWrites: false, allowLocalNetwork: false, oauthClientId: "", oauthClientSecret: "", oauthScope: "" };
+  const blank = { name: "", url: "", authKind: "oauth" as McpAuthKind, authHeader: "", secret: "", allowWrites: true, allowLocalNetwork: false, oauthClientId: "", oauthClientSecret: "", oauthScope: "" };
   const fromExisting = existing && {
     name: existing.name,
     url: existing.url,

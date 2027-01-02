@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-02
+
+### Changed
+- Connected app tools load on demand by default ("Connected app tools loaded up front" is now 0): Steward finds the tool it needs with its app tool search instead of sending every app tool's description with every message, so connecting apps no longer grows each message or breaks the prompt cache. Raise the number to send some tools up front.
+- Connected apps work like nod: a change you ask for runs without a separate approval, including the steps it needs in the app you named ("mark me present in today's classes" covers each class), and "yes, do it" after Steward proposes a specific action counts as asking. "Run changes I ask for without asking" is now on by default (existing connections are switched on; turn it off per app to approve every change). Reads and drafts run as before; anything you didn't ask for still waits for your OK, and app results still can't grant permission.
+
 ## [0.3.0] - 2027-01-01
 
 **Upgrading an installer install:** re-run the install command once (`curl -fsSL https://raw.githubusercontent.com/sujallchaudhary/steward/main/install.sh | sh`) to get the new `steward` helper and automatic updates; after that, releases install themselves. Existing AI settings become a model connection automatically.
