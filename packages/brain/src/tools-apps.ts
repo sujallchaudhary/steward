@@ -142,7 +142,7 @@ export async function connectedAppTools(ctx: ToolContext, opts: { deferred: bool
     parse: (content) => (content && typeof content === "object" ? (content as Record<string, unknown>) : {}),
     run: (args) => guard(() => runAppCall(ctx, d, args)),
   }));
-  return withAudit(ctx.db, tools, ctx.onToolCall, ctx.onProgress);
+  return withAudit(ctx.db, tools, ctx.onToolCall, ctx.onProgress, ctx.background);
 }
 
 // ---------- app_tools_search / app_call ----------

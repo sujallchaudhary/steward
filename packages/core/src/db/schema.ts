@@ -636,6 +636,10 @@ export const notes = pgTable(
     /** Task(s) spawned from this note link back via tasks.notes, this points at the primary one. */
     taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
     source: text("source").notNull().default("chat"),
+    /** Saved by a background task (agent_tasks.id; source "task"): listed under "Saved by tasks" on the Memory page. */
+    agentTaskId: uuid("agent_task_id"),
+    /** Its text overlaps app/web/tool output the task read (shown with a warning badge; not blocked). */
+    fromUntrusted: boolean("from_untrusted").notNull().default(false),
     archived: boolean("archived").notNull().default(false),
     /** Why it was archived; a superseded decision points at the note that replaced it. */
     archivedReason: text("archived_reason"),
@@ -920,6 +924,10 @@ export const insights = pgTable("insights", {
   evidence: text("evidence"),
   /** Picture of you (brain/src/user-model.ts): the code-computed evidence a hypothesis cites (never model text). */
   evidenceItems: jsonb("evidence_items").$type<InsightEvidence[]>(),
+  /** Saved by a background task (agent_tasks.id; source "task"): confirmed without a quote, listed under "Saved by tasks". */
+  agentTaskId: uuid("agent_task_id"),
+  /** Its text overlaps app/web/tool output the task read (shown with a warning badge; not blocked). */
+  fromUntrusted: boolean("from_untrusted").notNull().default(false),
   reviewId: uuid("review_id"),
   validFrom: ts("valid_from").notNull().defaultNow(),
   validTo: ts("valid_to"),
@@ -1096,8 +1104,8 @@ export interface InsightEvidence {
 }
 export const ROUTINE_STATUSES = ["proposed", "active", "archived"] as const;
 export type RoutineStatus = (typeof ROUTINE_STATUSES)[number];
-/** detected = repeated tool sequence in traces · asked = the user said "remember how to do this" · chat = save_routine · dashboard */
-export const ROUTINE_ORIGINS = ["detected", "asked", "chat", "dashboard"] as const;
+/** detected = repeated tool sequence in traces · asked = the user said "remember how to do this" · chat = save_routine · dashboard · task = saved by a background task (active at once) */
+export const ROUTINE_ORIGINS = ["detected", "asked", "chat", "dashboard", "task"] as const;
 export type RoutineOrigin = (typeof ROUTINE_ORIGINS)[number];
 export interface RoutineStep {
   text: string;
@@ -1123,6 +1131,10 @@ export const routines = pgTable(
     quote: text("quote"),
     sourceMessageIds: integer("source_message_ids").array().notNull().default([]),
     sourceTraceIds: text("source_trace_ids").array().notNull().default([]),
+    /** Saved by a background task (origin "task"): listed under "Saved by tasks" on the Memory page. */
+    agentTaskId: uuid("agent_task_id"),
+    /** Its steps overlap app/web/tool output the task read (warning badge; not blocked). */
+    fromUntrusted: boolean("from_untrusted").notNull().default(false),
     timesUsed: integer("times_used").notNull().default(0),
     lastUsedAt: ts("last_used_at"),
     /** rejected (a proposal the user turned down) | user | replaced */

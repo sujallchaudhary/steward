@@ -20,6 +20,10 @@ export interface NoteInput {
   goalId?: string | null;
   taskId?: string | null;
   source?: string;
+  /** Background task that saved it (source "task"). */
+  agentTaskId?: string | null;
+  /** Its text overlaps app/web/tool output the task read (warning badge). */
+  fromUntrusted?: boolean;
 }
 
 const cleanTags = (tags: string[] | undefined) =>

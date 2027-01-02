@@ -4,14 +4,15 @@
  * from the user's own recent message (same guardrail as memory writes), so injected text can't plant
  * instructions. Classified in tools.ts: watch_list is read-only; watch_add/watch_remove stay off MCP.
  */
-import { type WatchItem, activeWatchItems, addWatchItem, archiveWatchItem, getProfile, localDate, quoteIsFromUser, recentMessages, shortId } from "@steward/core";
+import { type WatchItem, activeWatchItems, addWatchItem, archiveWatchItem, getProfile, localDate, quoteIsFromUser, shortId } from "@steward/core";
 import { z } from "zod";
-import { type ToolContext, defineTool, guard } from "./tools.ts";
+import { type ToolContext, defineTool, guard, ownerMessages, quoteRefusal } from "./tools.ts";
 
 export const fmtWatch = (w: WatchItem, tz: string) =>
   `${shortId(w.id)} · ${w.text} · since ${localDate(w.createdAt, tz)}${w.active ? "" : ` · archived ${w.archivedAt ? localDate(w.archivedAt, tz) : ""}`}`;
 
-export function watchTools({ db, now }: Pick<ToolContext, "db" | "now">) {
+export function watchTools(ctx: Pick<ToolContext, "db" | "now" | "background">) {
+  const { db, now } = ctx;
   return [
     defineTool({
       name: "watch_add",
@@ -23,13 +24,13 @@ export function watchTools({ db, now }: Pick<ToolContext, "db" | "now">) {
       }),
       run: (i) =>
         guard(async () => {
-          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user");
-          // Guardrail: standing instructions must come from the user's own words (blocks injected ones).
+          const userMsgs = await ownerMessages(ctx);
+          // Guardrail: standing instructions must come from the user's own words (blocks injected ones); in a background run, the task's request.
           if (!quoteIsFromUser(i.user_quote, userMsgs.map((m) => m.content))) {
-            throw new Error("user_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
+            throw quoteRefusal(ctx, "user_quote", "user_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
           }
           const source = [...userMsgs].reverse().find((m) => quoteIsFromUser(i.user_quote, [m.content]));
-          const w = await addWatchItem(db, { text: i.text, quote: i.user_quote, sourceMessageId: source ? Number(source.id) : null, source: "chat" }, now());
+          const w = await addWatchItem(db, { text: i.text, quote: i.user_quote, sourceMessageId: source?.id ?? null, source: "chat" }, now());
           return `Watching: ${fmtWatch(w, (await getProfile(db)).timezone)}`;
         }),
     }),

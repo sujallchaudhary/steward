@@ -50,7 +50,12 @@ export interface TaskEvent {
 }
 
 /** The most one run may spend (USD), by model tier; reserved before it starts. Chat/dashboard tasks use main. */
-export const TASK_RUN_CAP_USD = { main: 0.2, fast: 0.04 } as const;
+export const TASK_RUN_CAP_USD = { main: 0.45, fast: 0.1 } as const;
+/**
+ * The least a run may start with: when the full cap doesn't fit what's left of the allowance or the
+ * daily cap, the run starts with what's left (halving down to this floor) and stops cleanly at it.
+ */
+export const TASK_RUN_FLOOR_USD = 0.05;
 export const SKIPPED_OVERLAP = "skipped: the previous run of this schedule was still going";
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
@@ -272,11 +277,21 @@ export class TaskEngine {
     const task = await getAgentTask(db, entry.taskId);
     if (isFinished(task) || controller.signal.aborted) return;
     const schedule = task.scheduleId ? await getSchedule(db, task.scheduleId).catch(() => undefined) : undefined;
-    const cap = this.deps.runCapUsd?.(task, schedule) ?? TASK_RUN_CAP_USD[schedule?.tier ?? "main"];
+    const fullCap = this.deps.runCapUsd?.(task, schedule) ?? TASK_RUN_CAP_USD[schedule?.tier ?? "main"];
     const ctx = { proactive: entry.proactive };
 
-    if (!(await budget.reserve(cap, ctx))) {
-      const failed = await finishAgentTask(db, this.now(), task.id, { status: "failed", error: budgetRefusal(cap, entry.proactive) });
+    // Reserve the full cap, or as much as is left (halving) down to the floor; the run's cost limit is what was reserved.
+    let cap = 0;
+    for (let want = fullCap; want >= Math.min(TASK_RUN_FLOOR_USD, fullCap) - 1e-9; want /= 2) {
+      if (await budget.reserve(want, ctx)) {
+        cap = want;
+        break;
+      }
+      if (want <= TASK_RUN_FLOOR_USD) break;
+      if (want / 2 < TASK_RUN_FLOOR_USD) want = TASK_RUN_FLOOR_USD * 2; // try the floor itself last
+    }
+    if (cap === 0) {
+      const failed = await finishAgentTask(db, this.now(), task.id, { status: "failed", error: budgetRefusal(Math.min(TASK_RUN_FLOOR_USD, fullCap), entry.proactive) });
       if (failed) {
         this.emit({ taskId: failed.id, kind: "status", task: failed });
         if (failed.scheduleId) await this.book(failed.scheduleId, failed, { countFailure: false });

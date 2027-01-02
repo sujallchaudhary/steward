@@ -33,9 +33,10 @@ import {
 import { type ModelMessage, type StepResult, type ToolSet, generateText, jsonSchema, stepCountIs, streamText, tool } from "ai";
 import { buildStateSnapshot, memoryBlock } from "./context.ts";
 import { type ChatImage, MAX_CHAT_IMAGES, aiImageParts, claudeImageBlocks, photoText } from "./images.ts";
-import { chatRoute, chatThinking, estimateCostUsd } from "./models.ts";
+import { ROUTES, type Route, chatRoute, chatThinking, estimateCostUsd } from "./models.ts";
 import type { OnProgress } from "./progress.ts";
-import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor, providerOf } from "./provider.ts";
+import { type AiBackend, type ClaudeClient, aiCostUsd, cachePolicy, extrasFor, modelFor, providerOf, routeModel } from "./provider.ts";
+import type { BackgroundRun } from "./background.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 import { autoRecall } from "./retrieval.ts";
 import { createTrustChecker } from "./app-trust.ts";
@@ -74,6 +75,8 @@ export interface AgentDeps {
   onProgress?: OnProgress;
   /** Stops the turn (dashboard "Stop"). What already ran stays done; the reply becomes `STOPPED_TEXT`. */
   signal?: AbortSignal;
+  /** Background tasks and schedules (tools-tasks.ts): the server's task engine. */
+  tasks?: ToolContext["tasks"];
 }
 
 export interface AgentReply {
@@ -205,23 +208,172 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
         proposal: history.at(-1)?.role === "assistant" ? history.at(-1)!.content : undefined,
       })
     : undefined;
-  const toolCtx = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, apps: deps.apps, appTrust, onToolCall: trace.tool, onProgress: deps.onProgress };
+  const toolCtx: ToolContext = { db, now, capture: deps.capture, recommend: deps.recommend, requestApproval: deps.requestApproval, semantic: deps.semantic, ops: deps.ops, calendar: deps.calendar, web: deps.web, apps: deps.apps, tasks: deps.tasks, appTrust, onToolCall: trace.tool, onProgress: deps.onProgress };
+  const r = await agentLoop(deps, {
+    profile,
+    history: toHistory(history),
+    turnText,
+    images,
+    state,
+    toolCtx,
+    route,
+    tier: "main",
+    usageRoute: "chat",
+    maxIterations: 10,
+    cache: cachePolicy(client),
+    trace,
+  });
   // A stopped turn keeps what already ran; only a short "(stopped)" reply is stored.
-  const stopped = async (): Promise<AgentReply> => {
+  if (r.aborted) {
     trace.assistantMessageId = (await appendMessage(db, "assistant", STOPPED_TEXT, undefined, now())).id;
     return { text: STOPPED_TEXT, stopReason: "stopped", costUsd: 0, usage: emptyUsage() };
+  }
+  const { aborted: _aborted, ...reply } = r;
+  trace.assistantMessageId = (await appendMessage(db, "assistant", reply.text, undefined, now())).id;
+  return reply;
+}
+
+// ---- Background task mode (background.ts; runner: apps/server/src/tasks/agent-runner.ts) ----
+
+/** Model calls a background run may make (the cost cap usually ends it sooner). */
+export const TASK_MAX_ITERATIONS = 20;
+/** stopReason / text when a run stopped at its cost cap. */
+export const COST_LIMIT = "cost_limit";
+export const COST_LIMIT_TEXT = "Stopped at its cost limit";
+const RAN_OUT_TEXT = "I ran out of steps on that one. Can you break it into smaller requests?";
+
+export interface TaskTurn {
+  /** The task's own short context (background.ts `taskBrief`): the run's user turn. No chat history. */
+  brief: string;
+  /** main = the chat model (so a run reads chat's prompt cache); fast = the selection's fast model. */
+  tier: "main" | "fast";
+  /** Usage route: `task` (owner-started) or `task_scheduled` (counts as background work). */
+  usageRoute: string;
+  /** Stop before the next model call once the recorded cost would pass this. */
+  maxCostUsd: number;
+  /** The trust check's owner words: the task's stored request (+ a schedule's saved instruction). */
+  ownerWords: string[];
+  background: BackgroundRun;
+  /** Scheduled runs rarely find chat's cache warm: 5-minute cache writes (1.25×) instead of 1 h (2×). */
+  proactive?: boolean;
+  maxIterations?: number;
+}
+
+/** The route of a background run: the chat route on the main model, or the same on the fast model. */
+export function taskRoute(client: ClaudeClient, chatModel: string | undefined, tier: "main" | "fast"): Route {
+  const main = chatRoute(chatModel);
+  return tier === "fast" ? { ...main, model: routeModel(client, ROUTES.classify), tier: "fast" } : main;
+}
+
+/**
+ * One background task run: the chat agent's loop with the task's own context instead of the
+ * conversation. Same SYSTEM_PROMPT, memory block and tool definitions as chat (byte-identical, so the
+ * tools → system prefix is shared with chat's prompt cache); the brief is the user turn and the state
+ * snapshot follows as usual. Nothing is written to the message log (the engine delivers the result).
+ * Writes one trace (channel "job", route = the usage route).
+ */
+export async function respondTask(deps: AgentDeps, task: TaskTurn): Promise<AgentReply & { aborted?: boolean }> {
+  const t = startTurnTrace(deps.db, (deps.now ?? (() => new Date()))(), "job", task.usageRoute);
+  try {
+    return await t.done(await respondTaskTurn(deps, task, t.trace));
+  } catch (err) {
+    await t.failed(err);
+    throw err;
+  }
+}
+
+async function respondTaskTurn(deps: AgentDeps, task: TaskTurn, trace: TurnTrace): Promise<AgentReply & { aborted?: boolean }> {
+  const { db, client } = deps;
+  const now = deps.now ?? (() => new Date());
+  const at = now();
+  const profile = await getProfile(db);
+  const budget = deps.dailyBudgetUsd ?? DEFAULT_DAILY_BUDGET_USD;
+  const dayStart = localToDate(localDate(at, profile.timezone), "00:00", profile.timezone);
+  if ((await spendSince(db, dayStart)) >= budget) {
+    return { text: `Today's AI budget ($${budget.toFixed(2)}) is used up.`, stopReason: null, costUsd: 0, usage: emptyUsage(), blocked: "budget" };
+  }
+  // No automatic retrieval: it would pull chat snippets into a context that must not carry the conversation.
+  const state = await buildStateSnapshot(db, profile, at);
+  // Permissions are bound to the stored request: no chat history, no assistant proposal.
+  const appTrust = deps.apps ? createTrustChecker({ db, client, now, dailyBudgetUsd: budget, userWords: task.ownerWords }) : undefined;
+  const toolCtx: ToolContext = {
+    db,
+    now,
+    capture: deps.capture,
+    recommend: deps.recommend,
+    requestApproval: deps.requestApproval,
+    semantic: deps.semantic,
+    ops: deps.ops,
+    calendar: deps.calendar,
+    web: deps.web,
+    apps: deps.apps,
+    tasks: deps.tasks,
+    appTrust,
+    background: task.background,
+    onToolCall: trace.tool,
+    onProgress: deps.onProgress,
   };
+  const r = await agentLoop(deps, {
+    profile,
+    history: [],
+    turnText: task.brief,
+    images: [],
+    state,
+    toolCtx,
+    route: taskRoute(client, deps.chatModel, task.tier),
+    tier: task.tier,
+    usageRoute: task.usageRoute,
+    maxIterations: task.maxIterations ?? TASK_MAX_ITERATIONS,
+    cache: cachePolicy(client, task.proactive ? { ttl: "5m" } : undefined),
+    maxCostUsd: task.maxCostUsd,
+    trace,
+  });
+  return r;
+}
+
+// ---- The model loop, shared by chat turns and background runs ----
+
+interface LoopInput {
+  profile: Awaited<ReturnType<typeof getProfile>>;
+  history: BetaMessageParam[];
+  turnText: string;
+  images: ChatImage[];
+  state: string;
+  toolCtx: ToolContext;
+  route: Route;
+  /** Which of the AI SDK backend's models (non-Claude providers). */
+  tier: "main" | "fast";
+  usageRoute: string;
+  maxIterations: number;
+  cache: ReturnType<typeof cachePolicy>;
+  maxCostUsd?: number;
+  trace: TurnTrace;
+}
+
+/**
+ * The tool loop on either backend. Returns the reply (not stored), or `aborted` when the signal
+ * stopped it (with what was spent so far). With `maxCostUsd`, it stops before a further model call
+ * once the recorded cost plus an estimate of that call would pass the cap (stopReason COST_LIMIT).
+ */
+async function agentLoop(deps: AgentDeps, p: LoopInput): Promise<AgentReply & { aborted?: boolean }> {
+  const { db, client } = deps;
+  const { toolCtx, route, images, trace } = p;
   if (client.ai) {
-    trace.model = client.ai.modelIds.main;
+    trace.model = client.ai.modelIds[p.tier];
+    const spent = { costUsd: 0, usage: emptyUsage() };
     const r = await respondWithAiSdk(client.ai, {
-      system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, profile)}`,
-      history: toHistory(history) as ModelMessage[],
-      userText: turnText,
+      system: `${SYSTEM_PROMPT}\n\n${await memoryBlock(db, p.profile)}`,
+      history: p.history as ModelMessage[],
+      userText: p.turnText,
       images,
-      state,
+      state: p.state,
       tools: [...buildTools(toolCtx), ...(await connectedAppTools(toolCtx, { deferred: false }))],
       maxTokens: route.maxTokens,
-      record: (u) => recordUsage(db, { route: "chat", ...u }),
+      tier: p.tier,
+      maxSteps: p.maxIterations,
+      maxCostUsd: p.maxCostUsd,
+      spent,
+      record: (u) => recordUsage(db, { route: p.usageRoute, ...u }),
       onProgress: deps.onProgress,
       signal: deps.signal,
     }).catch((err: unknown) => {
@@ -229,11 +381,9 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
       if (!images.length || !isImageUnsupportedError(err)) throw err;
       return { text: imagesRejectedText(client), stopReason: null, costUsd: 0, usage: emptyUsage() } satisfies AgentReply;
     });
-    if (!r) return stopped();
-    trace.assistantMessageId = (await appendMessage(db, "assistant", r.text, undefined, now())).id;
-    return r;
+    return r ?? { text: STOPPED_TEXT, stopReason: "stopped", costUsd: spent.costUsd, usage: spent.usage, aborted: true };
   }
-  const cache = cachePolicy(client);
+  const cache = p.cache;
   const deferRare = Boolean(deps.deferTools) && providerOf(client).toolSearch === true;
   // Connected apps' tools go after Steward's own (and before the tool search tool), from the cached discovery.
   const appTools = await connectedAppTools(toolCtx, { deferred: deferRare });
@@ -247,18 +397,18 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     output_config: { effort: route.effort },
     ...extrasFor(client, route.model),
     ...(cache.auto && { cache_control: cache.auto }),
-    max_iterations: 10,
+    max_iterations: p.maxIterations,
     system: [
       { type: "text" as const, text: SYSTEM_PROMPT, cache_control: cache.stable },
-      { type: "text" as const, text: await memoryBlock(db, profile), cache_control: cache.stable },
+      { type: "text" as const, text: await memoryBlock(db, p.profile), cache_control: cache.stable },
     ],
     tools: chatTools([...buildTools(toolCtx), ...appTools] as ReturnType<typeof buildTools>, { deferRare }),
     messages: [
-      ...toHistory(history),
+      ...p.history,
       // Next turn this message is replayed as plain text; the marker isn't part of the cached bytes.
       // Photos precede the text in the same turn, so the marker on the final text block covers them.
-      { role: "user" as const, content: [...claudeImageBlocks(images), { type: "text" as const, text: turnText, cache_control: cache.tail }] },
-      { role: "system" as const, content: state },
+      { role: "user" as const, content: [...claudeImageBlocks(images), { type: "text" as const, text: p.turnText, cache_control: cache.tail }] },
+      { role: "system" as const, content: p.state },
     ],
   };
   const requestOptions = deps.signal ? { signal: deps.signal } : undefined;
@@ -267,6 +417,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
   const usage = emptyUsage();
   let costUsd = 0;
   let final: BetaMessage | undefined;
+  let capped = false;
   const account = async (message: BetaMessage) => {
     final = message;
     trace.model = message.model;
@@ -278,7 +429,7 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
     const cost = estimateCostUsd(message.model, u, providerOf(client).kind);
     costUsd += cost;
     await recordUsage(db, {
-      route: "chat",
+      route: p.usageRoute,
       model: message.model,
       inputTokens: u.input_tokens,
       outputTokens: u.output_tokens,
@@ -286,6 +437,14 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
       cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
       costUsd: cost,
     });
+  };
+  /** Would another call pass the cap? Estimate: this call's output again plus its whole prompt read from cache. */
+  const overCap = (message: BetaMessage) => {
+    if (p.maxCostUsd === undefined || message.stop_reason !== "tool_use") return false;
+    const u = message.usage;
+    const prompt = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+    const next = estimateCostUsd(message.model, { input_tokens: 0, output_tokens: u.output_tokens, cache_read_input_tokens: prompt }, providerOf(client).kind);
+    return costUsd + next > p.maxCostUsd;
   };
   try {
     const progress = deps.onProgress;
@@ -303,34 +462,46 @@ async function respondTurn(deps: AgentDeps, userText: string, meta: RespondMeta,
           wroteText = true;
           progress({ kind: "text", delta });
         });
-        await account(await stream.finalMessage());
+        const message = await stream.finalMessage();
+        await account(message);
+        // Leaving the loop ends the runner before it runs this message's tools or calls the model again.
+        if (overCap(message)) {
+          capped = true;
+          break;
+        }
       }
     } else {
-      for await (const message of client.beta.messages.toolRunner(params, requestOptions)) await account(message);
+      for await (const message of client.beta.messages.toolRunner(params, requestOptions)) {
+        await account(message);
+        if (overCap(message)) {
+          capped = true;
+          break;
+        }
+      }
     }
   } catch (err) {
-    if (deps.signal?.aborted) return stopped();
+    if (deps.signal?.aborted) return { text: STOPPED_TEXT, stopReason: "stopped", costUsd, usage, aborted: true };
     throw err;
   }
 
   let text: string;
-  if (!final) text = "Sorry, I didn't get a response. Please try again.";
+  if (capped) text = COST_LIMIT_TEXT;
+  else if (!final) text = "Sorry, I didn't get a response. Please try again.";
   else if (final.stop_reason === "refusal") text = REFUSAL_TEXT;
-  else if (final.stop_reason === "tool_use") text = "I ran out of steps on that one. Can you break it into smaller requests?";
+  else if (final.stop_reason === "tool_use") text = RAN_OUT_TEXT;
   else text = extractText(final) || "Done.";
-
-  trace.assistantMessageId = (await appendMessage(db, "assistant", text, undefined, now())).id;
-  return { text, stopReason: final?.stop_reason ?? null, costUsd, usage };
+  return { text, stopReason: capped ? COST_LIMIT : (final?.stop_reason ?? null), costUsd, usage };
 }
 
 type StewardTool = ReturnType<typeof buildTools>[number] | AppRunnableTool;
 
 /**
  * The same agent on a non-Claude provider (AI SDK tool loop): same tools (audit log included),
- * same 10-step cap, usage recorded per step at the user-entered prices. The state snapshot rides
- * with the newest user turn, since not every provider accepts system messages mid-conversation.
- * With `onProgress` (dashboard) it streams: reasoning (when the model emits it) and text deltas go to
- * the live view, and the final reply, cost and usage come from the same steps as the non-streamed call.
+ * same step cap, usage recorded per step (as each finishes) at the user-entered prices. The state
+ * snapshot rides with the newest user turn, since not every provider accepts system messages
+ * mid-conversation. With `onProgress` (dashboard) it streams: reasoning (when the model emits it)
+ * and text deltas go to the live view, and the final reply, cost and usage come from the same steps
+ * as the non-streamed call. `spent` holds what was recorded so far (for a stopped run).
  */
 async function respondWithAiSdk(
   ai: AiBackend,
@@ -342,6 +513,10 @@ async function respondWithAiSdk(
     state: string;
     tools: StewardTool[];
     maxTokens: number;
+    tier: "main" | "fast";
+    maxSteps: number;
+    maxCostUsd?: number;
+    spent: { costUsd: number; usage: AgentReply["usage"] };
     record: (u: { model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number }) => Promise<void>;
     onProgress?: OnProgress;
     signal?: AbortSignal;
@@ -365,8 +540,31 @@ async function respondWithAiSdk(
       }),
     ]),
   );
+  const { spent } = p;
+  let lastStepUsd = 0;
+  let capped = false;
+  let recording: Promise<unknown> = Promise.resolve();
+  const onStepFinish = (step: StepResult<ToolSet>) => {
+    const input = step.usage.inputTokens ?? 0;
+    const output = step.usage.outputTokens ?? 0;
+    const cacheRead = step.usage.inputTokenDetails?.cacheReadTokens ?? 0;
+    const cost = aiCostUsd(ai, p.tier, { input, output, cacheRead });
+    spent.usage.input += input;
+    spent.usage.output += output;
+    spent.usage.cacheRead += cacheRead;
+    spent.costUsd += cost;
+    lastStepUsd = cost;
+    recording = recording.then(() => p.record({ model: ai.modelIds[p.tier], inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: 0, costUsd: cost }));
+  };
+  // The cost cap: after a tool round, stop when another step like the last would pass it.
+  const overCap = ({ steps }: { steps: ReadonlyArray<StepResult<ToolSet>> }) => {
+    if (p.maxCostUsd === undefined || steps.at(-1)?.finishReason !== "tool-calls") return false;
+    if (spent.costUsd + lastStepUsd <= p.maxCostUsd) return false;
+    capped = true;
+    return true;
+  };
   const call = {
-    model: ai.model("main"),
+    model: ai.model(p.tier),
     system: p.system,
     messages: [
       ...p.history,
@@ -375,51 +573,44 @@ async function respondWithAiSdk(
         : { role: "user" as const, content: `${p.state}\n\n${p.userText}` },
     ],
     tools,
-    stopWhen: stepCountIs(10),
+    stopWhen: [stepCountIs(p.maxSteps), overCap],
     maxOutputTokens: p.maxTokens,
+    onStepFinish,
     ...(p.signal && { abortSignal: p.signal }),
   };
 
   let result: { steps: ReadonlyArray<StepResult<ToolSet>>; finishReason: string; text: string };
   const progress = p.onProgress;
-  if (progress) {
-    const r = streamText(call);
-    let wroteText = false;
-    let firstInStep = true;
-    for await (const part of r.fullStream) {
-      if (part.type === "start-step") firstInStep = true;
-      else if (part.type === "reasoning-delta" && part.text) progress({ kind: "thinking", delta: part.text });
-      else if (part.type === "text-delta" && part.text) {
-        if (firstInStep && wroteText) progress({ kind: "text", delta: "\n\n" }); // text from an earlier tool round
-        firstInStep = false;
-        wroteText = true;
-        progress({ kind: "text", delta: part.text });
-      } else if (part.type === "error") throw part.error;
-      else if (part.type === "abort") throw new Error("aborted");
+  try {
+    if (progress) {
+      const r = streamText(call);
+      let wroteText = false;
+      let firstInStep = true;
+      for await (const part of r.fullStream) {
+        if (part.type === "start-step") firstInStep = true;
+        else if (part.type === "reasoning-delta" && part.text) progress({ kind: "thinking", delta: part.text });
+        else if (part.type === "text-delta" && part.text) {
+          if (firstInStep && wroteText) progress({ kind: "text", delta: "\n\n" }); // text from an earlier tool round
+          firstInStep = false;
+          wroteText = true;
+          progress({ kind: "text", delta: part.text });
+        } else if (part.type === "error") throw part.error;
+        else if (part.type === "abort") throw new Error("aborted");
+      }
+      result = { steps: await r.steps, finishReason: await r.finishReason, text: await r.text };
+    } else {
+      result = await generateText(call);
     }
-    result = { steps: await r.steps, finishReason: await r.finishReason, text: await r.text };
-  } else {
-    result = await generateText(call);
+  } finally {
+    await recording;
   }
 
-  const usage = emptyUsage();
-  let costUsd = 0;
-  for (const step of result.steps) {
-    const input = step.usage.inputTokens ?? 0;
-    const output = step.usage.outputTokens ?? 0;
-    const cacheRead = step.usage.inputTokenDetails?.cacheReadTokens ?? 0;
-    const cost = aiCostUsd(ai, "main", { input, output, cacheRead });
-    usage.input += input;
-    usage.output += output;
-    usage.cacheRead += cacheRead;
-    costUsd += cost;
-    await p.record({ model: ai.modelIds.main, inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: 0, costUsd: cost });
-  }
-  const text =
-    result.finishReason === "tool-calls"
-      ? "I ran out of steps on that one. Can you break it into smaller requests?"
+  const text = capped
+    ? COST_LIMIT_TEXT
+    : result.finishReason === "tool-calls"
+      ? RAN_OUT_TEXT
       : result.finishReason === "content-filter"
         ? REFUSAL_TEXT
         : result.text.trim() || "Done.";
-  return { text, stopReason: result.finishReason, costUsd, usage };
+  return { text, stopReason: capped ? COST_LIMIT : result.finishReason, costUsd: spent.costUsd, usage: { ...spent.usage } };
 }

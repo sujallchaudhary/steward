@@ -4,6 +4,10 @@
  * is the reminders job in apps/server/src/jobs.ts; these tools only create, list, move and cancel.
  * Classified in tools.ts: list_reminders is read-only; set/move/cancel stay off MCP (they schedule
  * or stop messages to the user's phone).
+ * Instructions Steward carries out at a time ("every weekday at 9 tell me what's due") are schedules
+ * now (tools-tasks.ts create_schedule): set_reminder only creates message reminders. Prompt reminders
+ * created before that keep firing as they are (route `reminder_prompt`, no tools) and can still be
+ * listed, moved and cancelled; there is no data migration.
  */
 import {
   type DB,
@@ -36,9 +40,9 @@ export function reminderTools({ db, now }: Pick<ToolContext, "db" | "now">) {
     defineTool({
       name: "set_reminder",
       description:
-        'Set a reminder that fires at an exact time ("remind me at 5pm to call Mum", "in 20 minutes", "every weekday at 9"). It is always sent on time, even in quiet hours. kind=prompt stores an instruction Steward answers at that time from the user\'s data ("tell me what\'s due today"); it stays silent if there\'s nothing to report.',
+        'Set a reminder message that fires at an exact time ("remind me at 5pm to call Mum", "in 20 minutes", "every weekday at 9"). It is always sent on time, even in quiet hours. For work Steward should do at that time ("tell me what\'s due today", "check my attendance"), use create_schedule instead.',
       inputSchema: z.object({
-        text: z.string().min(1).max(500).describe("What to remind them of, in their words (for kind=prompt: the instruction)"),
+        text: z.string().min(1).max(500).describe("What to remind them of, in their words"),
         when: z
           .string()
           .optional()
@@ -46,14 +50,13 @@ export function reminderTools({ db, now }: Pick<ToolContext, "db" | "now">) {
         in_minutes: z.number().int().min(1).max(525_600).optional().describe("Minutes from now (for 'in 20 minutes')"),
         recurrence: z.string().optional().describe('Repeat rule: "daily" | "weekdays" | "weekly:MO,TH" | "monthly:15" | "monthly:last" (optional /N = every N)'),
         task_id: z.string().optional().describe("Short id of a related task (Done on the reminder completes it)"),
-        kind: z.enum(["message", "prompt"]).optional(),
       }),
       run: (i) =>
         guard(async () => {
           if ((i.when === undefined) === (i.in_minutes === undefined)) throw new Error("Give exactly one of when or in_minutes.");
           const r = await createReminder(
             db,
-            { text: i.text, when: i.when, inMinutes: i.in_minutes, recurrence: i.recurrence, taskId: i.task_id, kind: i.kind },
+            { text: i.text, when: i.when, inMinutes: i.in_minutes, recurrence: i.recurrence, taskId: i.task_id, kind: "message" },
             now(),
           );
           return `Reminder set: ${fmtReminder(r, await tz(db))}`;

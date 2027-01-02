@@ -3,7 +3,7 @@ import { createTestDb } from "@steward/core/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBus } from "../src/events.ts";
 import { createTaskBudget } from "../src/tasks/budget.ts";
-import { TASK_RUN_CAP_USD, type TaskEvent, TaskEngine } from "../src/tasks/engine.ts";
+import { TASK_RUN_CAP_USD, TASK_RUN_FLOOR_USD, type TaskEvent, TaskEngine } from "../src/tasks/engine.ts";
 import { RUNNER_MISSING, type TaskRunInput, type TaskRunOutput, type TaskRunner, stubRunner } from "../src/tasks/runner.ts";
 
 let db: DB;
@@ -104,6 +104,28 @@ describe("TaskEngine", () => {
     expect(after.costUsd).toBeCloseTo(0.03);
     expect(deliver).not.toHaveBeenCalled();
     expect(settle).toHaveBeenCalledWith(TASK_RUN_CAP_USD.main, 0.03, { proactive: false });
+  });
+
+  it("starts with what's left of the budget when the full cap doesn't fit, and fails only below the floor", async () => {
+    const seen: TaskRunInput[] = [];
+    const runner = vi.fn<TaskRunner>(async (i) => (seen.push(i), { result: "done", quiet: false, costUsd: 0.01 }));
+    let left = 0.12; // what the budget can still give
+    const reserve = vi.fn(async (want: number) => want <= left);
+    const engine = new TaskEngine({ db, runner, budget: { reserve }, deliver: async () => {} });
+    const a = await engine.launch(chatTask("fits partly"));
+    await engine.idle();
+    expect((await getAgentTask(db, a.id)).status).toBe("done");
+    expect(seen[0]!.maxCostUsd).toBeLessThanOrEqual(0.12);
+    expect(seen[0]!.maxCostUsd).toBeGreaterThanOrEqual(TASK_RUN_FLOOR_USD);
+    expect(reserve.mock.calls[0]![0]).toBe(TASK_RUN_CAP_USD.main);
+
+    left = 0.03;
+    const b = await engine.launch(chatTask("too little left"));
+    await engine.idle();
+    const failed = await getAgentTask(db, b.id);
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toMatch(/Over budget/);
+    expect(runner).toHaveBeenCalledTimes(1);
   });
 
   it("Stop on a queued task removes it before it runs", async () => {

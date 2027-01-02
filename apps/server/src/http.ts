@@ -117,6 +117,7 @@ import {
   insights,
   notes,
   memoryArchive,
+  savedByTasks,
   pendingMemories,
   remember,
   restoreMemory,
@@ -1147,6 +1148,8 @@ export function createHttpApp(deps: HttpDeps) {
     return c.json(await retireMemory(deps.db, c.req.param("id"), reason, now()));
   });
   api.post("/memory/:id/restore", async (c) => c.json(await restoreMemory(deps.db, c.req.param("id"), now())));
+  /** What background tasks saved on their own (memories, routines, notes still in use), with the task titles. */
+  api.get("/memory/saved-by-tasks", async (c) => c.json(await savedByTasks(deps.db)));
   // ---------- Learned routines + picture of you (core/services/routines.ts, user-model.ts) ----------
   api.get("/routines", async (c) => {
     const rows = await listRoutines(deps.db, ["proposed", "active", "archived"]);

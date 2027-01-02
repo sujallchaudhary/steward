@@ -86,6 +86,17 @@ const LABELS: Record<string, string> = {
   app_tools_search: "Looking through app tools",
   app_call: "Using a connected app",
   tool_search_tool_bm25: "Finding the right tool",
+  start_task: "Starting a background task",
+  task_status: "Checking background tasks",
+  stop_task: "Stopping a background task",
+  create_schedule: "Creating a schedule",
+  update_schedule: "Updating a schedule",
+  pause_schedule: "Pausing a schedule",
+  resume_schedule: "Resuming a schedule",
+  archive_schedule: "Archiving a schedule",
+  run_schedule_now: "Running a schedule now",
+  list_schedules: "Checking your schedules",
+  save_routine: "Saving a routine",
 };
 
 const words = (s: string) => s.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();

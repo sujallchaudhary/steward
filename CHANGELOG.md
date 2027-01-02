@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Background tasks and schedules now do the work.** Ask in chat ("look into flats in Pune and send me the best 3, in the background"; "every evening at 8, check my Hajiri attendance and pin tomorrow's classes I must attend to stay above 75%") and Steward starts a task or sets up a schedule, confirms it in one message (when it runs, next run, estimated cost per month) and posts the result when it's done. Each run is the chat agent on its own short brief (never the chat history), with live steps and a "now" line on the Background page, Stop, a per-run cost cap ("Stopped at its cost limit"), and "nothing to report" staying quiet. New chat tools: `start_task`, `task_status`, `stop_task`, `create_schedule`, `update_schedule`, `pause_schedule`, `resume_schedule`, `archive_schedule`, `run_schedule_now`, `list_schedules` (writes aren't served over MCP).
+- Background runs' permissions come from the words that started them: connected-app changes those words cover run, anything else files an approval (the run carries on and says what's waiting), and tools that need your exact words only accept words from that request. Runs can't start tasks, create or change schedules, change limits, send sign-in links, switch the model or approve requests.
+- Background tasks may save memories, routines and notes that help them next time without asking. Each is tagged with its task, listed on the Memory page under **Saved by tasks** (link to the task, one-click retire), mentioned in the task's result ("Saved: 2 memories, 1 routine"), and flagged with a warning badge when it repeats app, web or tool text. Migration `0025_task_saves` (additive: `agent_task_id`, `from_untrusted` on memories, routines and notes).
+
+### Changed
+- Background runs can spend up to $0.45 on the main model ($0.10 on the fast one); when less is left of today's allowance, a run starts with what's left (down to $0.05) and stops cleanly at it instead of failing.
+- Instructions Steward should carry out at a time ("every weekday at 9, tell me what's due") become schedules instead of prompt reminders; `set_reminder` now only sets message reminders. Existing prompt reminders keep running unchanged.
+- The system prompt has a short "Background work" section and the tool list has the new tools, so the first chat message after updating writes the prompt cache once more.
+
 ## [0.4.0] - 2027-01-02
 
 ### Added

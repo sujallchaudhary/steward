@@ -109,7 +109,7 @@ describe("deferred tools (tool search)", () => {
   it("every core tool exists and the core set stays small", () => {
     const names = new Set(buildTools(ctx()).map((t) => t.name));
     for (const n of CORE_TOOLS) expect(names, n).toContain(n);
-    expect(CORE_TOOLS.size).toBeLessThanOrEqual(30);
+    expect(CORE_TOOLS.size).toBeLessThanOrEqual(32); // 30 + start_task and create_schedule (how chat requests become background work)
     expect(names.size).toBeGreaterThan(CORE_TOOLS.size + 10);
   });
 

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PictureOfYou } from "../components/PictureOfYou.tsx";
 import { Routines } from "../components/Routines.tsx";
-import { Archive, ArrowUpRight, BookOpen, Check, ChevronDown, Download, MoreHorizontal, Pencil, RotateCcw, Trash2, UserRound, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowUpRight, BookOpen, Bot, Check, ChevronDown, Download, MoreHorizontal, Pencil, RotateCcw, Trash2, UserRound, X } from "lucide-react";
 import { useState } from "react";
 import { Button as UIButton } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Badge, Button, Card, CardTitle, Empty, ErrorNote, Input, PageHeader, Select, Spinner, cn } from "../components/ui.tsx";
-import { type Memory, type MemoryKind, type MemoryResponse, api } from "../lib/api.ts";
+import { type Memory, type MemoryKind, type MemoryResponse, type SavedByTasksResponse, api } from "../lib/api.ts";
 import { relative } from "../lib/format.ts";
 import { Link } from "../lib/router.tsx";
 
@@ -29,7 +29,24 @@ const SOURCE: Record<string, string> = {
   weekly_review: "from a weekly review",
   dashboard: "added here",
   chat: "from chat",
+  task: "saved by a background task",
 };
+
+/** Text that repeats what an app, a web page or a tool returned during a background task. */
+function UntrustedBadge() {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span>
+          <Badge tone="warn">
+            <AlertTriangle /> From app or web text
+          </Badge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-64">It repeats something an app, web page or tool returned while the task ran, so check it before relying on it.</TooltipContent>
+    </Tooltip>
+  );
+}
 const REASON: Record<string, string> = {
   superseded: "replaced by a newer version",
   outdated: "no longer true",
@@ -48,6 +65,7 @@ function Meta({ m }: { m: Memory }) {
   return (
     <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground [&>*+*]:before:mr-1.5 [&>*+*]:before:text-muted-foreground/50 [&>*+*]:before:content-['·']">
       <span>{SOURCE[m.source] ?? m.source}</span>
+      {m.fromUntrusted && <UntrustedBadge />}
       <span>{relative(m.createdAt)}</span>
       {m.evidenceCount > 1 && <span>mentioned {m.evidenceCount}×</span>}
       {m.expiresAt && (
@@ -199,6 +217,77 @@ function MemoryRow({ m }: { m: Memory }) {
         </div>
       )}
     </li>
+  );
+}
+
+type SavedItem = { key: string; kind: "memory" | "routine" | "note"; id: string; label: string; text: string; taskId: string | null; fromUntrusted: boolean; createdAt: string };
+
+/**
+ * What background tasks saved on their own (memories, routines, notes), with the task they came from
+ * and one click to retire it. Hidden when there's nothing.
+ */
+function SavedByTasks() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["memory", "saved-by-tasks"], queryFn: () => api.get<SavedByTasksResponse>("/api/memory/saved-by-tasks") });
+  const retire = useMutation({
+    mutationFn: (item: SavedItem) =>
+      item.kind === "memory"
+        ? api.post(`/api/memory/${item.id}/retire`, { reason: "user" })
+        : item.kind === "routine"
+          ? api.post(`/api/routines/${item.id}/archive`)
+          : api.patch(`/api/notes/${item.id}`, { archived: true }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["memory"] });
+      void qc.invalidateQueries({ queryKey: ["routines"] });
+    },
+  });
+  if (!data) return null;
+  const items: SavedItem[] = [
+    ...data.memories.map((m) => ({ key: `m${m.id}`, kind: "memory" as const, id: m.id, label: KIND_ONE[m.kind] ?? "Memory", text: m.text, taskId: m.agentTaskId ?? null, fromUntrusted: Boolean(m.fromUntrusted), createdAt: m.createdAt })),
+    ...data.routines.map((r) => ({ key: `r${r.id}`, kind: "routine" as const, id: r.id, label: "Routine", text: r.name, taskId: r.agentTaskId ?? null, fromUntrusted: Boolean(r.fromUntrusted), createdAt: r.createdAt })),
+    ...data.notes.map((n) => ({ key: `n${n.id}`, kind: "note" as const, id: n.id, label: "Note", text: n.title, taskId: n.agentTaskId ?? null, fromUntrusted: Boolean(n.fromUntrusted), createdAt: n.createdAt })),
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  if (!items.length) return null;
+  return (
+    <Card className="mb-6">
+      <CardTitle icon={<Bot />} description="Background tasks save what helps them next time without asking. Each is tagged with its task; retire anything that isn't right." action={<Badge className="tabular">{items.length}</Badge>}>
+        Saved by tasks
+      </CardTitle>
+      <ul className="divide-y divide-border/60">
+        {items.map((item) => {
+          const title = item.taskId ? data.tasks[item.taskId] : undefined;
+          return (
+            <li key={item.key} className="flex flex-wrap items-start gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge>{item.label}</Badge>
+                  {item.fromUntrusted && <UntrustedBadge />}
+                </div>
+                <p className="mt-1.5 text-sm">{item.text}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {title ? (
+                    <Link href="/background" className="hover:text-foreground hover:underline">
+                      from “{title}”
+                    </Link>
+                  ) : (
+                    "from a background task"
+                  )}{" "}
+                  · {relative(item.createdAt)}
+                </p>
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => retire.mutate(item)} disabled={retire.isPending && retire.variables?.key === item.key} title={item.kind === "memory" ? "Stop remembering it (kept in the archive)" : "Archive it"}>
+                <Archive /> {item.kind === "memory" ? "Retire" : "Archive"}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {retire.error && (
+        <div className="mt-3">
+          <ErrorNote error={retire.error} />
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -397,6 +486,7 @@ export function MemoryPage() {
         }
       />
       <Pending items={data.pending} />
+      <SavedByTasks />
       <div className="mb-6">
         <PictureOfYou />
       </div>

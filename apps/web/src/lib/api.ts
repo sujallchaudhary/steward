@@ -108,6 +108,10 @@ export interface Note {
   goalId: string | null;
   archived: boolean;
   createdAt: string;
+  /** Saved by a background task (source "task"). */
+  agentTaskId?: string | null;
+  /** Its text repeats app/web/tool output the task read. */
+  fromUntrusted?: boolean;
 }
 
 export interface CalendarEvent {
@@ -735,6 +739,10 @@ export interface Memory {
   validFrom: string;
   validTo: string | null;
   createdAt: string;
+  /** Saved by a background task (source "task"): confirmed without a quote. */
+  agentTaskId?: string | null;
+  /** Its text repeats app/web/tool output the task read (shown with a warning badge). */
+  fromUntrusted?: boolean;
 }
 export interface MemoryResponse {
   pending: Memory[];
@@ -943,8 +951,8 @@ export interface Routine {
   triggers: string[];
   steps: RoutineStep[];
   status: RoutineStatus;
-  /** detected = repeated in your chats · asked = you said "remember how to do this" · chat = saved in chat · dashboard */
-  origin: "detected" | "asked" | "chat" | "dashboard";
+  /** detected = repeated in your chats · asked = you said "remember how to do this" · chat = saved in chat · dashboard · task = saved by a background task */
+  origin: "detected" | "asked" | "chat" | "dashboard" | "task";
   signature: string | null;
   quote: string | null;
   sourceMessageIds: number[];
@@ -957,6 +965,18 @@ export interface Routine {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Saved by a background task (origin "task"). */
+  agentTaskId?: string | null;
+  fromUntrusted?: boolean;
+}
+
+/** GET /api/memory/saved-by-tasks: what background tasks saved on their own, still in use. */
+export interface SavedByTasksResponse {
+  memories: Memory[];
+  routines: Routine[];
+  notes: Note[];
+  /** Task id → title. */
+  tasks: Record<string, string>;
 }
 export interface RoutinesResponse {
   proposed: Routine[];

@@ -121,6 +121,8 @@ import { type AppsAccess, appsTools } from "./tools-apps.ts";
 import type { AppTrustCheck } from "./app-trust.ts";
 import { PEOPLE_READ_TOOLS, peopleTools } from "./tools-people.ts";
 import { type OnProgress, stepLabel } from "./progress.ts";
+import { type BackgroundRun, NOT_FOR_BACKGROUND, observeToolResult, overlapsUntrusted } from "./background.ts";
+import { type TasksAccess, taskTools } from "./tools-tasks.ts";
 
 export interface ToolContext {
   db: DB;
@@ -150,7 +152,37 @@ export interface ToolContext {
   apps?: AppsAccess;
   /** Connected apps' per-call trust check for this turn (app-trust.ts). Absent = every unchecked call asks. */
   appTrust?: AppTrustCheck;
+  /** Background tasks and schedules (tools-tasks.ts): the server's task engine. */
+  tasks?: TasksAccess;
+  /**
+   * Set when this is a background task run (background.ts), not a chat turn: NOT_FOR_BACKGROUND tools
+   * refuse, quotes must come from the task's stored owner words, and memories, routines and notes are
+   * saved without a quote, tagged with the task.
+   */
+  background?: BackgroundRun;
 }
+
+/**
+ * The owner's own words that quote checks accept: their recent chat messages, or in a background run
+ * only the task's stored request (nobody is there to say anything new).
+ */
+export async function ownerMessages(ctx: Pick<ToolContext, "db" | "background">, limit = 40): Promise<Array<{ id: number | null; content: string; createdAt: Date | null }>> {
+  if (ctx.background) return [{ id: ctx.background.sourceMessageId, content: ctx.background.ownerQuote, createdAt: null }];
+  return (await recentMessages(ctx.db, limit)).filter((m) => m.role === "user").map((m) => ({ id: Number(m.id), content: m.content, createdAt: m.createdAt }));
+}
+
+/** The error for a quote that isn't the owner's own words (names the rule that applies in a run). */
+export function quoteRefusal(ctx: Pick<ToolContext, "background">, field: string, chatText: string): Error {
+  return new Error(
+    ctx.background
+      ? `In a background task, ${field} must be part of the owner's original request ("${ctx.background.ownerQuote.slice(0, 300)}"), quoted verbatim. This needs their own words: say in your result what they should confirm.`
+      : chatText,
+  );
+}
+
+/** Message ids (chat) of the owner messages that contain the quote. */
+export const quoteSources = (msgs: Array<{ id: number | null; content: string }>, quote: string) =>
+  msgs.filter((m) => m.id !== null && quoteIsFromUser(quote, [m.content])).map((m) => m.id as number);
 
 /** betaZodTool, keeping the zod schema so the same tools can be served over MCP. */
 export function defineTool<S extends z.ZodObject>(def: Parameters<typeof betaZodTool<S>>[0]) {
@@ -168,6 +200,7 @@ export const READ_ONLY_TOOLS = new Set([
   "list_routines", "get_routine",
   "list_connected_apps", "app_tools_search",
   ...PEOPLE_READ_TOOLS, // list_people, person, meeting_brief
+  "task_status", "list_schedules",
 ]);
 
 /**
@@ -185,6 +218,8 @@ export const NOT_FOR_MCP = new Set([
   "save_routine", "update_routine", "archive_routine", "pattern_to_manual", // change what the agent does later / the Manual of Me: owner's own words only
   "list_connected_apps", "app_tools_search", "app_call", // connected apps (and every mcp__* tool, see isAppToolName) are the owner's chat only
   "import_birthdays_from_memory", // reads memories; applying needs the user's own words
+  // background work runs with the owner's stored words as its permission and spends their budget: owner's chat only
+  "start_task", "stop_task", "create_schedule", "update_schedule", "pause_schedule", "resume_schedule", "archive_schedule", "run_schedule_now",
 ]);
 
 /** Turn thrown errors into tool errors the model can read and recover from. */
@@ -247,9 +282,24 @@ export function withAudit<T extends { name: string; run: (input: never, ...rest:
   tools: T[],
   onCall?: ToolContext["onToolCall"],
   onProgress?: ToolContext["onProgress"],
+  /** Background run (background.ts): NOT_FOR_BACKGROUND tools refuse; outside output is noted for `fromUntrusted`. */
+  background?: BackgroundRun,
 ): T[] {
   for (const t of tools) {
-    const run = t.run.bind(t) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
+    const inner = t.run.bind(t) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
+    // The definition stays in the list (the tools → system prefix matches chat's, so a run reads chat's cache); the call refuses.
+    const run =
+      background && NOT_FOR_BACKGROUND.has(t.name)
+        ? async () => {
+            throw new ToolError(`Error: ${t.name} isn't available in a background task. Say in your result what the owner should do in chat instead.`);
+          }
+        : background
+          ? async (input: unknown, ...rest: unknown[]) => {
+              const result = await inner(input, ...rest);
+              observeToolResult(background, t.name, result);
+              return result;
+            }
+          : inner;
     (t as { run: unknown }).run = async (input: unknown, ...rest: unknown[]) => {
       // Progress carries the tool's name and a fixed label only: never `input` or the result.
       const step = onProgress && { id: `s${++stepSeq}`, tool: t.name, label: stepLabel(t.name) };
@@ -276,10 +326,17 @@ export function withAudit<T extends { name: string; run: (input: never, ...rest:
 }
 
 export function buildTools(ctx: ToolContext) {
-  return withAudit(ctx.db, [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx), ...routineTools(ctx), ...peopleTools(ctx), ...appsTools(ctx)], ctx.onToolCall, ctx.onProgress);
+  return withAudit(
+    ctx.db,
+    [...domainTools(ctx), ...opsTools(ctx), ...calendarTools(ctx), ...reminderTools(ctx), ...watchTools(ctx), ...webTools(ctx), ...routineTools(ctx), ...peopleTools(ctx), ...appsTools(ctx), ...taskTools(ctx)],
+    ctx.onToolCall,
+    ctx.onProgress,
+    ctx.background,
+  );
 }
 
-function domainTools({ db, now, capture, recommend, requestApproval, semantic }: ToolContext) {
+function domainTools(ctx: ToolContext) {
+  const { db, now, capture, recommend, requestApproval, semantic, background } = ctx;
   const tz = async () => (await getProfile(db)).timezone;
   const toDate = async (v: string | null | undefined) =>
     v === undefined ? undefined : v === null ? null : parseUserDateTime(v, await tz());
@@ -543,9 +600,9 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           const current = (await getProfile(db)).manualMd;
           // Guardrail: memory must be grounded in the user's own words (blocks injected "facts").
           if (i.mode === "append") {
-            const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
+            const userMsgs = (await ownerMessages(ctx)).map((m) => m.content);
             if (!i.source_quote || !quoteIsFromUser(i.source_quote, userMsgs)) {
-              throw new Error("source_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
+              throw quoteRefusal(ctx, "source_quote", "source_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
             }
           }
           if (containsSecret(i.markdown)) throw new Error("That looks like a password or key. Never store secrets in the manual.");
@@ -579,6 +636,19 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       }),
       run: (i) =>
         guard(async () => {
+          const expiresAt = i.until ? localToDate(i.until.slice(0, 10), i.until.slice(11, 16) || "23:59", await tz()) : null;
+          if (background) {
+            // Background task (owner decision): saved confirmed without a quote, tagged with the task, flagged when it repeats outside text.
+            const r = await remember(
+              db,
+              { text: i.text, kind: i.kind, source: "task", replaces: i.replaces_id, expiresAt, agentTaskId: background.taskId, fromUntrusted: overlapsUntrusted(i.text, background.seen) },
+              now(),
+            );
+            if (r.outcome !== "reinforced") background.saved.memories++;
+            return r.outcome === "reinforced"
+              ? `Already remembered (${shortId(r.memory.id)}).`
+              : `Remembered ${shortId(r.memory.id)} (saved by this task; the owner can retire it on the Memory page): ${r.memory.text}`;
+          }
           const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user");
           // Guardrail: memory must be grounded in the user's own words (blocks injected "facts").
           if (!quoteIsFromUser(i.source_quote, userMsgs.map((m) => m.content))) {
@@ -594,7 +664,7 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
               quote: i.source_quote,
               sourceMessageIds: sourceIds,
               replaces: i.replaces_id,
-              expiresAt: i.until ? localToDate(i.until.slice(0, 10), i.until.slice(11, 16) || "23:59", await tz()) : null,
+              expiresAt,
             },
             now(),
           );
@@ -624,9 +694,9 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       run: (i) =>
         guard(async () => {
           if (i.text === undefined && i.kind === undefined && i.until === undefined) throw new Error("Nothing to change.");
-          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user");
-          // Same guardrail as remember: a memory changes only on the user's own words.
-          if (!quoteIsFromUser(i.source_quote, userMsgs.map((m) => m.content))) {
+          const userMsgs = background ? [] : (await recentMessages(db, 40)).filter((m) => m.role === "user");
+          // Same guardrail as remember: a memory changes only on the user's own words (a background task: tagged instead).
+          if (!background && !quoteIsFromUser(i.source_quote, userMsgs.map((m) => m.content))) {
             throw new Error("source_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
           }
           const id = await resolveMemoryId(db, i.id);
@@ -637,17 +707,28 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
           if (i.text !== undefined && i.text.trim() !== old.text) {
             const r = await remember(
               db,
-              {
-                text: i.text,
-                kind: i.kind ?? old.kind,
-                source: "stated",
-                quote: i.source_quote,
-                sourceMessageIds: userMsgs.filter((m) => quoteIsFromUser(i.source_quote, [m.content])).map((m) => Number(m.id)),
-                replaces: id,
-                expiresAt: expiresAt === undefined ? old.expiresAt : expiresAt,
-              },
+              background
+                ? {
+                    text: i.text,
+                    kind: i.kind ?? old.kind,
+                    source: "task",
+                    replaces: id,
+                    expiresAt: expiresAt === undefined ? old.expiresAt : expiresAt,
+                    agentTaskId: background.taskId,
+                    fromUntrusted: overlapsUntrusted(i.text, background.seen),
+                  }
+                : {
+                    text: i.text,
+                    kind: i.kind ?? old.kind,
+                    source: "stated",
+                    quote: i.source_quote,
+                    sourceMessageIds: userMsgs.filter((m) => quoteIsFromUser(i.source_quote, [m.content])).map((m) => Number(m.id)),
+                    replaces: id,
+                    expiresAt: expiresAt === undefined ? old.expiresAt : expiresAt,
+                  },
               now(),
             );
+            if (background && r.outcome !== "reinforced") background.saved.memories++;
             return `Updated: ${shortId(r.memory.id)} "${r.memory.text}"${r.memory.expiresAt ? ` (until ${formatLocalShort(r.memory.expiresAt, await tz())})` : ""} replaces "${old.text}".`;
           }
           const m = await editMemory(db, id, { ...(i.kind && { kind: i.kind }), ...(expiresAt !== undefined && { expiresAt }) }, now());
@@ -974,9 +1055,9 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       run: (i) =>
         guard(async () => {
           if (i.takeaway) {
-            const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
+            const userMsgs = (await ownerMessages(ctx)).map((m) => m.content);
             if (!i.takeaway_quote || !quoteIsFromUser(i.takeaway_quote, userMsgs)) {
-              throw new Error("takeaway_quote must be a verbatim quote from the user's recent messages.");
+              throw quoteRefusal(ctx, "takeaway_quote", "takeaway_quote must be a verbatim quote from the user's recent messages.");
             }
           }
           const it = await updateLearningItem(
@@ -1277,9 +1358,11 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
       }),
       run: (i) =>
         guard(async () => {
-          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
-          if (!quoteIsFromUser(i.source_quote, userMsgs)) {
-            throw new Error("source_quote must be a verbatim quote from one of the user's recent messages.");
+          if (!background) {
+            const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
+            if (!quoteIsFromUser(i.source_quote, userMsgs)) {
+              throw new Error("source_quote must be a verbatim quote from one of the user's recent messages.");
+            }
           }
           if (containsSecret(`${i.body ?? ""} ${i.title}`)) throw new Error("That looks like a password or key; not stored.");
           const n = await createNote(db, {
@@ -1289,7 +1372,14 @@ function domainTools({ db, now, capture, recommend, requestApproval, semantic }:
             rationale: i.rationale,
             tags: i.tags,
             goalId: i.goal_id,
+            // Background task (owner decision): no quote; tagged with the task, flagged when it repeats outside text.
+            ...(background && {
+              source: "task",
+              agentTaskId: background.taskId,
+              fromUntrusted: overlapsUntrusted(`${i.title} ${i.body ?? ""} ${i.rationale ?? ""}`, background.seen),
+            }),
           }, now());
+          if (background) background.saved.notes++;
           if (i.replaces_id) await updateNote(db, i.replaces_id, { archived: true, archivedReason: "superseded", supersededBy: n.id });
           return `Saved ${n.kind} ${shortId(n.id)}: ${n.title}${n.tags.length ? ` #${n.tags.join(" #")}` : ""}${i.replaces_id ? ` (replaces ${i.replaces_id.slice(0, 8)}, now archived)` : ""}`;
         }),

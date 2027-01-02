@@ -13,14 +13,14 @@ import {
   listRoutines,
   proposeRoutine,
   quoteIsFromUser,
-  recentMessages,
   recordRoutineFetch,
   shortId,
   toolSignature,
   updateRoutine,
 } from "@steward/core";
 import { z } from "zod";
-import { type ToolContext, defineTool, guard } from "./tools.ts";
+import { overlapsUntrusted } from "./background.ts";
+import { type ToolContext, defineTool, guard, ownerMessages, quoteRefusal, quoteSources } from "./tools.ts";
 
 const stepSchema = z.object({
   text: z.string().min(2).max(240),
@@ -34,16 +34,17 @@ export const fmtRoutine = (r: Routine) =>
 export const fmtRoutineSteps = (r: Routine) =>
   r.steps.map((s, i) => `${i + 1}. ${s.text}${s.tool ? ` [${s.tool}]` : ""}${s.argsHint ? ` (${s.argsHint})` : ""}`).join("\n");
 
-async function userQuote(db: ToolContext["db"], quote: string): Promise<number[]> {
-  const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user");
-  // Guardrail: routines change what the agent does later, so only on the user's own words.
+async function userQuote(ctx: Pick<ToolContext, "db" | "background">, quote: string): Promise<number[]> {
+  const userMsgs = await ownerMessages(ctx);
+  // Guardrail: routines change what the agent does later, so only on the user's own words (in a background run: the task's request).
   if (!quoteIsFromUser(quote, userMsgs.map((m) => m.content))) {
-    throw new Error("user_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
+    throw quoteRefusal(ctx, "user_quote", "user_quote must be a verbatim quote from one of the user's recent messages. Ask the user if unsure.");
   }
-  return userMsgs.filter((m) => quoteIsFromUser(quote, [m.content])).map((m) => Number(m.id));
+  return quoteSources(userMsgs, quote);
 }
 
-export function routineTools({ db, now }: Pick<ToolContext, "db" | "now">) {
+export function routineTools(ctx: Pick<ToolContext, "db" | "now" | "background">) {
+  const { db, now, background } = ctx;
   return [
     defineTool({
       name: "list_routines",
@@ -83,22 +84,32 @@ export function routineTools({ db, now }: Pick<ToolContext, "db" | "now">) {
       }),
       run: (i) =>
         guard(async () => {
-          const sourceMessageIds = await userQuote(db, i.user_quote);
+          // A background task (owner decision) saves it active without a quote, tagged with the task.
+          const sourceMessageIds = background ? [] : await userQuote(ctx, i.user_quote);
           const tools = i.steps.map((s) => s.tool).filter((t): t is string => Boolean(t));
+          const steps = i.steps.map((s) => ({ text: s.text, tool: s.tool, argsHint: s.args_hint }));
           const r = await proposeRoutine(
             db,
             {
               name: i.name,
               whenToUse: i.when_to_use,
               triggers: i.triggers,
-              steps: i.steps.map((s) => ({ text: s.text, tool: s.tool, argsHint: s.args_hint })),
-              origin: "chat",
+              steps,
+              origin: background ? "task" : "chat",
               signature: new Set(tools).size >= 2 ? toolSignature(tools) : null,
-              quote: i.user_quote,
+              quote: background ? null : i.user_quote,
               sourceMessageIds,
+              ...(background && {
+                agentTaskId: background.taskId,
+                fromUntrusted: overlapsUntrusted([i.name, i.when_to_use, ...steps.map((s) => `${s.text} ${s.argsHint ?? ""}`)].join(" "), background.seen),
+              }),
             },
             now(),
           );
+          if (background && r.outcome !== "duplicate") {
+            background.saved.routines++;
+            return `Saved routine ${fmtRoutine(r.routine)} (active; saved by this task, the owner can archive it on the Memory page)\nSteps:\n${fmtRoutineSteps(r.routine)}`;
+          }
           if (r.outcome === "duplicate") return `A routine like this already exists: ${fmtRoutine(r.routine)}. Use update_routine to change it.`;
           return `Proposed routine ${fmtRoutine(r.routine)}\nSteps:\n${fmtRoutineSteps(r.routine)}\nShow the user the steps and ask if it's right; it becomes active only when they confirm (update_routine activate=true with their words).`;
         }),
@@ -119,7 +130,7 @@ export function routineTools({ db, now }: Pick<ToolContext, "db" | "now">) {
       }),
       run: (i) =>
         guard(async () => {
-          await userQuote(db, i.user_quote);
+          await userQuote(ctx, i.user_quote);
           let r = await getRoutine(db, i.id);
           if (i.name !== undefined || i.when_to_use !== undefined || i.triggers !== undefined || i.steps !== undefined) {
             r = await updateRoutine(
@@ -157,7 +168,7 @@ export function routineTools({ db, now }: Pick<ToolContext, "db" | "now">) {
       inputSchema: z.object({ id: z.string(), user_quote: z.string().min(2) }),
       run: (i) =>
         guard(async () => {
-          await userQuote(db, i.user_quote);
+          await userQuote(ctx, i.user_quote);
           const r = await addPatternToManual(db, i.id);
           return r.added ? `Added to the Manual of Me: "${r.text}".` : `"${r.text}" is already in the Manual of Me.`;
         }),

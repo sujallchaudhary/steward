@@ -29,7 +29,7 @@ import {
 import { z } from "zod";
 import { CHAT_TIERS } from "./models.ts";
 import { PROACTIVE_ROUTES } from "./observer.ts";
-import { type ToolContext, defineTool, guard } from "./tools.ts";
+import { type ToolContext, defineTool, guard, quoteRefusal } from "./tools.ts";
 
 export type RitualKind = "morning" | "evening" | "weekly" | "digest";
 export interface SpendingLimits {
@@ -87,7 +87,7 @@ const userQuote = z.string().describe("The user's own words in this conversation
 
 const notHere = (what: string) => new Error(`${what} isn't available here.`);
 
-export function opsTools({ db, now, ops = {} }: ToolContext) {
+export function opsTools({ db, now, ops = {}, background }: ToolContext) {
   const tz = async () => (await getProfile(db)).timezone;
 
   /**
@@ -95,6 +95,11 @@ export function opsTools({ db, now, ops = {} }: ToolContext) {
    * recent messages (after `since`, when given), so injected text can't trigger them.
    */
   const requireUserQuote = async (quote: string, opts: { since?: Date; lastMessages?: number } = {}) => {
+    // A background run: only the task's stored request counts, and it can't postdate anything ("since").
+    if (background) {
+      if (opts.since || !quoteIsFromUser(quote, [background.ownerQuote])) throw quoteRefusal({ background }, "user_quote", "");
+      return;
+    }
     const userMsgs = (await recentMessages(db, opts.lastMessages ?? 12)).filter(
       (m) => m.role === "user" && (!opts.since || m.createdAt.getTime() > opts.since.getTime()),
     );

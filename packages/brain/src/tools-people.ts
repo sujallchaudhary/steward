@@ -19,7 +19,6 @@ import {
   peopleOverview,
   personDossier,
   quoteIsFromUser,
-  recentMessages,
   resolveCalendarEvent,
   shortId,
   touchPerson,
@@ -28,7 +27,7 @@ import {
 } from "@steward/core";
 import { z } from "zod";
 import { meetingBriefText } from "./people.ts";
-import { type ToolContext, defineTool, guard } from "./tools.ts";
+import { type ToolContext, defineTool, guard, ownerMessages, quoteRefusal } from "./tools.ts";
 
 export const PEOPLE_READ_TOOLS = ["list_people", "person", "meeting_brief"] as const;
 export const PEOPLE_WRITE_TOOLS = ["add_person", "update_person", "log_contact", "archive_person", "import_birthdays_from_memory"] as const;
@@ -56,7 +55,8 @@ const cadence = z
   .describe('How often to keep in touch: "weekly", "every 2 weeks", "monthly", or a number of days; null clears it');
 const birthday = z.string().max(40).nullable().optional().describe('"March 4", "4 March 1990" or "1990-03-04"; null clears it');
 
-export function peopleTools({ db, now, web }: Pick<ToolContext, "db" | "now" | "web">) {
+export function peopleTools(ctx: Pick<ToolContext, "db" | "now" | "web" | "background">) {
+  const { db, now, web } = ctx;
   const tz = async () => (await getProfile(db)).timezone;
   const summary = async (id: string) => {
     const t = await tz();
@@ -207,9 +207,9 @@ export function peopleTools({ db, now, web }: Pick<ToolContext, "db" | "now" | "
               .map((p) => `• memory ${shortId(p.memoryId)}: ${p.name}${p.personId ? ` (${shortId(p.personId)})` : " (new person)"} → birthday ${p.birthday}. From: "${p.memory}"`)
               .join("\n")}`;
           }
-          const userMsgs = (await recentMessages(db, 40)).filter((m) => m.role === "user").map((m) => m.content);
+          const userMsgs = (await ownerMessages(ctx)).map((m) => m.content);
           if (!i.user_quote || !quoteIsFromUser(i.user_quote, userMsgs)) {
-            throw new Error("user_quote must be a verbatim quote from the user's recent message confirming these birthdays. Ask the user first.");
+            throw quoteRefusal(ctx, "user_quote", "user_quote must be a verbatim quote from the user's recent message confirming these birthdays. Ask the user first.");
           }
           const saved = await applyBirthdayProposals(db, i.confirm_ids, now());
           return `Saved birthdays: ${saved.map((p) => `${p.name} (${formatBirthday(p)})`).join(", ")}`;

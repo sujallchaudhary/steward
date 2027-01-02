@@ -38,3 +38,5 @@ export * from "./people.ts";
 export * from "./tools-people.ts";
 export * from "./catalog/embeddings.ts";
 export * from "./catalog/transcription.ts";
+export * from "./tools-tasks.ts";
+export * from "./background.ts";

@@ -322,8 +322,16 @@ export function extrasFor(client: ClaudeClient, model?: string): { betas?: strin
  * top-level automatic breakpoint that follows the tool loop. All four share one TTL, so the
  * "longer TTL first" rule holds wherever the automatic marker lands.
  */
-export function cachePolicy(client: ClaudeClient): { stable: BetaCacheControlEphemeral; tail: BetaCacheControlEphemeral; auto?: BetaCacheControlEphemeral } {
+export function cachePolicy(
+  client: ClaudeClient,
+  /** `5m`: same markers with the default 5-minute TTL (scheduled background runs, which rarely find the 1 h cache warm). */
+  opts: { ttl?: "5m" } = {},
+): { stable: BetaCacheControlEphemeral; tail: BetaCacheControlEphemeral; auto?: BetaCacheControlEphemeral } {
   if (!providerOf(client).extendedCache) return { stable: { type: "ephemeral" }, tail: { type: "ephemeral" } };
+  if (opts.ttl === "5m") {
+    const five: BetaCacheControlEphemeral = { type: "ephemeral" };
+    return { stable: five, tail: five, auto: five };
+  }
   const hour: BetaCacheControlEphemeral = { type: "ephemeral", ttl: "1h" };
   return { stable: hour, tail: hour, auto: hour };
 }

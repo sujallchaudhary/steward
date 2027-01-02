@@ -37,6 +37,7 @@ import { UpdateChecker } from "./updates.ts";
 import { PublicUrl, explicitAddress } from "./public-url.ts";
 import { TaskEngine } from "./tasks/engine.ts";
 import { createTaskBudget } from "./tasks/budget.ts";
+import { createAgentRunner } from "./tasks/agent-runner.ts";
 import { stubRunner } from "./tasks/runner.ts";
 
 const env = loadEnv();
@@ -242,6 +243,38 @@ const recommend = async (trackId: string) => {
     : "No good new resources found this time.";
 };
 
+/**
+ * What the agent needs on every channel and in background task runs (tasks/agent-runner.ts). Read per
+ * call: dashboard changes (chat model, deferred tools, limits) apply to the next message or run.
+ */
+const agentBase = () => {
+  const chatCfg = config.get("chat");
+  return {
+    db,
+    client,
+    chatModel: models?.chatModel(),
+    deferTools: chatCfg.deferTools === "on",
+    dailyBudgetUsd: limits().dailyBudgetUsd,
+    capture: async (url: string, o: { note?: string; trackId?: string }) => {
+      const c = await capture(url, { note: o.note, trackId: o.trackId });
+      return `${c.duplicate ? "Already saved" : "Saved"}: ${shortId(c.item.id)} ${c.item.type} "${c.item.title}"${c.item.estMin ? ` (${c.item.estMin}m)` : ""} → ${c.item.status}${c.trackTitle ? ` in ${c.trackTitle}` : ""}`;
+    },
+    recommend,
+    requestApproval: (id: string, summary: string) => sendApprovalRequest(notifier, db, id, summary),
+    semantic: semantic(),
+    ops,
+    calendar: calendarAccess,
+    web: webData,
+    apps: appsClient.access,
+    // Background tasks and schedules from chat (tools-tasks.ts): launched through the engine.
+    tasks: {
+      launch: (input: Parameters<TaskEngine["launch"]>[0]) => taskEngine.launch(input),
+      stop: (id: string) => taskEngine.stop(id),
+      runScheduleNow: (id: string) => taskEngine.runScheduleNow(id),
+    },
+  };
+};
+
 const chat = async (
   text: string,
   meta: { telegramMessageId?: number; channel?: TraceChannel; images?: ChatImage[] } = {},
@@ -249,30 +282,7 @@ const chat = async (
   live?: { onProgress: (e: TurnProgress) => void; signal: AbortSignal },
 ) => {
   const started = Date.now();
-  const chatCfg = config.get("chat"); // read per turn: dashboard changes apply to the next message
-  const reply = await respond(
-    {
-      db,
-      client,
-      chatModel: models?.chatModel(),
-      deferTools: chatCfg.deferTools === "on",
-      dailyBudgetUsd: limits().dailyBudgetUsd,
-      capture: async (url, o) => {
-        const c = await capture(url, { note: o.note, trackId: o.trackId });
-        return `${c.duplicate ? "Already saved" : "Saved"}: ${shortId(c.item.id)} ${c.item.type} "${c.item.title}"${c.item.estMin ? ` (${c.item.estMin}m)` : ""} → ${c.item.status}${c.trackTitle ? ` in ${c.trackTitle}` : ""}`;
-      },
-      recommend,
-      requestApproval: (id, summary) => sendApprovalRequest(notifier, db, id, summary),
-      semantic: semantic(),
-      ops,
-      calendar: calendarAccess,
-      web: webData,
-      apps: appsClient.access,
-      ...(live && { onProgress: live.onProgress, signal: live.signal }),
-    },
-    text,
-    meta,
-  );
+  const reply = await respond({ ...agentBase(), ...(live && { onProgress: live.onProgress, signal: live.signal }) }, text, meta);
   log.info(
     { ms: Date.now() - started, stop: reply.stopReason, blocked: reply.blocked, costUsd: reply.costUsd, ...reply.usage, trace: reply.traceId },
     "agent replied",
@@ -396,8 +406,8 @@ const checkProblems = async () => {
   }
 };
 // Background tasks and schedules (tasks/engine.ts): queue of 2, budget reserved before each run, results
-// delivered like other proactive sends (channel router → recordingNotifier). The stub runner fails every
-// run with "Task runner not installed yet" until the real runner is wired with `taskEngine.setRunner(...)`.
+// delivered like other proactive sends (channel router → recordingNotifier). Runs go through the chat
+// agent in task mode (tasks/agent-runner.ts), installed right below.
 const taskEngine = new TaskEngine({
   db,
   runner: stubRunner,
@@ -407,6 +417,7 @@ const taskEngine = new TaskEngine({
   bus,
   log,
 });
+taskEngine.setRunner(createAgentRunner({ agent: agentBase, log }));
 await taskEngine.recover(); // tasks open when Steward stopped: failed, never re-run (unknown outcome)
 
 jobDeps = {

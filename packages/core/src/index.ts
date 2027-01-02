@@ -55,3 +55,4 @@ export * from "./services/people.ts";
 export * from "./services/model-connections.ts";
 export * from "./services/agent-tasks.ts";
 export * from "./services/schedules.ts";
+export * from "./services/task-saves.ts";

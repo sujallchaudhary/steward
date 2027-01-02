@@ -79,6 +79,10 @@ export interface ProposeRoutineInput {
   quote?: string | null;
   sourceMessageIds?: number[];
   sourceTraceIds?: string[];
+  /** Background task that saved it (origin "task"). */
+  agentTaskId?: string | null;
+  /** Its steps overlap app/web/tool output the task read (warning badge). */
+  fromUntrusted?: boolean;
 }
 
 /**
@@ -102,7 +106,8 @@ export async function proposeRoutine(db: DB, input: ProposeRoutineInput, now: Da
   );
   if (same) return { routine: same, outcome: "duplicate" };
 
-  const status: RoutineStatus = input.origin === "dashboard" ? "active" : "proposed";
+  // Dashboard-made ones are the owner's own; task-saved ones are active by the owner's decision (tagged, listed, one-click archive).
+  const status: RoutineStatus = input.origin === "dashboard" || input.origin === "task" ? "active" : "proposed";
   const [routine] = await db
     .insert(routines)
     .values({
@@ -116,6 +121,8 @@ export async function proposeRoutine(db: DB, input: ProposeRoutineInput, now: Da
       quote: input.quote ? clip(input.quote, 400) : null,
       sourceMessageIds: [...new Set(input.sourceMessageIds ?? [])].slice(0, 10),
       sourceTraceIds: [...new Set(input.sourceTraceIds ?? [])].slice(0, 10),
+      agentTaskId: input.agentTaskId ?? null,
+      fromUntrusted: input.fromUntrusted ?? false,
       confirmedAt: status === "active" ? now : null,
       createdAt: now,
       updatedAt: now,

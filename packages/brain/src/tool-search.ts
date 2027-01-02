@@ -39,6 +39,8 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   "get_routine",
   // calendar, read
   "calendar_events",
+  // background work: starting a task or a schedule is how a chat request becomes background work (the rest is found by search)
+  "start_task", "create_schedule",
 ]);
 
 /** BM25: natural-language queries match how the user phrases requests and how tools are described. */

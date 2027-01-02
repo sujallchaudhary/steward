@@ -15,6 +15,7 @@ const ORIGIN: Record<Routine["origin"], string> = {
   asked: "you asked Steward to remember it",
   chat: "saved in chat",
   dashboard: "added here",
+  task: "saved by a background task",
 };
 
 export function useRoutines() {

@@ -34,12 +34,16 @@ describe("reminder tools", () => {
     expect(r!.fireAt.toISOString()).toBe("2026-12-17T11:30:00.000Z");
   });
 
-  it("handles relative minutes, recurrence, prompts and tasks", async () => {
+  it("handles relative minutes, recurrence and tasks; instructions at a time are schedules now", async () => {
     const t = await createTask(db, { title: "Send slides" }, now);
     expect(await run("set_reminder", { text: "Send slides", in_minutes: 20, task_id: t.id.slice(0, 8) })).toContain("Thu 17 Dec 12:20 · Send slides · task");
-    expect(await run("set_reminder", { text: "What's due today?", when: "09:00", recurrence: "weekdays", kind: "prompt" })).toContain(
-      "Fri 18 Dec 09:00 · What's due today? · Steward answers it then · repeats weekdays",
-    );
+    // set_reminder no longer takes kind=prompt (create_schedule does that work); a stray kind is ignored.
+    const out = await run("set_reminder", { text: "What's due today?", when: "09:00", recurrence: "weekdays", kind: "prompt" });
+    expect(out).toContain("Fri 18 Dec 09:00 · What's due today? · repeats weekdays");
+    expect(out).not.toContain("Steward answers it");
+    const def = buildTools({ db, now: () => now }).find((x) => x.name === "set_reminder") as unknown as { input_schema: unknown; description: string };
+    expect(JSON.stringify(def.input_schema)).not.toContain("prompt");
+    expect(def.description).toContain("create_schedule");
   });
 
   it("rejects past times, missing or double times, and bad rules", async () => {

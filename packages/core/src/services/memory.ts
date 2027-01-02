@@ -16,8 +16,11 @@ import { containsSecret } from "./guardrails.ts";
 import { resolveId } from "./ids.ts";
 
 export type Memory = typeof insights.$inferSelect;
-/** user_model = a weekly "picture of you" hypothesis (brain/src/user-model.ts): a proposal like reflection. */
-export type MemorySource = "stated" | "reflection" | "weekly_review" | "dashboard" | "user_model";
+/**
+ * user_model = a weekly "picture of you" hypothesis (brain/src/user-model.ts): a proposal like reflection.
+ * task = saved by a background task (owner decision: confirmed without a quote, tagged with the task id).
+ */
+export type MemorySource = "stated" | "reflection" | "weekly_review" | "dashboard" | "user_model" | "task";
 
 const MAX_TEXT = 400;
 const MAX_SOURCES = 10;
@@ -42,6 +45,10 @@ export interface RememberInput {
   /** Code-computed evidence (picture-of-you hypotheses). */
   evidence?: string | null;
   evidenceItems?: InsightEvidence[] | null;
+  /** Background task that saved it (source "task"). */
+  agentTaskId?: string | null;
+  /** Its text overlaps app/web/tool output the task read (warning badge). */
+  fromUntrusted?: boolean;
 }
 
 export interface RememberResult {
@@ -104,6 +111,8 @@ export async function remember(db: DB, input: RememberInput, now = new Date()): 
       expiresAt: input.expiresAt ?? null,
       evidence: input.evidence?.slice(0, 500) ?? null,
       evidenceItems: input.evidenceItems ?? null,
+      agentTaskId: input.agentTaskId ?? null,
+      fromUntrusted: input.fromUntrusted ?? false,
       validFrom: now,
       createdAt: now,
     })
